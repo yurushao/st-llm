@@ -1,0 +1,175 @@
+# stllm 网关配置示例
+# 密钥类配置请通过环境变量注入: os.environ/变量名 (整值) 或 ${变量名} (内嵌)
+# 校验配置: stllm --check --config config.yaml      生成随机密钥: stllm --gen-key
+
+server:
+  host: 0.0.0.0
+  port: 4000
+  # tls_cert_file: /etc/stllm/tls.crt
+  # tls_key_file: /etc/stllm/tls.key
+  max_body_mb: 32
+  shutdown_timeout: 30s          # 优雅停机: 等待进行中的请求(含流式)结束
+  timezone: Asia/Shanghai        # 日报表、预算周期按此时区计算
+  # admin_allowed_ips: [10.0.0.0/8]      # 仅允许这些网段访问管理接口与控制台
+  # trusted_proxies: [10.0.0.0/8]        # 信任这些反向代理传入的 X-Forwarded-For
+  # cors_origins: ["https://chat.example.com"]
+
+general:
+  master_key: os.environ/STLLM_MASTER_KEY     # 主密钥, 至少 16 位
+  secret_key: os.environ/STLLM_SECRET_KEY     # 用于加密落库的厂商密钥、对虚拟密钥做带密钥哈希; 上线后不可更改
+  crypto: standard                # standard = HMAC-SHA256 + AES-256-GCM;  gm = 国密 HMAC-SM3 + SM4-GCM
+  database_url: sqlite://./data/stllm.db
+  # database_url: postgres://stllm:${DB_PASSWORD}@pg:5432/stllm?sslmode=disable
+  # database_url: mysql://stllm:${DB_PASSWORD}@mysql:3306/stllm
+  # redis_url: redis://:${REDIS_PASSWORD}@redis:6379/0    # 多副本部署时用于共享限流与缓存
+  store_prompts: false            # 是否在调用日志中保存请求/响应正文 (保存的是脱敏后的内容)
+  log_retention_days: 90
+  audit_retention_days: 180
+  usd_to_cny: 7.2                 # 以美元计价的模型按此汇率折算为人民币
+  # data_residency: cn_only       # 全局数据不出境: 禁止路由到境外(region: global)的部署
+  allow_requests_on_db_unavailable: true   # 数据库短暂不可用时, 已缓存的密钥继续可用
+
+# 模型列表: 同一个 model_name 配多条即为一个负载均衡组
+# model 格式为 "厂商/上游模型名"。内置厂商: deepseek dashscope(通义) zhipu moonshot volcengine(豆包)
+# qianfan(文心) hunyuan minimax siliconflow stepfun lingyi baichuan spark sensenova
+# openai anthropic azure gemini openrouter xai mistral groq ollama vllm xinference custom custom_anthropic
+# 下列价格仅为示例, 请以各厂商官网最新价格为准。单位: 元 / 百万 tokens
+model_list:
+  - model_name: deepseek-chat
+    params:
+      model: deepseek/deepseek-chat
+      api_key: os.environ/DEEPSEEK_API_KEY
+      rpm: 600
+    model_info:
+      input_cost_per_mtok: 2
+      output_cost_per_mtok: 8
+      cache_read_cost_per_mtok: 0.5
+
+  # 同名两条 = 双账号负载均衡 + 互为备份
+  - model_name: qwen-plus
+    params:
+      model: dashscope/qwen-plus
+      api_key: os.environ/DASHSCOPE_API_KEY_A
+      weight: 2
+    model_info: { input_cost_per_mtok: 0.8, output_cost_per_mtok: 2 }
+  - model_name: qwen-plus
+    params:
+      model: dashscope/qwen-plus
+      api_key: os.environ/DASHSCOPE_API_KEY_B
+      weight: 1
+    model_info: { input_cost_per_mtok: 0.8, output_cost_per_mtok: 2 }
+
+  - model_name: glm-4-plus
+    params:
+      model: zhipu/glm-4-plus
+      api_key: os.environ/ZHIPU_API_KEY
+    model_info: { input_cost_per_mtok: 5, output_cost_per_mtok: 5 }
+
+  - model_name: doubao-pro
+    params:
+      model: volcengine/ep-xxxxxxxx          # 火山方舟使用推理接入点 ID
+      api_key: os.environ/ARK_API_KEY
+    model_info: { input_cost_per_mtok: 0.8, output_cost_per_mtok: 2 }
+
+  # 私有化部署的模型 (vLLM / Xinference / Ollama 等 OpenAI 兼容服务)
+  - model_name: qwen-local
+    params:
+      model: vllm/Qwen2.5-72B-Instruct
+      api_base: http://10.0.8.21:8000/v1
+      max_parallel_requests: 32
+    model_info: { input_cost_per_mtok: 0, output_cost_per_mtok: 0 }
+
+  # 境外模型: 经出口代理访问, 以美元计价
+  - model_name: claude-sonnet
+    params:
+      model: anthropic/claude-sonnet-4-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+      # proxy: http://egress-proxy.internal:3128
+    model_info: { input_cost_per_mtok: 3, output_cost_per_mtok: 15, currency: USD }
+
+  - model_name: gpt-4o
+    params:
+      model: azure/my-gpt4o-deployment
+      api_base: https://my-resource.openai.azure.com
+      api_key: os.environ/AZURE_API_KEY
+      api_version: "2024-10-21"
+    model_info: { input_cost_per_mtok: 2.5, output_cost_per_mtok: 10, currency: USD }
+
+  # 向量模型
+  - model_name: text-embedding-v3
+    params:
+      model: dashscope/text-embedding-v3
+      api_key: os.environ/DASHSCOPE_API_KEY_A
+    model_info: { mode: embedding, input_cost_per_mtok: 0.5 }
+
+  # 通配: 任何 siliconflow/xxx 的请求都透传给硅基流动
+  - model_name: siliconflow/*
+    params:
+      model: siliconflow/*
+      api_key: os.environ/SILICONFLOW_API_KEY
+
+router:
+  routing_strategy: simple-shuffle   # simple-shuffle | least-busy | latency-based-routing | usage-based-routing | cost-based-routing
+  num_retries: 2
+  timeout: 600s
+  stream_idle_timeout: 120s          # 流式响应超过该时长无数据则中断
+  allowed_fails: 3                   # 一分钟内失败超过该次数则熔断
+  cooldown_time: 30s
+  fallbacks:                         # 主模型组全部失败后的回退顺序
+    deepseek-chat: [qwen-plus, glm-4-plus]
+    claude-sonnet: [deepseek-chat]
+  context_window_fallbacks:          # 上下文超长时回退到长上下文模型
+    deepseek-chat: [qwen-plus]
+  model_aliases:                     # 让存量应用无需改代码
+    gpt-3.5-turbo: deepseek-chat
+  # health_check_interval: 5m        # 后台主动探活 (会产生极少量 token 消耗)
+
+cache:
+  enabled: false
+  backend: memory        # memory | redis
+  ttl: 1h
+  scope: key             # key | team | global  (默认按密钥隔离, 避免跨租户读到他人缓存)
+
+rate_limit:
+  backend: memory        # memory | redis (多副本共享)
+  # default_key_rpm: 600
+  # default_key_tpm: 1000000
+  # global_rpm: 20000
+
+# 内容护栏: 敏感信息脱敏与内容安全
+guardrails:
+  - name: pii-mask
+    type: pii
+    stage: input
+    action: mask                       # 手机号/身份证/银行卡/邮箱在发往模型前脱敏
+    entities: [phone, id_card, bank_card, email]
+  - name: secret-leak
+    type: pii
+    stage: input
+    action: block                      # 阻止把密钥、私钥发给外部模型
+    entities: [api_key]
+  # - name: sensitive-words
+  #   type: keyword
+  #   stage: both
+  #   action: block
+  #   keyword_files: [/etc/stllm/sensitive_words.txt]
+  # - name: content-audit
+  #   type: webhook                    # 对接企业自有的内容安全服务
+  #   stage: input
+  #   webhook: { url: "http://audit.internal/check", timeout: 3s, fail_open: false }
+
+alerting:
+  budget_thresholds: [0.8, 1.0]
+  dedupe_interval: 10m
+  channels: []
+  #  - { type: feishu,   url: os.environ/FEISHU_WEBHOOK,   secret: os.environ/FEISHU_SECRET }
+  #  - { type: dingtalk, url: os.environ/DINGTALK_WEBHOOK, secret: os.environ/DINGTALK_SECRET }
+  #  - { type: wecom,    url: os.environ/WECOM_WEBHOOK }
+
+logging:
+  level: info
+  format: json
+  callbacks: []
+  #  - { type: file, path: ./data/logs/requests.jsonl, max_size_mb: 100 }     # 供 Filebeat / SLS / ELK 采集
+  #  - { type: webhook, url: "http://billing.internal/ingest" }
+  #  - { type: langfuse, host: "http://langfuse.internal", public_key: os.environ/LANGFUSE_PK, secret_key: os.environ/LANGFUSE_SK }
