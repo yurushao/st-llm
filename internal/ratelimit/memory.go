@@ -17,8 +17,10 @@ const (
 
 // entry is the state of one scope. It is guarded by its shard's mutex.
 type entry struct {
-	sh       *memShard
-	win      int64 // index of the window cur* belongs to
+	sh *memShard
+	// win identifies the window cur* belongs to: its index (sliding) or its start in unix ms (fixed, where
+	// prev* stay unused).
+	win      int64
 	prevReq  int64
 	curReq   int64
 	prevTok  int64
@@ -50,6 +52,7 @@ type memory struct {
 	shards   [memShards]memShard
 	seed     maphash.Seed
 	windowMs int64
+	fixed    bool // AlgorithmFixed
 	now      func() time.Time
 	stop     chan struct{}
 	done     chan struct{}
@@ -64,12 +67,16 @@ type memory struct {
 // flight are removed by a janitor goroutine, which Close stops. Acquire allocates only the ticket.
 //
 // A ticket that is never released keeps its concurrency slot forever: callers must release with defer.
-func NewMemory() Limiter { return newMemory(Window, defaultJanitorInterval) }
+func NewMemory() Limiter { return newMemory(Window, defaultJanitorInterval, AlgorithmSliding) }
 
-func newMemory(window, janitorEvery time.Duration) *memory {
+// NewMemoryWith is NewMemory with an explicit windowing algorithm (see the package comment).
+func NewMemoryWith(alg Algorithm) Limiter { return newMemory(Window, defaultJanitorInterval, alg) }
+
+func newMemory(window, janitorEvery time.Duration, alg Algorithm) *memory {
 	m := &memory{
 		seed:     maphash.MakeSeed(),
 		windowMs: window.Milliseconds(),
+		fixed:    alg == AlgorithmFixed,
 		now:      time.Now,
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
@@ -110,9 +117,14 @@ func (m *memory) sweep() int {
 		sh := &m.shards[i]
 		sh.mu.Lock()
 		// Read the clock under the lock so a concurrent Acquire cannot be ahead of us.
-		win := m.now().UnixMilli() / m.windowMs
+		now := m.now().UnixMilli()
+		win := now / m.windowMs
 		for k, e := range sh.m {
-			if e.inflight == 0 && e.win < win-1 {
+			stale := e.win < win-1
+			if m.fixed {
+				stale = fixedLapsed(e.win, now, m.windowMs)
+			}
+			if e.inflight == 0 && stale {
 				delete(sh.m, k)
 				removed++
 			}
@@ -152,14 +164,16 @@ func (m *memory) unlock(mask uint64) {
 
 type memItem struct {
 	e       *entry
-	counted bool // RPM/TPM counters were charged
-	slot    bool // a concurrency slot is held
+	win     int64 // fixed windows: start of the window that was charged
+	counted bool  // RPM/TPM counters were charged
+	slot    bool  // a concurrency slot is held
 }
 
 type memTicket struct {
 	info     Info
-	win      int64
+	win      int64 // sliding: index of the window that was charged
 	est      int64
+	fixed    bool
 	released atomic.Bool
 	items    []memItem
 	inline   [4]memItem
@@ -182,10 +196,15 @@ func (t *memTicket) Release(actualTokens int64) {
 		// counters were stale); adjusting the orphan is then harmless.
 		e.sh.mu.Lock()
 		if it.counted && delta != 0 {
-			switch e.win {
-			case t.win:
+			switch {
+			case t.fixed:
+				// Only the window that was charged is corrected; once it lapsed its usage is forgotten anyway.
+				if e.win == it.win {
+					e.curTok = max(e.curTok+delta, 0)
+				}
+			case e.win == t.win:
 				e.curTok = max(e.curTok+delta, 0)
-			case t.win + 1:
+			case e.win == t.win+1:
 				e.prevTok = max(e.prevTok+delta, 0)
 			}
 		}
@@ -231,15 +250,33 @@ func (m *memory) Acquire(_ context.Context, limits []Limit, estTokens int64) (Ti
 		if e == nil {
 			continue // a fresh scope cannot violate a positive limit
 		}
-		e.roll(win)
 		kind, retry := 0, int64(0)
-		switch {
-		case l.RPM > 0 && weighted(e.prevReq, e.curReq, elapsed, m.windowMs)+1 > float64(l.RPM):
-			kind, retry = kindRPM, retryMs(e.prevReq, e.curReq, l.RPM-1, elapsed, m.windowMs)
-		case l.TPM > 0 && weighted(e.prevTok, e.curTok, elapsed, m.windowMs) >= float64(l.TPM):
-			kind, retry = kindTPM, retryMs(e.prevTok, e.curTok, l.TPM, elapsed, m.windowMs)+1
-		case l.MaxParallel > 0 && e.inflight >= int64(l.MaxParallel):
-			kind, retry = kindParallel, parallelRetryAfter.Milliseconds()
+		if m.fixed {
+			// Nothing is mutated here: a window is only opened in phase 2, by an admitted request.
+			var req, tok int64
+			open := !fixedLapsed(e.win, now, m.windowMs)
+			if open {
+				req, tok = e.curReq, e.curTok
+			}
+			left := e.win + m.windowMs - now // only meaningful (and then >= 1) while the window is open
+			switch {
+			case l.RPM > 0 && req+1 > l.RPM:
+				kind, retry = kindRPM, left
+			case l.TPM > 0 && tok >= l.TPM:
+				kind, retry = kindTPM, left
+			case l.MaxParallel > 0 && e.inflight >= int64(l.MaxParallel):
+				kind, retry = kindParallel, parallelRetryAfter.Milliseconds()
+			}
+		} else {
+			e.roll(win)
+			switch {
+			case l.RPM > 0 && weighted(e.prevReq, e.curReq, elapsed, m.windowMs)+1 > float64(l.RPM):
+				kind, retry = kindRPM, retryMs(e.prevReq, e.curReq, l.RPM-1, elapsed, m.windowMs)
+			case l.TPM > 0 && weighted(e.prevTok, e.curTok, elapsed, m.windowMs) >= float64(l.TPM):
+				kind, retry = kindTPM, retryMs(e.prevTok, e.curTok, l.TPM, elapsed, m.windowMs)+1
+			case l.MaxParallel > 0 && e.inflight >= int64(l.MaxParallel):
+				kind, retry = kindParallel, parallelRetryAfter.Milliseconds()
+			}
 		}
 		if kind != 0 {
 			m.unlock(mask)
@@ -248,7 +285,7 @@ func (m *memory) Acquire(_ context.Context, limits []Limit, estTokens int64) (Ti
 	}
 
 	// Phase 2: charge.
-	t := &memTicket{info: noLimitInfo, win: win, est: estTokens}
+	t := &memTicket{info: noLimitInfo, win: win, est: estTokens, fixed: m.fixed}
 	t.items = t.inline[:0]
 	reset := time.Duration(m.windowMs-elapsed) * time.Millisecond
 	for i := range ls {
@@ -256,10 +293,23 @@ func (m *memory) Acquire(_ context.Context, limits []Limit, estTokens int64) (Ti
 		e := es[i]
 		if e == nil {
 			e = &entry{sh: shs[i], win: win}
+			if m.fixed {
+				e.win = now
+			}
 			shs[i].m[l.Scope] = e
 		}
 		it := memItem{e: e}
-		if l.RPM > 0 || l.TPM > 0 {
+		switch {
+		case !(l.RPM > 0 || l.TPM > 0):
+		case m.fixed:
+			if fixedLapsed(e.win, now, m.windowMs) {
+				e.win, e.curReq, e.curTok = now, 0, 0 // this request opens the scope's next window
+			}
+			e.curReq++
+			e.curTok += estTokens
+			it.counted, it.win = true, e.win
+			addInfo(&t.info, l, e.curReq, e.curTok, time.Duration(e.win+m.windowMs-now)*time.Millisecond)
+		default:
 			e.curReq++
 			e.curTok += estTokens
 			it.counted = true

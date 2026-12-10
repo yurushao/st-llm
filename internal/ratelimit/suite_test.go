@@ -19,6 +19,7 @@ type harness struct {
 	lim     Limiter
 	window  time.Duration
 	exact   bool // the clock is fully controlled: assertions can be exact
+	fixed   bool // the limiter runs AlgorithmFixed
 	now     func() time.Time
 	advance func(d time.Duration)
 }
@@ -108,6 +109,9 @@ func runSuite(t *testing.T, mk func(t *testing.T) *harness) {
 	})
 
 	sub("BoundaryBurst", func(t *testing.T, h *harness) {
+		if h.fixed {
+			t.Skip("sliding-window property; fixed windows allow the burst (see FixedBoundaryBurst)")
+		}
 		const n = 100
 		lim := []Limit{{Scope: "team:burst", RPM: n}}
 		h.align()
@@ -170,8 +174,8 @@ func runSuite(t *testing.T, mk func(t *testing.T) *harness) {
 	})
 
 	sub("TPMCorrectionAfterRollover", func(t *testing.T, h *harness) {
-		if !h.exact {
-			t.Skip("needs a controlled clock")
+		if !h.exact || h.fixed {
+			t.Skip("needs a controlled clock and the sliding algorithm")
 		}
 		lim := []Limit{{Scope: "user:roll", TPM: 1000}}
 		h.align()
@@ -300,6 +304,148 @@ func runSuite(t *testing.T, mk func(t *testing.T) *harness) {
 		t1.Release(1)
 		t2.Release(1)
 		mustReject(t, h.lim, limits[19:], 1, "RPM")
+	})
+
+	// ---- fixed windows (rate_limit.algorithm: fixed) ----
+
+	fixedSub := func(name string, fn func(t *testing.T, h *harness)) {
+		sub(name, func(t *testing.T, h *harness) {
+			if !h.fixed {
+				t.Skip("fixed-window algorithm only")
+			}
+			fn(t, h)
+		})
+	}
+	// tol is how far a wall-clock backend may be off (scheduling, round trips); zero with a controlled clock.
+	tol := func(h *harness) time.Duration {
+		if h.exact {
+			return 0
+		}
+		return h.window / 8
+	}
+	within := func(t *testing.T, what string, got, want, tolerance time.Duration) {
+		t.Helper()
+		if got > want || got < want-tolerance {
+			t.Fatalf("%s = %v, want within [%v, %v]", what, got, want-tolerance, want)
+		}
+	}
+
+	// The window opens at the scope's first admitted request, wherever the clock minute stands, lasts exactly
+	// one window, is not moved by rejected requests, and RetryAfter / Reset count down to its end.
+	fixedSub("FixedAnchoredAtFirstRequest", func(t *testing.T, h *harness) {
+		const n = 3
+		lim := []Limit{{Scope: "key:anchor", RPM: n}}
+		h.align()
+		h.advance(h.window * 2 / 5) // in the middle of a clock-aligned window: alignment must not matter
+		first := mustAcquire(t, h.lim, lim, 0)
+		within(t, "Reset of the opening request", first.Info().Reset, h.window, tol(h))
+		for i := 1; i < n; i++ {
+			mustAcquire(t, h.lim, lim, 0)
+		}
+		ce := mustReject(t, h.lim, lim, 0, "RPM")
+		within(t, "RetryAfter right after the window opened", ce.RetryAfter, h.window, tol(h))
+		// 70% in: a clock-aligned window (opened 40% into its minute) would have rolled over by now.
+		h.advance(h.window * 7 / 10)
+		ce = mustReject(t, h.lim, lim, 0, "RPM")
+		within(t, "RetryAfter 70% into the window", ce.RetryAfter, h.window*3/10, tol(h))
+		if h.exact {
+			h.advance(ce.RetryAfter - 2*time.Millisecond)
+			if late := mustReject(t, h.lim, lim, 0, "RPM"); late.RetryAfter != 2*time.Millisecond {
+				t.Fatalf("RetryAfter 2ms before the end = %v", late.RetryAfter)
+			}
+			h.advance(2 * time.Millisecond)
+		} else {
+			h.advance(ce.RetryAfter)
+		}
+		// Exactly one window after the first request the whole limit is back, in a window anchored now.
+		reopened := mustAcquire(t, h.lim, lim, 0)
+		if got := reopened.Info(); got.LimitRequests != n || got.RemainingRequests != n-1 {
+			t.Fatalf("info of the request that opened the next window = %+v", got)
+		}
+		within(t, "Reset of the next window", reopened.Info().Reset, h.window, tol(h))
+		for i := 1; i < n; i++ {
+			mustAcquire(t, h.lim, lim, 0)
+		}
+		ce = mustReject(t, h.lim, lim, 0, "RPM")
+		within(t, "RetryAfter in the next window", ce.RetryAfter, h.window, tol(h))
+	})
+
+	// The documented trade-off: a full limit at the end of one window and another right after it closes.
+	fixedSub("FixedBoundaryBurst", func(t *testing.T, h *harness) {
+		const n = 20
+		lim := []Limit{{Scope: "team:fburst", RPM: n}}
+		mustAcquire(t, h.lim, lim, 0) // opens the window
+		h.advance(h.window * 9 / 10)
+		for i := 1; i < n; i++ {
+			mustAcquire(t, h.lim, lim, 0)
+		}
+		ce := mustReject(t, h.lim, lim, 0, "RPM")
+		h.advance(ce.RetryAfter)
+		for i := 0; i < n; i++ { // 2n-1 requests within ~10% of a window: allowed by design
+			mustAcquire(t, h.lim, lim, 0)
+		}
+		mustReject(t, h.lim, lim, 0, "RPM")
+	})
+
+	// TPM shares the scope's window with RPM: reservation, correction inside the window, nothing carried over.
+	fixedSub("FixedTPM", func(t *testing.T, h *harness) {
+		lim := []Limit{{Scope: "user:ftpm", RPM: 100, TPM: 1000}}
+		t1 := mustAcquire(t, h.lim, lim, 600)
+		t2 := mustAcquire(t, h.lim, lim, 600) // 600 < 1000: admitted although it overshoots
+		if got := t2.Info(); got.RemainingTokens != 0 || got.RemainingRequests != 98 {
+			t.Fatalf("info = %+v", got)
+		}
+		h.advance(h.window / 4)
+		ce := mustReject(t, h.lim, lim, 1, "TPM")
+		within(t, "TPM RetryAfter", ce.RetryAfter, h.window*3/4, tol(h))
+		t1.Release(100) // 1200 - 500 = 700
+		t3 := mustAcquire(t, h.lim, lim, 50)
+		if got := t3.Info(); got.RemainingTokens != 250 || got.RemainingRequests != 97 {
+			t.Fatalf("info after correction = %+v", got)
+		}
+		t2.Release(900) // 750 + 300 = 1050
+		mustReject(t, h.lim, lim, 1, "TPM")
+		// The window closes: tokens and requests are forgotten together.
+		h.advance(h.window*3/4 + tol(h))
+		t4 := mustAcquire(t, h.lim, lim, 10)
+		if got := t4.Info(); got.RemainingTokens != 990 || got.RemainingRequests != 99 {
+			t.Fatalf("info in the next window = %+v", got)
+		}
+		// A correction for the closed window is dropped, whatever its size.
+		t3.Release(1 << 40)
+		t5 := mustAcquire(t, h.lim, lim, 10)
+		if got := t5.Info(); got.RemainingTokens != 980 {
+			t.Fatalf("a late correction leaked into the next window: %+v", got)
+		}
+		t4.Release(10)
+		t5.Release(10)
+	})
+
+	// Every scope has its own anchor; a rejected call opens no window for the scopes that would have admitted it.
+	fixedSub("FixedPerScopeWindows", func(t *testing.T, h *harness) {
+		key := Limit{Scope: "key:fscope", RPM: 1}
+		team := Limit{Scope: "team:fscope", RPM: 3}
+		mustAcquire(t, h.lim, []Limit{key}, 0) // key window opens at T
+		h.advance(h.window / 2)
+		// T+W/2: the key rejects; the team (fresh) must not get a window out of this.
+		ce := mustReject(t, h.lim, []Limit{team, key}, 0, "RPM")
+		within(t, "RetryAfter of the key scope", ce.RetryAfter, h.window/2, tol(h))
+		if !strings.Contains(ce.Message, "API 密钥") {
+			t.Fatalf("message does not name the key scope: %q", ce.Message)
+		}
+		h.advance(h.window/2 + tol(h))
+		// T+W: the key's window closed; both scopes open a window now.
+		both := mustAcquire(t, h.lim, []Limit{team, key}, 0)
+		if got := both.Info(); got.LimitRequests != 1 || got.RemainingRequests != 0 {
+			t.Fatalf("info = %+v", got)
+		}
+		within(t, "Reset", both.Info().Reset, h.window, tol(h))
+		mustAcquire(t, h.lim, []Limit{team}, 0)
+		mustAcquire(t, h.lim, []Limit{team}, 0)
+		// T+1.5W (+2 tol): had the rejected call opened the team's window at T+W/2 it would be over by now.
+		h.advance(h.window/2 + tol(h))
+		ce = mustReject(t, h.lim, []Limit{team}, 0, "RPM")
+		within(t, "RetryAfter of the team scope", ce.RetryAfter, h.window/2-tol(h), 2*tol(h))
 	})
 
 	sub("HammerRPM", func(t *testing.T, h *harness) {

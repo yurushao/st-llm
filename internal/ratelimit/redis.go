@@ -26,6 +26,13 @@ import (
 //	                                 TTL 2 windows + 1s
 //	<prefix>{rl}:p:<scope>   zset   member=<ticket id> score=<slot expiry, ms, server clock>
 //	                                 TTL slot TTL + 1s
+//	<prefix>{rl}:f:<scope>   hash   fixed-window algorithm only (it does not use the c: hash):
+//	                                 s=<window start, ms, server clock> r=<requests> t=<tokens>
+//	                                 TTL until the window closes + 1s
+//
+// The two algorithms keep their counters under different keys on purpose: replicas that were (mis)configured
+// with different rate_limit.algorithm values then enforce their own view instead of corrupting each other's
+// counters. They would not share RPM/TPM counts though, so every replica must use the same algorithm.
 //
 // Clock: scripts use the redis server clock (TIME), so gateway replicas need no clock synchronisation.
 // This requires redis >= 5 (effect replication of scripts). On a redis failover the new master's clock
@@ -118,6 +125,95 @@ end
 return out
 `)
 
+// acquireFixedScript is acquireScript for the fixed-window algorithm (see the package comment). KEYS and ARGV
+// as acquireScript, with the f: hash in place of the c: hash.
+// Returns {0, scope index, kind, retry ms} or {1, now ms, per scope {requests, tokens, window start ms, ms
+// until the window closes}}. A window is opened (and charged) only when every scope admits the request.
+var acquireFixedScript = redis.NewScript(`
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local W = tonumber(ARGV[1])
+local est = tonumber(ARGV[2])
+local id = ARGV[3]
+local ttl = tonumber(ARGV[4])
+local n = #KEYS / 2
+local function I(x) return string.format('%.0f', x) end
+local st = {}
+for i = 1, n do
+  local a = 4 + (i - 1) * 3
+  local rpm, tpm, par = tonumber(ARGV[a + 1]), tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3])
+  local s, r, k = now, 0, 0
+  if rpm > 0 or tpm > 0 then
+    local h = redis.call('HMGET', KEYS[2 * i - 1], 's', 'r', 't')
+    local hs = tonumber(h[1])
+    if hs and now - hs < W and hs - now < W then
+      s, r, k = hs, tonumber(h[2]) or 0, tonumber(h[3]) or 0
+    end
+    if rpm > 0 and r + 1 > rpm then
+      return {0, i, 1, s + W - now}
+    end
+    if tpm > 0 and k >= tpm then
+      return {0, i, 2, s + W - now}
+    end
+  end
+  if par > 0 then
+    redis.call('ZREMRANGEBYSCORE', KEYS[2 * i], '-inf', I(now))
+    if redis.call('ZCARD', KEYS[2 * i]) >= par then
+      return {0, i, 3, 1000}
+    end
+  end
+  st[i] = {rpm, tpm, par, s, r, k}
+end
+local out = {1, now}
+for i = 1, n do
+  local x = st[i]
+  if x[1] > 0 or x[2] > 0 then
+    local r, k = x[5] + 1, x[6] + est
+    local left = x[4] + W - now
+    redis.call('HSET', KEYS[2 * i - 1], 's', I(x[4]), 'r', I(r), 't', I(k))
+    redis.call('PEXPIRE', KEYS[2 * i - 1], I(left + 1000))
+    out[#out + 1] = r
+    out[#out + 1] = k
+    out[#out + 1] = x[4]
+    out[#out + 1] = left
+  else
+    out[#out + 1] = 0
+    out[#out + 1] = 0
+    out[#out + 1] = 0
+    out[#out + 1] = 0
+  end
+  if x[3] > 0 then
+    redis.call('ZADD', KEYS[2 * i], I(now + ttl), id)
+    redis.call('PEXPIRE', KEYS[2 * i], I(ttl + 1000))
+  end
+end
+return out
+`)
+
+// releaseFixedScript — KEYS as acquireFixedScript. ARGV: token delta (actual - estimate), ticket id, then per
+// scope {flags (1 = counters charged, 2 = slot held), start of the window that was charged}. The correction
+// is applied only while that window is still the scope's open one.
+var releaseFixedScript = redis.NewScript(`
+local delta = tonumber(ARGV[1])
+local id = ARGV[2]
+local n = #KEYS / 2
+for i = 1, n do
+  local flags = tonumber(ARGV[2 * i + 1])
+  if flags % 2 == 1 and delta ~= 0 then
+    local ck = KEYS[2 * i - 1]
+    if redis.call('HGET', ck, 's') == ARGV[2 * i + 2] then
+      if redis.call('HINCRBY', ck, 't', string.format('%.0f', delta)) < 0 then
+        redis.call('HSET', ck, 't', '0')
+      end
+    end
+  end
+  if flags >= 2 then
+    redis.call('ZREM', KEYS[2 * i], id)
+  end
+end
+return 1
+`)
+
 // releaseScript — KEYS as acquireScript. ARGV: token delta (actual - estimate), window index of the
 // acquire, ticket id, then per scope flags (1 = counters charged, 2 = slot held).
 var releaseScript = redis.NewScript(`
@@ -168,6 +264,7 @@ type redisLimiter struct {
 	mem      *memory // fail-open fallback
 	breaker  *redisx.Breaker
 	windowMs int64
+	fixed    bool // AlgorithmFixed
 	slotTTL  time.Duration
 
 	idPrefix string
@@ -196,10 +293,16 @@ type redisLimiter struct {
 //
 // The limiter does not own client: Close stops the background slot refresher but leaves client open.
 func NewRedis(client redis.UniversalClient, prefix string, failOpen bool, logger *slog.Logger) Limiter {
-	return newRedis(client, prefix, failOpen, logger, Window, defaultSlotTTL)
+	return newRedis(client, prefix, failOpen, logger, Window, defaultSlotTTL, AlgorithmSliding)
 }
 
-func newRedis(client redis.UniversalClient, prefix string, failOpen bool, logger *slog.Logger, window, slotTTL time.Duration) *redisLimiter {
+// NewRedisWith is NewRedis with an explicit windowing algorithm (see the package comment). The fail-open
+// memory fallback uses the same algorithm. All replicas sharing a redis must be configured alike.
+func NewRedisWith(client redis.UniversalClient, prefix string, failOpen bool, logger *slog.Logger, alg Algorithm) Limiter {
+	return newRedis(client, prefix, failOpen, logger, Window, defaultSlotTTL, alg)
+}
+
+func newRedis(client redis.UniversalClient, prefix string, failOpen bool, logger *slog.Logger, window, slotTTL time.Duration, alg Algorithm) *redisLimiter {
 	var rnd [8]byte
 	_, _ = rand.Read(rnd[:])
 	l := &redisLimiter{
@@ -208,9 +311,10 @@ func newRedis(client redis.UniversalClient, prefix string, failOpen bool, logger
 		prefix:   strings.NewReplacer("{", "", "}", "").Replace(prefix) + "{rl}:",
 		failOpen: failOpen,
 		logger:   logger,
-		mem:      newMemory(window, defaultJanitorInterval),
+		mem:      newMemory(window, defaultJanitorInterval, alg),
 		breaker:  redisx.NewBreaker(breakerFailures, breakerCooldown),
 		windowMs: window.Milliseconds(),
+		fixed:    alg == AlgorithmFixed,
 		slotTTL:  slotTTL,
 		idPrefix: hex.EncodeToString(rnd[:]) + "-",
 		live:     make(map[*redisTicket]struct{}),
@@ -262,8 +366,9 @@ type redisTicket struct {
 	info     Info
 	keys     []string
 	flags    []uint8 // per scope: 1 = counters charged, 2 = slot held
+	starts   []int64 // fixed windows: per scope, start (ms) of the window that was charged
 	id       string
-	win      int64
+	win      int64 // sliding: index of the window that was charged
 	est      int64
 	slots    bool
 	released atomic.Bool
@@ -292,14 +397,23 @@ func (t *redisTicket) Release(actualTokens int64) {
 	if !l.breaker.Allow() {
 		return // redis is down: the slot expires by TTL, the token correction is dropped
 	}
-	args := make([]any, 0, 3+len(t.flags))
-	args = append(args, delta, t.win, t.id)
-	for _, f := range t.flags {
-		args = append(args, int(f))
+	script := releaseScript
+	args := make([]any, 0, 3+2*len(t.flags))
+	if l.fixed {
+		script = releaseFixedScript
+		args = append(args, delta, t.id)
+		for i, f := range t.flags {
+			args = append(args, int(f), strconv.FormatInt(t.starts[i], 10))
+		}
+	} else {
+		args = append(args, delta, t.win, t.id)
+		for _, f := range t.flags {
+			args = append(args, int(f))
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
 	defer cancel()
-	if err := releaseScript.Run(ctx, l.client, t.keys, args...).Err(); err != nil {
+	if err := script.Run(ctx, l.client, t.keys, args...).Err(); err != nil {
 		l.breaker.Failure()
 		l.logf("redis rate limiter release failed", err)
 		return
@@ -330,9 +444,13 @@ func (l *redisLimiter) Acquire(ctx context.Context, limits []Limit, estTokens in
 	}
 	args := make([]any, 0, 4+3*len(ls))
 	args = append(args, l.windowMs, estTokens, t.id, l.slotTTL.Milliseconds())
+	script, counters := acquireScript, "c:"
+	if l.fixed {
+		script, counters = acquireFixedScript, "f:"
+	}
 	for i := range ls {
 		s := &ls[i]
-		t.keys = append(t.keys, l.prefix+"c:"+s.Scope, l.prefix+"p:"+s.Scope)
+		t.keys = append(t.keys, l.prefix+counters+s.Scope, l.prefix+"p:"+s.Scope)
 		args = append(args, s.RPM, s.TPM, s.MaxParallel)
 		if s.RPM > 0 || s.TPM > 0 {
 			t.flags[i] |= 1
@@ -343,7 +461,7 @@ func (l *redisLimiter) Acquire(ctx context.Context, limits []Limit, estTokens in
 		}
 	}
 
-	res, err := acquireScript.Run(ctx, l.client, t.keys, args...).Int64Slice()
+	res, err := script.Run(ctx, l.client, t.keys, args...).Int64Slice()
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr // the caller went away; not redis' fault
@@ -360,13 +478,25 @@ func (l *redisLimiter) Acquire(ctx context.Context, limits []Limit, estTokens in
 		}
 		return nil, limitError(ls[idx].Scope, kind, limitOf(&ls[idx], kind), retryDuration(res[3]))
 	}
-	if len(res) != 3+2*len(ls) || res[0] != 1 {
-		return l.fallback(ctx, limits, estTokens, errors.New("ratelimit: malformed script reply"))
-	}
-	t.win = res[1]
-	reset := time.Duration(l.windowMs-res[2]) * time.Millisecond
-	for i := range ls {
-		addInfo(&t.info, &ls[i], res[3+2*i], res[4+2*i], reset)
+	if l.fixed {
+		if len(res) != 2+4*len(ls) || res[0] != 1 {
+			return l.fallback(ctx, limits, estTokens, errors.New("ratelimit: malformed script reply"))
+		}
+		t.starts = make([]int64, len(ls))
+		for i := range ls {
+			r := res[2+4*i:]
+			t.starts[i] = r[2]
+			addInfo(&t.info, &ls[i], r[0], r[1], time.Duration(r[3])*time.Millisecond)
+		}
+	} else {
+		if len(res) != 3+2*len(ls) || res[0] != 1 {
+			return l.fallback(ctx, limits, estTokens, errors.New("ratelimit: malformed script reply"))
+		}
+		t.win = res[1]
+		reset := time.Duration(l.windowMs-res[2]) * time.Millisecond
+		for i := range ls {
+			addInfo(&t.info, &ls[i], res[3+2*i], res[4+2*i], reset)
+		}
 	}
 	if t.slots {
 		l.mu.Lock()

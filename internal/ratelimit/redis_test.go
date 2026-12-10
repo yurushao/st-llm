@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,7 +55,7 @@ func newMini(t testing.TB) (*miniredis.Miniredis, *miniClock, *redis.Client) {
 }
 
 func newTestRedis(t testing.TB, c redis.UniversalClient, prefix string, failOpen bool, logger *slog.Logger, window, slotTTL time.Duration) *redisLimiter {
-	l := newRedis(c, prefix, failOpen, logger, window, slotTTL)
+	l := newRedis(c, prefix, failOpen, logger, window, slotTTL, AlgorithmSliding)
 	t.Cleanup(func() { _ = l.Close() })
 	return l
 }
@@ -66,6 +67,120 @@ func TestRedisSuiteMiniredis(t *testing.T) {
 		l := newTestRedis(t, c, "stllm:", false, nil, Window, defaultSlotTTL)
 		return &harness{lim: l, window: Window, exact: true, now: clk.Now, advance: clk.Advance}
 	})
+}
+
+func newTestRedisFixed(t testing.TB, c redis.UniversalClient, prefix string, failOpen bool, window time.Duration) *redisLimiter {
+	l := newRedis(c, prefix, failOpen, nil, window, defaultSlotTTL, AlgorithmFixed)
+	t.Cleanup(func() { _ = l.Close() })
+	return l
+}
+
+func TestRedisSuiteMiniredisFixed(t *testing.T) {
+	runSuite(t, func(t *testing.T) *harness {
+		_, clk, c := newMini(t)
+		l := newTestRedisFixed(t, c, "stllm:", false, Window)
+		return &harness{lim: l, window: Window, exact: true, fixed: true, now: clk.Now, advance: clk.Advance}
+	})
+}
+
+func TestRedisFixedKeyLayoutAndTTL(t *testing.T) {
+	mr, clk, c := newMini(t)
+	l := newTestRedisFixed(t, c, "gw{x}:", false, Window)
+	lim := []Limit{{Scope: "team:42", RPM: 5, TPM: 100, MaxParallel: 2}}
+	tk := mustAcquire(t, l, lim, 7)
+	fk, pk := "gwx:{rl}:f:team:42", "gwx:{rl}:p:team:42"
+	if !mr.Exists(fk) || !mr.Exists(pk) || mr.Exists("gwx:{rl}:c:team:42") {
+		t.Fatalf("unexpected keys: %v", mr.Keys())
+	}
+	start := strconv.FormatInt(clk.Now().UnixMilli(), 10)
+	if s, r, k := mr.HGet(fk, "s"), mr.HGet(fk, "r"), mr.HGet(fk, "t"); s != start || r != "1" || k != "7" {
+		t.Fatalf("hash = s:%q r:%q t:%q, want s:%s r:1 t:7", s, r, k, start)
+	}
+	if ttl := mr.TTL(fk); ttl != Window+time.Second {
+		t.Fatalf("counter ttl = %v", ttl)
+	}
+	// A later request keeps the anchor and shortens the TTL to what is left of the window.
+	clk.Advance(20 * time.Second)
+	tk2 := mustAcquire(t, l, lim, 7)
+	if s, r := mr.HGet(fk, "s"), mr.HGet(fk, "r"); s != start || r != "2" {
+		t.Fatalf("hash after second request = s:%q r:%q", s, r)
+	}
+	if ttl := mr.TTL(fk); ttl != 41*time.Second {
+		t.Fatalf("counter ttl after 20s = %v", ttl)
+	}
+	tk.Release(3)
+	tk2.Release(7)
+	if got := mr.HGet(fk, "t"); got != "10" {
+		t.Fatalf("t after release = %q", got)
+	}
+	if mr.Exists(pk) {
+		t.Fatal("slot not removed by Release")
+	}
+	// The window closes: the key is gone on its own, and the next request opens a new window.
+	clk.Advance(41 * time.Second)
+	if len(mr.Keys()) != 0 {
+		t.Fatalf("keys left behind: %v", mr.Keys())
+	}
+	mustAcquire(t, l, lim, 0).Release(0)
+	if s := mr.HGet(fk, "s"); s != strconv.FormatInt(clk.Now().UnixMilli(), 10) {
+		t.Fatalf("new window start = %q", s)
+	}
+}
+
+// Two replicas on one redis share fixed windows; a replica configured with the other algorithm keeps its own
+// counters (different key) instead of corrupting them.
+func TestRedisFixedSharedAcrossReplicas(t *testing.T) {
+	mr, clk, c := newMini(t)
+	a := newTestRedisFixed(t, c, "p:", false, Window)
+	b := newTestRedisFixed(t, c, "p:", false, Window)
+	sliding := newTestRedis(t, c, "p:", false, nil, Window, defaultSlotTTL)
+	lim := []Limit{{Scope: "key:shared", RPM: 4, TPM: 1000}}
+	var first Ticket
+	for i := 0; i < 4; i++ {
+		tk := mustAcquire(t, []Limiter{a, b}[i%2], lim, 100)
+		if i == 0 {
+			first = tk
+		}
+		clk.Advance(time.Second)
+	}
+	ceA := mustReject(t, a, lim, 0, "RPM")
+	ceB := mustReject(t, b, lim, 0, "RPM")
+	if ceA.RetryAfter != 56*time.Second || ceB.RetryAfter != ceA.RetryAfter || ceA.Message != ceB.Message {
+		t.Fatalf("replicas disagree: %v %q / %v %q", ceA.RetryAfter, ceA.Message, ceB.RetryAfter, ceB.Message)
+	}
+	// A token correction made through the other replica's client lands in the shared window.
+	first.Release(40)
+	if got := mr.HGet("p:{rl}:f:key:shared", "t"); got != "340" {
+		t.Fatalf("t = %q", got)
+	}
+	mustAcquire(t, sliding, lim, 0).Release(0)
+	if got := mr.HGet("p:{rl}:f:key:shared", "r"); got != "4" {
+		t.Fatalf("a sliding replica touched the fixed counters: r = %q", got)
+	}
+	clk.Advance(56 * time.Second)
+	tk := mustAcquire(t, b, lim, 0)
+	if got := tk.Info(); got.RemainingRequests != 3 || got.RemainingTokens != 1000 || got.Reset != Window {
+		t.Fatalf("info in the new window = %+v", got)
+	}
+}
+
+// With redis gone, the fail-open fallback enforces fixed windows per instance as well.
+func TestRedisFixedFailOpenUsesFixedWindows(t *testing.T) {
+	mr, _, c := newMini(t)
+	l := newTestRedisFixed(t, c, "p:", true, Window)
+	clk := &fakeClock{t: time.Date(2026, 12, 9, 10, 0, 59, 0, time.UTC)}
+	l.mem.now = clk.Now
+	lim := []Limit{{Scope: "key:fo", RPM: 1}}
+	mr.Close()
+	if _, ok := mustAcquire(t, l, lim, 0).(*memTicket); !ok {
+		t.Fatal("want a memory fallback ticket")
+	}
+	clk.Advance(2 * time.Second) // crossed a clock minute: a clock-aligned window would have rolled
+	if ce := mustReject(t, l, lim, 0, "RPM"); ce.RetryAfter != 58*time.Second {
+		t.Fatalf("RetryAfter = %v, want 58s", ce.RetryAfter)
+	}
+	clk.Advance(58 * time.Second)
+	mustAcquire(t, l, lim, 0).Release(0)
 }
 
 func TestRedisKeyLayoutAndTTL(t *testing.T) {
@@ -387,6 +502,61 @@ func TestRedisSuiteReal(t *testing.T) {
 	})
 }
 
+func TestRedisSuiteRealFixed(t *testing.T) {
+	s := redistest.Start(t)
+	c := s.Client(t)
+	var seq atomic.Int64
+	runSuite(t, func(t *testing.T) *harness {
+		prefix := fmt.Sprintf("f%d:", seq.Add(1))
+		l := newTestRedisFixed(t, c, prefix, false, realWindow)
+		return &harness{
+			lim: l, window: realWindow, exact: false, fixed: true,
+			now:     func() time.Time { return serverNow(t, c) },
+			advance: time.Sleep,
+		}
+	})
+}
+
+// The fixed-window scripts on a real redis: EVALSHA → NOSCRIPT → EVAL, key layout, expiry with the window.
+func TestRedisRealFixedScriptFlushAndKeys(t *testing.T) {
+	s := redistest.Start(t)
+	c := s.Client(t)
+	l := newTestRedisFixed(t, c, "gw:", false, realWindow)
+	lim := []Limit{{Scope: "team:42", RPM: 5, TPM: 100, MaxParallel: 2}}
+	before := serverNow(t, c).UnixMilli()
+	tk := mustAcquire(t, l, lim, 7)
+	if err := c.ScriptFlush(bg).Err(); err != nil {
+		t.Fatal(err)
+	}
+	tk2 := mustAcquire(t, l, lim, 7)
+	h, err := c.HGetAll(bg, "gw:{rl}:f:team:42").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := strconv.ParseInt(h["s"], 10, 64)
+	if h["r"] != "2" || h["t"] != "14" || start < before || start > serverNow(t, c).UnixMilli() {
+		t.Fatalf("hash = %v (acquired after %d)", h, before)
+	}
+	if pttl := c.PTTL(bg, "gw:{rl}:f:team:42").Val(); pttl <= 0 || pttl > realWindow+time.Second {
+		t.Fatalf("pttl = %v", pttl)
+	}
+	if err := c.ScriptFlush(bg).Err(); err != nil {
+		t.Fatal(err)
+	}
+	tk.Release(1) // release script after a flush as well
+	tk2.Release(7)
+	if got := c.HGet(bg, "gw:{rl}:f:team:42", "t").Val(); got != "8" {
+		t.Fatalf("t after release = %q", got)
+	}
+	if n := c.ZCard(bg, "gw:{rl}:p:team:42").Val(); n != 0 {
+		t.Fatalf("%d slots left", n)
+	}
+	time.Sleep(realWindow + 1200*time.Millisecond)
+	if n := c.Exists(bg, "gw:{rl}:f:team:42").Val(); n != 0 {
+		t.Fatal("fixed-window key did not expire with its window")
+	}
+}
+
 func TestRedisRealScriptFlushAndKeys(t *testing.T) {
 	s := redistest.Start(t)
 	c := s.Client(t)
@@ -439,7 +609,7 @@ func TestRedisRealSlotLeakAndRefresh(t *testing.T) {
 	s := redistest.Start(t)
 	c := s.Client(t)
 	const ttl = 900 * time.Millisecond
-	replica := newRedis(c, "p:", false, nil, realWindow, ttl) // refreshes every 300ms
+	replica := newRedis(c, "p:", false, nil, realWindow, ttl, AlgorithmSliding) // refreshes every 300ms
 	other := newTestRedis(t, c, "p:", false, nil, realWindow, ttl)
 	lim := []Limit{{Scope: "key:leak", MaxParallel: 1}}
 	mustAcquire(t, replica, lim, 0)

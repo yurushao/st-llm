@@ -33,7 +33,7 @@ func (c *fakeClock) Advance(d time.Duration) {
 
 func newFakeMemory(t testing.TB) (*memory, *fakeClock) {
 	clk := &fakeClock{t: time.Date(2026, 12, 9, 10, 0, 17, 123e6, time.UTC)}
-	m := newMemory(Window, time.Hour)
+	m := newMemory(Window, time.Hour, AlgorithmSliding)
 	m.now = clk.Now
 	t.Cleanup(func() { _ = m.Close() })
 	return m, clk
@@ -44,6 +44,96 @@ func TestMemorySuite(t *testing.T) {
 		m, clk := newFakeMemory(t)
 		return &harness{lim: m, window: Window, exact: true, now: clk.Now, advance: clk.Advance}
 	})
+}
+
+func newFakeMemoryFixed(t testing.TB) (*memory, *fakeClock) {
+	clk := &fakeClock{t: time.Date(2026, 12, 9, 10, 0, 17, 123e6, time.UTC)}
+	m := newMemory(Window, time.Hour, AlgorithmFixed)
+	m.now = clk.Now
+	t.Cleanup(func() { _ = m.Close() })
+	return m, clk
+}
+
+func TestMemorySuiteFixed(t *testing.T) {
+	runSuite(t, func(t *testing.T) *harness {
+		m, clk := newFakeMemoryFixed(t)
+		return &harness{lim: m, window: Window, exact: true, fixed: true, now: clk.Now, advance: clk.Advance}
+	})
+}
+
+// A fixed-window scope is swept once its window lapsed (and nothing is in flight), and a correction that
+// arrives for a swept scope is harmless.
+func TestMemoryJanitorFixed(t *testing.T) {
+	m, clk := newFakeMemoryFixed(t)
+	lim := []Limit{{Scope: "key:fx", RPM: 2, TPM: 100}}
+	tk := mustAcquire(t, m, lim, 10)
+	held := mustAcquire(t, m, []Limit{{Scope: "team:busy", MaxParallel: 1}}, 0)
+	clk.Advance(Window - time.Millisecond)
+	if n := m.sweep(); n != 0 {
+		t.Fatalf("swept %d scopes whose window is still open", n)
+	}
+	clk.Advance(time.Millisecond)
+	if n := m.sweep(); n != 1 { // key:fx lapsed; team:busy still holds a slot
+		t.Fatalf("swept %d scopes, want 1", n)
+	}
+	fresh := mustAcquire(t, m, lim, 10)
+	tk.Release(1 << 40) // adjusts the orphaned entry only
+	if got := fresh.Info(); got.RemainingTokens != 90 || got.RemainingRequests != 1 || got.Reset != Window {
+		t.Fatalf("info after sweep = %+v", got)
+	}
+	held.Release(0)
+	clk.Advance(Window)
+	if n := m.sweep(); n != 2 || m.scopes() != 0 {
+		t.Fatalf("swept %d, %d scopes left", n, m.scopes())
+	}
+}
+
+func TestMemoryAllocsFixed(t *testing.T) {
+	m, _ := newFakeMemoryFixed(t)
+	limits := []Limit{
+		{Scope: "key:0123456789abcdef", RPM: 1 << 40, TPM: 1 << 50, MaxParallel: 1 << 30},
+		{Scope: "team:alpha", RPM: 1 << 40, TPM: 1 << 50},
+		{Scope: "global", RPM: 1 << 40},
+	}
+	mustAcquire(t, m, limits, 1).Release(1)
+	if allocs := testing.AllocsPerRun(1000, func() {
+		tk, err := m.Acquire(bg, limits, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tk.Release(90)
+	}); allocs > 1 {
+		t.Fatalf("Acquire+Release allocates %.1f objects, want <= 1 (the ticket)", allocs)
+	}
+}
+
+func TestParseAlgorithm(t *testing.T) {
+	for in, want := range map[string]Algorithm{"": AlgorithmSliding, "sliding": AlgorithmSliding, "fixed": AlgorithmFixed} {
+		if got, err := ParseAlgorithm(in); err != nil || got != want {
+			t.Errorf("ParseAlgorithm(%q) = %q, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"Fixed", "fixed ", "token-bucket", "leaky", "0"} {
+		if _, err := ParseAlgorithm(in); err == nil {
+			t.Errorf("ParseAlgorithm(%q) must fail", in)
+		}
+	}
+}
+
+func TestFixedLapsed(t *testing.T) {
+	const w = 60000
+	for _, c := range []struct {
+		start, now int64
+		want       bool
+	}{
+		{1000, 1000, false}, {1000, 1000 + w - 1, false}, {1000, 1000 + w, true}, {1000, 1000 + 5*w, true},
+		// The clock stepped back: the window is kept (it only gets longer) unless its start is absurd.
+		{1000 + w - 1, 1000, false}, {1000 + w, 1000, true},
+	} {
+		if got := fixedLapsed(c.start, c.now, w); got != c.want {
+			t.Errorf("fixedLapsed(%d, %d) = %v", c.start, c.now, got)
+		}
+	}
 }
 
 func TestMemoryJanitor(t *testing.T) {
@@ -87,7 +177,7 @@ func TestMemoryJanitor(t *testing.T) {
 
 func TestMemoryJanitorGoroutine(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
-	m := newMemory(Window, 5*time.Millisecond)
+	m := newMemory(Window, 5*time.Millisecond, AlgorithmSliding)
 	// The janitor only reads the clock on a tick; install the fake one before any tick can matter.
 	m.shards[0].mu.Lock()
 	m.now = clk.Now
@@ -218,7 +308,7 @@ func BenchmarkMemoryAcquireParallelNoGlobal(b *testing.B) {
 
 // The 429 names the limit that was hit in LiteLLM's terms and on Error.Limit, never the scope id.
 func TestLimitErrorDetails(t *testing.T) {
-	m := newMemory(Window, time.Hour)
+	m := newMemory(Window, time.Hour, AlgorithmSliding)
 	defer m.Close()
 	ctx := context.Background()
 	secret := "key:0123456789abcdef0123456789abcdef"

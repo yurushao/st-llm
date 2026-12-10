@@ -22,6 +22,27 @@
 //
 // The memory and redis backends run the same arithmetic (IEEE doubles in Go and in Lua) on millisecond
 // timestamps, so given the same clock they take identical decisions.
+//
+// # Fixed windows (opt-in, rate_limit.algorithm: fixed)
+//
+// AlgorithmFixed is the LiteLLM-compatible alternative: every scope has its own 60s window that opens at the
+// first admitted request of the scope and closes exactly one window later; the next admitted request then
+// opens a new one. RPM and TPM of a scope share that window. Inside it
+//
+//   - RPM: a request is admitted when count + 1 <= RPM;
+//   - TPM: a request is admitted when tokens < TPM, reserves estTokens, and Release corrects the reservation
+//     to the real usage as long as the window it was charged in is still the open one (a later correction is
+//     dropped: the window it belongs to no longer counts);
+//   - a rejection's RetryAfter is the time until the scope's window closes, which is exact: with no other
+//     traffic the retried request is admitted then.
+//
+// Trade-off: a fixed window forgets everything at its boundary, so a caller can place a full limit at the
+// end of one window and another full limit right after the next one opens, i.e. up to 2x the limit within a
+// little more than zero seconds (and at most 2x within any 60s span). The sliding-window counter above does
+// not allow that, which is why it stays the default; choose fixed when clients rely on "the limit is back
+// 60 seconds after my first request" (with sliding, a key with RPM 1 can wait up to ~120s).
+//
+// Rejected requests never open, extend or charge a window in either algorithm.
 package ratelimit
 
 import (
@@ -37,6 +58,27 @@ import (
 // Window is the accounting window of RPM and TPM limits.
 const Window = time.Minute
 
+// Algorithm selects how RPM / TPM usage is windowed (see the package comment).
+type Algorithm string
+
+const (
+	// AlgorithmSliding is the default sliding-window counter over clock-aligned windows.
+	AlgorithmSliding Algorithm = "sliding"
+	// AlgorithmFixed is a per-scope fixed window anchored at the scope's first admitted request.
+	AlgorithmFixed Algorithm = "fixed"
+)
+
+// ParseAlgorithm validates a configured algorithm name. The empty string is the default (sliding).
+func ParseAlgorithm(s string) (Algorithm, error) {
+	switch Algorithm(s) {
+	case "", AlgorithmSliding:
+		return AlgorithmSliding, nil
+	case AlgorithmFixed:
+		return AlgorithmFixed, nil
+	}
+	return "", fmt.Errorf("ratelimit: unknown algorithm %q (want sliding or fixed)", s)
+}
+
 // Limit is the set of limits that applies to one scope.
 type Limit struct {
 	Scope       string // e.g. "key:<hash>", "team:<id>", "user:<id>", "global"
@@ -49,8 +91,10 @@ type Limit struct {
 type Info struct {
 	LimitRequests, RemainingRequests int64 // -1 when no RPM limit applies
 	LimitTokens, RemainingTokens     int64 // -1 when no TPM limit applies
-	// Reset is the time until the current accounting window ends, i.e. when usage starts to be discounted.
-	// Zero when neither an RPM nor a TPM limit applies.
+	// Reset is the time until the current accounting window ends: with the sliding algorithm that is when
+	// usage starts to be discounted, with the fixed algorithm when the window of the reported scope (the one
+	// behind RemainingRequests, or behind RemainingTokens when no RPM limit applies) closes and its usage is
+	// forgotten. Zero when neither an RPM nor a TPM limit applies.
 	Reset time.Duration
 }
 
@@ -172,6 +216,8 @@ func scopeKind(scope string) string {
 		return "用户"
 	case "org", "organization":
 		return "组织"
+	case "project":
+		return "项目"
 	case "model":
 		return "模型"
 	case "global":
@@ -187,7 +233,7 @@ func scopeName(scope string) string {
 	switch kind {
 	case "key":
 		return "api_key"
-	case "team", "user", "model", "global":
+	case "team", "user", "model", "global", "project":
 		return kind
 	case "org", "organization":
 		return "organization"
@@ -236,24 +282,36 @@ func limitOf(l *Limit, kind int) int64 {
 var noLimitInfo = Info{LimitRequests: -1, RemainingRequests: -1, LimitTokens: -1, RemainingTokens: -1}
 
 // addInfo folds one scope into info, keeping the most restrictive remaining values.
-// usedReq/usedTok are the (rounded up) window estimates after the request was charged.
+// usedReq/usedTok are the (rounded up) window estimates after the request was charged. reset is the time
+// until the scope's window ends: the same for every scope with the sliding algorithm, per scope with fixed
+// windows, where info.Reset follows the scope reported for requests (for tokens when no RPM limit applies).
 func addInfo(info *Info, l *Limit, usedReq, usedTok int64, reset time.Duration) {
 	if l.RPM > 0 {
 		rem := max(l.RPM-usedReq, 0)
 		if info.LimitRequests < 0 || rem < info.RemainingRequests ||
 			(rem == info.RemainingRequests && l.RPM < info.LimitRequests) {
 			info.LimitRequests, info.RemainingRequests = l.RPM, rem
+			info.Reset = reset
 		}
-		info.Reset = reset
 	}
 	if l.TPM > 0 {
 		rem := max(l.TPM-usedTok, 0)
 		if info.LimitTokens < 0 || rem < info.RemainingTokens ||
 			(rem == info.RemainingTokens && l.TPM < info.LimitTokens) {
 			info.LimitTokens, info.RemainingTokens = l.TPM, rem
+			if info.LimitRequests < 0 {
+				info.Reset = reset
+			}
 		}
-		info.Reset = reset
 	}
+}
+
+// fixedLapsed reports whether a fixed window that opened at start (ms) no longer counts at now (ms). A
+// window whose start lies in the future (the clock stepped back: wall-clock correction, redis failover to a
+// master with a slower clock) is kept, so a backward step can only lengthen a window, never hand out a fresh
+// one; only a start a whole window or more ahead is treated as garbage. It mirrors the Lua condition.
+func fixedLapsed(start, now, window int64) bool {
+	return now-start >= window || start-now >= window
 }
 
 // noopTicket is returned when no limit applies.
