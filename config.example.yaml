@@ -202,6 +202,15 @@ logging:
   #  - { type: file, path: ./data/logs/requests.jsonl, max_size_mb: 100 }     # 供 Filebeat / SLS / ELK 采集
   #  - { type: webhook, url: "http://billing.internal/ingest" }
   #  - { type: langfuse, host: "http://langfuse.internal", public_key: os.environ/LANGFUSE_PK, secret_key: os.environ/LANGFUSE_SK }
+  # LiteLLM 兼容的 Prometheus 指标（默认关闭）。开启后 /metrics 在原有 stllm_* 指标之外，额外导出按虚拟密钥 / 团队 /
+  # 用户 / 模型细分的 litellm_* 指标族（litellm_spend_metric_total、litellm_total_tokens_metric_total、
+  # litellm_requests_metric_total、litellm_proxy_total_requests_metric_total、litellm_remaining_api_key_budget_metric ...，
+  # 标签 hashed_api_key / api_key_alias / team / user / model / requested_model 等与 LiteLLM 一致），
+  # 从 LiteLLM 迁移来的 Grafana 看板可直接复用。金额单位为人民币（与调用日志的 cost 相同）。
+  # 每个密钥都会产生独立的时间序列，密钥数量很大时请留意 Prometheus 的存储压力。
+  # 这两项仅在启动时读取，修改后需重启网关才生效（配置热加载不会应用）。
+  # metrics_per_key: true
+  # metrics_max_series: 2000     # 每个 litellm_* 指标族最多保留的标签组合数；超出部分合并计入标签值为 "other" 的序列（总量不丢）
 
 # ---------------------------------------------------------------------------------------------------------
 # 企业单点登录 (JWT / OIDC)  —— 默认关闭；配置了 issuers 即启用
@@ -295,3 +304,62 @@ logging:
 #     # session_epoch: "1"                                   # 修改此值可立即吊销所有已签发的控制台会话
 #   # 只有映射为 admin / viewer 的账号可以登录控制台；ID 令牌须包含与上面 claims 相同的声明
 #   # （Keycloak 的 Mapper 请勾选 “Add to ID token”）。
+#
+#     # ---- 钉钉 / 飞书 / 企业微信 原生登录（不依赖上面的 OIDC：可以不配置 issuers，只启用这里的某一项）----
+#     # 登录入口：<网关地址>/sso/login?provider=dingtalk|feishu|wecom；回调：<网关地址>/sso/callback/<provider>
+#     # 默认拒绝（fail closed）：在厂商侧认证成功不代表有权限，只有命中下面 roles 白名单的账号才会得到控制台会话；
+#     # 会话与 OIDC 登录共用 session_ttl / session_epoch，白名单变更对已登录会话立即生效。
+#     # 注意：以下三种登录按官方文档实现，仅通过本地模拟服务测试，尚未对接真实钉钉/飞书/企业微信环境验证。
+#     providers:
+#       dingtalk:
+#         enabled: true
+#         client_id: dingxxxxxxxxxxxxxxxx                      # 应用 Client ID（原 AppKey）
+#         client_secret: os.environ/STLLM_DINGTALK_CLIENT_SECRET # 应用 Client Secret（原 AppSecret）
+#         redirect_url: https://llm.example.com/sso/callback/dingtalk   # 须在应用“安全设置-重定向URL”中登记
+#         # corp_id: dingxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  # 可选：限定登录组织（scope 变为 openid corpid，组织不符即拒绝）
+#         user_id: unionid                                     # unionid（默认）| userid；决定网关用户 ID 与 *_users 白名单填什么
+#         # user_id_prefix: "dingtalk:"                        # 网关用户 ID = 前缀 + 标识，默认 "<provider>:"
+#         # directory_lookup: true                             # 默认开启：用应用凭证查询成员 userid / 部门 / 企业邮箱
+#         #                                                    # （需“成员信息读权限”；关闭后不能使用部门相关配置和 user_id: userid）
+#         roles:
+#           admin_users: ["<unionId>"]                         # 管理员：用户标识白名单
+#           admin_departments: ["1001"]                        # 管理员：部门 ID 白名单（成员直属部门，不含上级部门）
+#           viewer_users: []                                   # 只读
+#           viewer_departments: ["1002", "1003"]
+#         teams:
+#           map: { "1002": team-rd, "1003": team-data }        # 部门 ID -> 网关团队 ID
+#           unknown: reject                                    # 映射到的团队在网关中不存在：reject（默认）| ignore
+#         users: { auto_create: false }                        # 与 issuers[].users 相同：首次登录是否自动建用户（记录邮箱）
+#         # auth_url: https://login.dingtalk.com/oauth2/auth   # 以下为默认公网地址，专有/私有化部署时改写
+#         # api_base_url: https://api.dingtalk.com
+#         # legacy_api_base_url: https://oapi.dingtalk.com     # gettoken / topapi（通讯录查询）
+#         # http_timeout: 5s
+#       feishu:
+#         enabled: true
+#         client_id: cli_xxxxxxxxxxxxxxxx                      # App ID
+#         client_secret: os.environ/STLLM_FEISHU_APP_SECRET    # App Secret
+#         redirect_url: https://llm.example.com/sso/callback/feishu     # 须在应用“安全设置-重定向 URL”中登记
+#         # tenant_key: 2ed263bf32cf1651                       # 可选：限定租户
+#         user_id: union_id                                    # union_id（默认）| open_id | user_id（需 contact:user.employee_id:readonly）
+#         # scopes: ["contact:user.email:readonly"]            # 可选：授权页额外申请的用户权限
+#         # department_id_type: open_department_id             # open_department_id（默认）| department_id
+#         roles:
+#           admin_users: ["on_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+#           viewer_departments: ["od-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+#         teams: { map: { "od-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": team-rd } }
+#         # 飞书私有化 / Lark 国际版：把下面两项改为对应域名
+#         # auth_url: https://accounts.feishu.cn/open-apis/authen/v1/authorize
+#         # api_base_url: https://open.feishu.cn
+#       wecom:
+#         enabled: true
+#         corp_id: wwxxxxxxxxxxxxxxxx                          # 企业 ID
+#         agent_id: "1000002"                                  # 自建应用 AgentId
+#         client_secret: os.environ/STLLM_WECOM_APP_SECRET     # 自建应用 Secret
+#         redirect_url: https://llm.example.com/sso/callback/wecom      # 域名须配置为应用的可信域名
+#         roles:
+#           admin_users: [zhangsan]                            # 成员 UserID（不区分大小写）
+#           viewer_departments: ["2"]
+#         # 邮箱/手机号属于敏感信息，需成员 OAuth2 手动授权，网关未实现；仅在“读取成员”接口返回邮箱时记录。
+#         # 企业微信私有部署：改写下面两项
+#         # auth_url: https://login.work.weixin.qq.com/wwlogin/sso/login
+#         # api_base_url: https://qyapi.weixin.qq.com
