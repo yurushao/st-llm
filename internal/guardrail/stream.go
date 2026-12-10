@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	streamWindow     = 1024    // bytes of already-scanned text kept as left context for pii/regex guardrails
+	streamWindow     = 4096    // bytes of already-scanned text kept as left context for pii/regex guardrails
 	streamHoldback   = 8       // a match must have this many bytes after it (or the stream must end) to be final
 	streamScanBatch  = 16      // pii guardrails rescan the window every this many new bytes
 	streamRegexBatch = 256     // regex guardrails rescan the window every this many new bytes
@@ -58,6 +58,12 @@ type StreamChecker struct {
 	hooks     []*guard
 	full      []byte // accumulated text for webhooks (bounded)
 	sinceHook int
+
+	// guardrails with decode (decode_check.go)
+	dec      []*guard
+	decFull  []byte
+	sinceDec int
+	decSeen  []Hit
 }
 
 type streamKW struct {
@@ -78,6 +84,9 @@ func (s *Set) NewStreamChecker(ctx context.Context) *StreamChecker {
 		return c
 	}
 	for _, g := range s.out {
+		if g.decode != 0 {
+			c.dec = append(c.dec, g)
+		}
 		switch g.typ {
 		case typKeyword:
 			k := &streamKW{g: g}
@@ -101,7 +110,7 @@ func (c *StreamChecker) Feed(delta string) Verdict {
 	if c.total.Blocked {
 		return c.blockedVerdict()
 	}
-	if c.done || delta == "" || (len(c.kws) == 0 && len(c.wins) == 0 && len(c.hooks) == 0) {
+	if c.done || delta == "" || (len(c.kws) == 0 && len(c.wins) == 0 && len(c.hooks) == 0 && len(c.dec) == 0) {
 		return Verdict{}
 	}
 	var v Verdict
@@ -122,6 +131,7 @@ func (c *StreamChecker) Feed(delta string) Verdict {
 			c.runHooks(&v)
 		}
 	}
+	c.feedDecoded(delta, false, &v)
 	c.absorb(&v)
 	return v
 }
@@ -145,8 +155,9 @@ func (c *StreamChecker) Finish() Verdict {
 	if !v.Blocked && len(c.hooks) > 0 && c.sinceHook > 0 {
 		c.runHooks(&v)
 	}
+	c.feedDecoded("", true, &v)
 	c.absorb(&v)
-	c.win, c.pend, c.full = "", nil, nil
+	c.win, c.pend, c.full, c.decFull = "", nil, nil, nil
 	return c.snapshot()
 }
 

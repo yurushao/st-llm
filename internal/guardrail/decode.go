@@ -83,7 +83,7 @@ next:
 // decodedView is one decoded rendering of (part of) a text.
 type decodedView struct {
 	kind       string // e.g. "base64", "url", "base64+hex" for nested layers
-	start, end int    // the encoded run in the ORIGINAL text; -1, -1 for whole-text views and nested layers
+	start, end int    // the (outermost) encoded run in the ORIGINAL text; -1, -1 under a whole-text view
 	text       string
 }
 
@@ -104,6 +104,7 @@ func decodedViews(text string, set decodeSet) []decodedView {
 		text, kind string
 		depth      int
 		top        bool
+		start, end int // the outermost run this text was decoded from
 	}
 	queue := []item{{text: text, top: true}}
 	for len(queue) > 0 {
@@ -114,11 +115,11 @@ func decodedViews(text string, set decodeSet) []decodedView {
 				v.kind = it.kind + "+" + v.kind
 			}
 			if !it.top {
-				v.start, v.end = -1, -1
+				v.start, v.end = it.start, it.end
 			}
 			out = append(out, v)
 			if it.depth+1 < decodeMaxDepth {
-				queue = append(queue, item{text: v.text, kind: v.kind, depth: it.depth + 1})
+				queue = append(queue, item{text: v.text, kind: v.kind, depth: it.depth + 1, start: v.start, end: v.end})
 			}
 		}
 	}

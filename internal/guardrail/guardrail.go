@@ -106,6 +106,7 @@ type guard struct {
 	hook    *webhook      // webhook
 	remote  remoteChecker // third-party provider
 	inj     *injector     // prompt_injection
+	decode  decodeSet     // pii / keyword / regex: encodings whose decoded form is inspected too
 }
 
 // Engine holds the compiled guardrails; it is immutable and safe for concurrent use.
@@ -196,6 +197,13 @@ func New(cfgs []config.Guardrail, httpClient *http.Client) (*Engine, error) {
 				return nil, fmt.Errorf("guardrail %s: 不支持的 type %q", name, c.Type)
 			}
 			g.typ = typRemote
+		}
+		if err == nil && g.typ != typInjection && len(c.Decode) > 0 {
+			if g.typ != typPII && g.typ != typKeyword && g.typ != typRegex {
+				err = fmt.Errorf("decode 仅适用于 pii、keyword、regex、prompt_injection 类型")
+			} else {
+				g.decode, err = parseDecode(c.Decode)
+			}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("guardrail %s: %w", name, err)
@@ -342,6 +350,12 @@ func check(ctx context.Context, stage string, guards []*guard, text string) (str
 				return text, v
 			}
 			continue
+		}
+		if g.decode != 0 {
+			var blocked bool
+			if text, blocked = g.checkDecoded(stage, text, &v); blocked {
+				return text, v
+			}
 		}
 		limit := math.MaxInt
 		switch g.action {
