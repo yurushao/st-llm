@@ -77,6 +77,7 @@ func TestPostgres(t *testing.T) {
 	st := openTest(t, url)
 	runSuite(t, st)
 	testUpgradeFromV4(t, st.(*Store))
+	t.Run("UpgradeFromV5", func(t *testing.T) { testUpgradeFromV5(t, st.(*Store)) })
 	testConcurrentOpen(t, url)
 }
 
@@ -88,6 +89,7 @@ func TestMySQL(t *testing.T) {
 	st := openTest(t, url)
 	runSuite(t, st)
 	testUpgradeFromV4(t, st.(*Store))
+	t.Run("UpgradeFromV5", func(t *testing.T) { testUpgradeFromV5(t, st.(*Store)) })
 	testConcurrentOpen(t, url)
 }
 

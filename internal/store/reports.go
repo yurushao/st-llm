@@ -26,7 +26,7 @@ var _ core.ReportStore = (*Store)(nil)
 const (
 	tagCols     = 3
 	maxLogTags  = 32 // tags indexed per request (the gateway itself caps a request at 16)
-	rollupCols  = 20
+	rollupCols  = 21
 	rollupChunk = 200
 	// dailyMaxRows caps one DailySpend page.
 	dailyMaxRows = 50000
@@ -127,6 +127,7 @@ func (s *Store) purgeLogTags(ctx context.Context, cutoff int64) (int64, error) {
 
 type rollupBucket struct {
 	kind, day, key, team, user, endUser, model, provider, tag string
+	project                                                   string // core.DailyProject buckets only
 
 	requests, successes, failures               int64
 	prompt, completion, cacheRead, total, cache int64
@@ -139,11 +140,18 @@ func bucketID(b *rollupBucket) string {
 		h.Write([]byte(p))
 		h.Write([]byte{0})
 	}
+	// The project dimension was added later and is only ever set on project buckets: buckets of the older
+	// kinds hash exactly as before, so rows written before the column existed keep their ids.
+	if b.project != "" {
+		h.Write([]byte(b.project))
+		h.Write([]byte{0})
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 // rollupOf folds the newly inserted rows into their buckets: one entity bucket per row, one customer
-// bucket when the row names an end user and one bucket per distinct tag.
+// bucket when the row names an end user, one bucket per distinct tag and one project bucket when the row
+// belongs to a project.
 func rollupOf(logs []*core.SpendLog, ids []string, inserted map[string]struct{}) map[string]*rollupBucket {
 	out := map[string]*rollupBucket{}
 	add := func(l *core.SpendLog, b rollupBucket) {
@@ -184,6 +192,11 @@ func rollupOf(logs []*core.SpendLog, ids []string, inserted map[string]struct{})
 		for _, t := range uniqueTags(l) {
 			add(l, rollupBucket{kind: core.DailyTag, day: day, key: key, team: team, model: model, provider: provider, tag: t})
 		}
+		if l.ProjectID != "" {
+			if pid := strings.TrimRight(clean(l.ProjectID, maxStr), " "); pid != "" {
+				add(l, rollupBucket{kind: core.DailyProject, day: day, key: key, team: team, model: model, provider: provider, project: pid})
+			}
+		}
 	}
 	return out
 }
@@ -210,11 +223,11 @@ func (s *Store) applyRollup(ctx context.Context, tx *sql.Tx, logs []*core.SpendL
 		args := make([]any, 0, len(chunk)*rollupCols)
 		for _, id := range chunk {
 			b := buckets[id]
-			args = append(args, id, b.kind, b.day, b.key, b.team, b.user, b.endUser, b.model, b.provider, b.tag,
+			args = append(args, id, b.kind, b.day, b.key, b.team, b.user, b.endUser, b.model, b.provider, b.tag, b.project,
 				b.requests, b.successes, b.failures, b.prompt, b.completion, b.cacheRead, b.total, b.cache, b.spend, now)
 		}
 		q := `INSERT INTO stllm_daily_spend (bucket_id, bucket_kind, log_day, key_hash, team_id, user_id, end_user,
-			model_group, provider, tag, requests, successes, failures, prompt_tokens, completion_tokens,
+			model_group, provider, tag, project_id, requests, successes, failures, prompt_tokens, completion_tokens,
 			cache_read_tokens, total_tokens, cache_hits, spend, updated_at) VALUES ` + s.d.values(len(chunk), rollupCols) + tail
 		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 			return err
@@ -256,7 +269,7 @@ func (s *Store) CountEndUsers(ctx context.Context) (int, error) {
 
 var dailyDims = map[string]string{
 	"day": "log_day", "key": "key_hash", "team": "team_id", "user": "user_id", "end_user": "end_user",
-	"model": "model_group", "provider": "provider", "tag": "tag",
+	"model": "model_group", "provider": "provider", "tag": "tag", "project": "project_id",
 }
 
 func inList(w *where, col string, vals []string) {
@@ -281,7 +294,7 @@ func (s *Store) DailySpend(ctx context.Context, q core.DailyQuery) ([]core.Daily
 		kind = core.DailyEntity
 	}
 	switch kind {
-	case core.DailyEntity, core.DailyCustomer, core.DailyTag:
+	case core.DailyEntity, core.DailyCustomer, core.DailyTag, core.DailyProject:
 	default:
 		return nil, 0, core.ErrBadRequest("不支持的汇总类型")
 	}
@@ -292,6 +305,7 @@ func (s *Store) DailySpend(ctx context.Context, q core.DailyQuery) ([]core.Daily
 	inList(&w, "key_hash", q.KeyHashes)
 	inList(&w, "end_user", q.EndUsers)
 	inList(&w, "tag", q.Tags)
+	inList(&w, "project_id", q.ProjectIDs)
 	w.add("bucket_kind = ?", kind)
 	if q.StartDay != "" {
 		w.add("log_day >= ?", q.StartDay)
@@ -345,6 +359,8 @@ func (s *Store) DailySpend(ctx context.Context, q core.DailyQuery) ([]core.Daily
 					dst = append(dst, &r.Provider)
 				case "tag":
 					dst = append(dst, &r.Tag)
+				case "project":
+					dst = append(dst, &r.ProjectID)
 				}
 			}
 			// SUM comes back as NUMERIC/DECIMAL on PostgreSQL/MySQL: scan through float64.
@@ -443,8 +459,9 @@ func (s *Store) PurgeRollups(ctx context.Context, beforeDay string) (int64, erro
 	}
 }
 
-// DeleteTeamWithKeys deletes a team together with its memberships and every key bound to it; the keys leave
-// tombstones like individually deleted keys. One transaction: no key can be left pointing at a deleted team.
+// DeleteTeamWithKeys deletes a team together with its memberships, its projects and every key bound to it;
+// the keys leave tombstones like individually deleted keys. One transaction: no key or project can be left
+// pointing at a deleted team.
 func (s *Store) DeleteTeamWithKeys(ctx context.Context, teamID, deletedBy string) ([]string, error) {
 	const op = "delete team"
 	tx, err := s.w.BeginTx(ctx, nil)
@@ -466,7 +483,8 @@ func (s *Store) DeleteTeamWithKeys(ctx context.Context, teamID, deletedBy string
 	if _, err := tx.ExecContext(ctx, s.d.rebind(`DELETE FROM stllm_team_members WHERE team_id = ?`), teamID); err != nil {
 		return nil, wrap(op, err)
 	}
-	if err := errors.Join(dropScope(ctx, s, tx, core.ScopeTeam, teamID), dropMemberScopesOfTeam(ctx, s, tx, teamID)); err != nil {
+	if err := errors.Join(dropScope(ctx, s, tx, core.ScopeTeam, teamID), dropMemberScopesOfTeam(ctx, s, tx, teamID),
+		dropProjectsOfTeam(ctx, s, tx, teamID)); err != nil {
 		return nil, wrap(op, err)
 	}
 	rows, err := tx.QueryContext(ctx, s.d.rebind(`SELECT `+keyCols+` FROM stllm_keys WHERE team_id = ? ORDER BY key_hash`), teamID)

@@ -405,7 +405,8 @@ func TestMigrationFromV1(t *testing.T) {
 	ctx := context.Background()
 	s, err := open(ctx, "sqlite://"+t.TempDir()+"/old.db")
 	must(t, err)
-	// Rebuild the pre-upgrade state: drop everything versions 2 to 5 added and forget that they ran.
+	// Rebuild the pre-upgrade state: drop everything versions 2 to 6 added and forget that they ran.
+	dropV6Schema(t, s)
 	for _, q := range []string{"DROP INDEX stllm_teams_org_idx", "DROP INDEX stllm_audit_logs_target_idx", "ALTER TABLE stllm_teams DROP COLUMN org_id", "ALTER TABLE stllm_keys DROP COLUMN extra",
 		"ALTER TABLE stllm_teams DROP COLUMN extra", "ALTER TABLE stllm_users DROP COLUMN extra"} {
 		_, err := s.w.ExecContext(ctx, q)

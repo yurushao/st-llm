@@ -15,7 +15,8 @@ import (
 
 const keyCols = `key_hash, key_prefix, key_alias, team_id, user_id, role_name, models, max_budget,
 	budget_duration, budget_reset_at, spend, total_spend, rpm_limit, tpm_limit, max_parallel, expires_at,
-	blocked, cn_only, allowed_ips, guardrails, metadata, created_at, created_by, last_used_at, model_max_budget, extra`
+	blocked, cn_only, allowed_ips, guardrails, metadata, created_at, created_by, last_used_at, model_max_budget, extra,
+	project_id`
 
 func scanKey(r rowScanner) (*core.KeyRecord, error) {
 	var (
@@ -28,7 +29,7 @@ func scanKey(r rowScanner) (*core.KeyRecord, error) {
 	)
 	if err := r.Scan(&k.Hash, &k.Prefix, &k.Alias, &k.TeamID, &k.UserID, &k.Role, &models, &maxBudget,
 		&k.BudgetDuration, &resetAt, &k.Spend, &k.TotalSpend, &k.RPM, &k.TPM, &k.MaxParallel, &expires,
-		&blocked, &cnOnly, &ips, &guards, &meta, &created, &k.CreatedBy, &lastUsed, &modelBudgets, &extra); err != nil {
+		&blocked, &cnOnly, &ips, &guards, &meta, &created, &k.CreatedBy, &lastUsed, &modelBudgets, &extra, &k.ProjectID); err != nil {
 		return nil, err
 	}
 	k.MaxBudget = fromNullFloat(maxBudget)
@@ -92,10 +93,10 @@ func (s *Store) CreateKey(ctx context.Context, k *core.KeyRecord) error {
 		k.CreatedAt = nowMs()
 	}
 	return s.insert(ctx, "create key", "密钥已存在",
-		`INSERT INTO stllm_keys (`+keyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO stllm_keys (`+keyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		k.Hash, k.Prefix, k.Alias, k.TeamID, k.UserID, k.Role, j.models, toNullFloat(k.MaxBudget),
 		k.BudgetDuration, toMsPtr(k.BudgetResetAt), k.Spend, k.TotalSpend, k.RPM, k.TPM, k.MaxParallel, toMsPtr(k.ExpiresAt),
-		b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, toMs(k.CreatedAt), k.CreatedBy, toMsPtr(k.LastUsedAt), j.modelBudgets, j.extra)
+		b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, toMs(k.CreatedAt), k.CreatedBy, toMsPtr(k.LastUsedAt), j.modelBudgets, j.extra, k.ProjectID)
 }
 
 // GetKey returns the key with the given hash or core.ErrStoreNotFound.
@@ -123,11 +124,12 @@ func (s *Store) UpdateKey(ctx context.Context, k *core.KeyRecord) error {
 	return s.update(ctx, "update key", "stllm_keys", "key_hash", k.Hash,
 		`UPDATE stllm_keys SET key_prefix = ?, key_alias = ?, team_id = ?, user_id = ?, role_name = ?, models = ?,
 			max_budget = ?, budget_duration = ?, budget_reset_at = ?, rpm_limit = ?, tpm_limit = ?, max_parallel = ?,
-			expires_at = ?, blocked = ?, cn_only = ?, allowed_ips = ?, guardrails = ?, metadata = ?, model_max_budget = ?, extra = ?
+			expires_at = ?, blocked = ?, cn_only = ?, allowed_ips = ?, guardrails = ?, metadata = ?, model_max_budget = ?, extra = ?,
+			project_id = ?
 		WHERE key_hash = ?`,
 		k.Prefix, k.Alias, k.TeamID, k.UserID, k.Role, j.models,
 		toNullFloat(k.MaxBudget), k.BudgetDuration, toMsPtr(k.BudgetResetAt), k.RPM, k.TPM, k.MaxParallel,
-		toMsPtr(k.ExpiresAt), b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, j.modelBudgets, j.extra, k.Hash)
+		toMsPtr(k.ExpiresAt), b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, j.modelBudgets, j.extra, k.ProjectID, k.Hash)
 }
 
 // DeleteKey removes a key; core.ErrStoreNotFound when it does not exist.
@@ -146,6 +148,9 @@ func (s *Store) ListKeys(ctx context.Context, f core.KeyFilter) ([]core.KeyRecor
 	}
 	if f.UserID != "" {
 		w.add("user_id = ?", f.UserID)
+	}
+	if f.ProjectID != "" {
+		w.add("project_id = ?", f.ProjectID)
 	}
 	if f.Search != "" {
 		p := likeContains(strings.ToLower(f.Search))

@@ -205,7 +205,8 @@ func (s *Store) deleteWithMembers(ctx context.Context, op, table, idCol, id stri
 	// Budget windows follow their entity: the team's (or user's) own and those of its memberships, so an id
 	// that is used again later never inherits old counters.
 	if idCol == "team_id" {
-		if err := errors.Join(dropScope(ctx, s, tx, core.ScopeTeam, id), dropMemberScopesOfTeam(ctx, s, tx, id)); err != nil {
+		if err := errors.Join(dropScope(ctx, s, tx, core.ScopeTeam, id), dropMemberScopesOfTeam(ctx, s, tx, id),
+			dropProjectsOfTeam(ctx, s, tx, id)); err != nil {
 			return wrap(op, err)
 		}
 	} else {

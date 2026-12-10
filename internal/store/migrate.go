@@ -332,6 +332,32 @@ var migrations = []migration{
 		`ALTER TABLE stllm_team_members ADD COLUMN extra {{text}}`,
 		`ALTER TABLE stllm_end_users ADD COLUMN extra {{text}}`,
 	}},
+	// Version 6: projects (a level below teams), the session id and the auto-router decision of a request.
+	// A project is a row of stllm_projects (its settings as JSON, the owning team as an indexed column so a
+	// team's projects are found and deleted without a scan) and its budget a stllm_budget_windows scope
+	// (kind "project"), like an organization's. Keys point at their project through stllm_keys.project_id;
+	// the daily rollup gets a project dimension that only buckets of the new kind "p" fill, so the bucket
+	// ids of existing rows are unchanged.
+	{version: 6, stmts: []string{
+		`ALTER TABLE stllm_spend_logs ADD COLUMN project_id {{str}} NOT NULL DEFAULT ''`,
+		`ALTER TABLE stllm_spend_logs ADD COLUMN session_id {{str}} NOT NULL DEFAULT ''`,
+		`ALTER TABLE stllm_spend_logs ADD COLUMN route_info {{str}} NOT NULL DEFAULT ''`,
+		`CREATE INDEX {{ine}} stllm_spend_logs_project_idx ON stllm_spend_logs (project_id, start_ms)`,
+		`CREATE INDEX {{ine}} stllm_spend_logs_session_idx ON stllm_spend_logs (session_id, start_ms)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_projects (
+			project_id {{str}} NOT NULL PRIMARY KEY,
+			team_id {{str}} NOT NULL,
+			body {{text}} NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_projects_team_idx ON stllm_projects (team_id)`,
+		`ALTER TABLE stllm_keys ADD COLUMN project_id {{str}} NOT NULL DEFAULT ''`,
+		`CREATE INDEX {{ine}} stllm_keys_project_idx ON stllm_keys (project_id)`,
+		`ALTER TABLE stllm_daily_spend ADD COLUMN project_id {{str}} NOT NULL DEFAULT ''`,
+		`CREATE INDEX {{ine}} stllm_daily_spend_project_idx ON stllm_daily_spend (project_id, log_day)`,
+	}},
 }
 
 const (

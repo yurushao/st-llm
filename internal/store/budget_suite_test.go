@@ -366,6 +366,7 @@ func testUpgradeFromV4(t *testing.T, s *Store) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
+	dropV6Schema(t, s)
 	exec("DROP TABLE stllm_budget_windows")
 	exec("DROP TABLE stllm_docs")
 	if s.d == dialectMySQL {
