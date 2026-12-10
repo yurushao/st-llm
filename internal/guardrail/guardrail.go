@@ -77,6 +77,7 @@ const (
 	typKeyword
 	typRegex
 	typWebhook
+	typRemote // third-party provider (provider_*.go)
 )
 
 const (
@@ -101,7 +102,8 @@ type guard struct {
 	kw      *automaton       // keyword
 	res     []*regexp.Regexp // regex
 	resName []string
-	hook    *webhook // webhook
+	hook    *webhook      // webhook
+	remote  remoteChecker // third-party provider
 }
 
 // Engine holds the compiled guardrails; it is immutable and safe for concurrent use.
@@ -185,7 +187,10 @@ func New(cfgs []config.Guardrail, httpClient *http.Client) (*Engine, error) {
 			g.typ = typWebhook
 			g.hook, err = newWebhook(&c.Webhook, httpClient)
 		default:
-			return nil, fmt.Errorf("guardrail %s: 不支持的 type %q", name, c.Type)
+			if g.remote, err = newRemoteChecker(c, g.action, httpClient); g.remote == nil && err == nil {
+				return nil, fmt.Errorf("guardrail %s: 不支持的 type %q", name, c.Type)
+			}
+			g.typ = typRemote
 		}
 		if err != nil {
 			return nil, fmt.Errorf("guardrail %s: %w", name, err)
@@ -316,9 +321,9 @@ func check(ctx context.Context, stage string, guards []*guard, text string) (str
 	var v Verdict
 	var scratch [24]span
 	for _, g := range guards {
-		if g.typ == typWebhook {
+		if g.typ == typWebhook || g.typ == typRemote {
 			var blocked bool
-			if text, blocked = g.runWebhook(ctx, stage, text, &v, true); blocked {
+			if text, blocked = g.runExternal(ctx, stage, text, &v, true); blocked {
 				return text, v
 			}
 			continue

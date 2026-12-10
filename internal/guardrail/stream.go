@@ -86,7 +86,7 @@ func (s *Set) NewStreamChecker(ctx context.Context) *StreamChecker {
 		case typPII, typRegex:
 			c.wins = append(c.wins, &streamWin{g: g})
 			c.hasRegex = c.hasRegex || g.typ == typRegex
-		case typWebhook:
+		case typWebhook, typRemote:
 			c.hooks = append(c.hooks, g)
 		}
 	}
@@ -276,7 +276,7 @@ func (c *StreamChecker) runHooks(v *Verdict) {
 	c.sinceHook = 0
 	text := string(c.full)
 	for _, g := range c.hooks {
-		if _, blocked := g.runWebhook(c.ctx, stageOutput, text, v, false); blocked {
+		if _, blocked := g.runExternal(c.ctx, stageOutput, text, v, false); blocked {
 			return
 		}
 	}
