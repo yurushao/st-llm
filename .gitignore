@@ -1,0 +1,13 @@
+bin/
+dist/
+data/
+config.yaml
+.env
+*.db
+*.db-shm
+*.db-wal
+
+# conformance harness
+!conformance/config.yaml
+conformance/.venv/
+conformance/results/
