@@ -108,6 +108,10 @@ type Deployment struct {
 	AllowedFails map[string]int
 	// Blocked deployments stay listed but are never selected (admin /model/block).
 	Blocked bool
+	// CredentialName names the credential-store entry that supplies APIKey (and APIBase / APIVersion when it
+	// carries them). The gateway resolves it when the deployment is loaded into the router; a deployment
+	// whose credential is missing is not loaded.
+	CredentialName string
 }
 
 // Usage is the normalized token usage of one request.
@@ -190,6 +194,9 @@ type KeyRecord struct {
 	// BudgetFallbacks names, per model, the models to use instead once the key's budget for that model
 	// (ModelMaxBudget) is spent.
 	BudgetFallbacks map[string][]string `json:"budget_fallbacks"`
+	// ProjectID is the project (a level below the team) the key belongs to ("" = none): the project's model
+	// list, block flag and budget cap the key.
+	ProjectID string `json:"project_id"`
 }
 
 // ModelBudget is one per-model limit of a key: at most BudgetLimit (CNY) per TimePeriod ("1d", "30d", ...;
@@ -290,8 +297,18 @@ type SpendLog struct {
 	ClientIP         string    `json:"client_ip"`
 	UserAgent        string    `json:"user_agent"`
 	Tags             []string  `json:"tags"`
-	RequestBody      string    `json:"request_body,omitempty"`  // only when store_prompts is enabled (already redacted)
-	ResponseBody     string    `json:"response_body,omitempty"` // only when store_prompts is enabled
+	// ProjectID is the project of the calling key ("" = none).
+	ProjectID string `json:"project_id,omitempty"`
+	// SessionID groups the requests of one client session / agent trace (taken from the request, see
+	// server.requestSessionID); "" when the request named none.
+	SessionID string `json:"session_id,omitempty"`
+	// RouteInfo records an auto-router decision in compact form, e.g.
+	// "auto=<router model>;via=<rule|semantic|complexity|default|sticky>;target=<model>;reason=<short text>".
+	// "" for requests that named their model directly. The router's own helper calls (routing embedding,
+	// classifier) are rows of their own with via=helper and target=<the helper model group>.
+	RouteInfo    string `json:"route_info,omitempty"`
+	RequestBody  string `json:"request_body,omitempty"`  // only when store_prompts is enabled (already redacted)
+	ResponseBody string `json:"response_body,omitempty"` // only when store_prompts is enabled
 	// AutoCreateEndUser asks the store to create the customer record named by EndUser when this row's spend
 	// is applied and no such customer exists yet (set by the gateway only while its creation caps allow it).
 	AutoCreateEndUser bool `json:"auto_create_end_user,omitempty"`
@@ -328,7 +345,9 @@ type Page struct {
 type KeyFilter struct {
 	TeamID string
 	UserID string
-	Search string // alias/prefix substring
+	// ProjectID lists only the keys of one project.
+	ProjectID string
+	Search    string // alias/prefix substring
 	Page
 }
 
@@ -342,6 +361,8 @@ type LogFilter struct {
 	RequestID  string // matches the gateway request id or the response id the client saw
 	EndUser    string
 	Tag        string // only rows carrying this request tag
+	ProjectID  string
+	SessionID  string
 	Page
 }
 
@@ -426,7 +447,7 @@ type Store interface {
 	// Must be idempotent on SpendLog.RequestID (duplicate rows ignored together with nothing else failing).
 	WriteSpend(ctx context.Context, logs []SpendLog, deltas []SpendDelta) error
 	QueryLogs(ctx context.Context, f LogFilter) ([]SpendLog, int, error)
-	// Summary aggregates logs. groupBy: "day" | "model" | "key" | "team" | "user" | "provider" | "deployment" | "" (single total row).
+	// Summary aggregates logs. groupBy: "day" | "model" | "key" | "team" | "user" | "provider" | "deployment" | "project" | "" (single total row).
 	Summary(ctx context.Context, f LogFilter, groupBy string) ([]SummaryRow, error)
 	// Purge deletes spend logs / audit logs older than the cutoffs (zero time = skip). Returns rows deleted.
 	Purge(ctx context.Context, logsBefore, auditBefore time.Time) (int64, error)

@@ -173,9 +173,10 @@ type DailyQuery struct {
 	UserIDs          []string
 	EndUsers         []string
 	Tags             []string
+	ProjectIDs       []string // DailyProject only
 	ModelGroup       string
 	// GroupBy lists the dimensions of a result row: "day", "key", "team", "user", "end_user", "model",
-	// "provider", "tag". Empty = one total row.
+	// "provider", "tag", "project". Empty = one total row.
 	GroupBy []string
 	// DayDesc orders by day descending (then the other dimensions ascending); the default is ascending.
 	DayDesc bool
@@ -187,6 +188,7 @@ type DailyQuery struct {
 // DailyRow is one aggregated bucket of the rollup; only the dimensions named in GroupBy are filled.
 type DailyRow struct {
 	Day, KeyHash, TeamID, UserID, EndUser, ModelGroup, Provider, Tag string
+	ProjectID                                                        string
 
 	Requests, Successes, Failures                                int64
 	PromptTokens, CompletionTokens, CacheReadTokens, TotalTokens int64
@@ -201,8 +203,8 @@ type ReportStore interface {
 	DailySpend(ctx context.Context, q DailyQuery) ([]DailyRow, int, error)
 	// PurgeRollups deletes rollup buckets older than beforeDay ("YYYY-MM-DD"). Returns rows deleted.
 	PurgeRollups(ctx context.Context, beforeDay string) (int64, error)
-	// DeleteTeamWithKeys deletes a team, its memberships and (as tombstones) every key bound to it, in one
-	// transaction. It returns the hashes of the deleted keys. ErrStoreNotFound when the team does not exist.
+	// DeleteTeamWithKeys deletes a team, its memberships, its projects and (as tombstones) every key bound to
+	// it, in one transaction. It returns the hashes of the deleted keys. ErrStoreNotFound when the team does not exist.
 	DeleteTeamWithKeys(ctx context.Context, teamID, deletedBy string) ([]string, error)
 	// CountEndUsers returns the number of customer records.
 	CountEndUsers(ctx context.Context) (int, error)
