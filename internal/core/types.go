@@ -10,6 +10,8 @@ const (
 	FormatOpenAI    = "openai"    // OpenAI-compatible (/chat/completions ...), Bearer auth
 	FormatAzure     = "azure"     // Azure OpenAI (deployment path + api-version + api-key header)
 	FormatAnthropic = "anthropic" // Anthropic Messages API (/v1/messages, x-api-key)
+	FormatGemini    = "gemini"    // Google Gemini generateContent (Gemini API key, or Vertex AI OAuth); see provider/gemini.go
+	FormatBedrock   = "bedrock"   // AWS Bedrock Converse / ConverseStream (SigV4 or Bedrock API key); see provider/bedrock.go
 )
 
 // Deployment modes.
@@ -112,6 +114,27 @@ type Deployment struct {
 	// carries them). The gateway resolves it when the deployment is loaded into the router; a deployment
 	// whose credential is missing is not loaded.
 	CredentialName string
+	// Cloud holds what the native cloud adapters need besides APIKey / APIBase (Vertex AI project, location and
+	// service-account credential; AWS region and SigV4 credential). nil for every other deployment.
+	Cloud *CloudParams
+}
+
+// CloudParams configures a Vertex AI or AWS Bedrock deployment (see provider/vertex.go and provider/bedrock.go).
+// The credential fields are secrets: never log or return them.
+type CloudParams struct {
+	VertexProject     string
+	VertexLocation    string // e.g. "us-central1", or "global"
+	VertexCredentials string // service-account key JSON (secret); "" = ambient credentials where allowed
+	AWSRegion         string
+	AWSAccessKeyID    string
+	AWSSecretKey      string // secret
+	AWSSessionToken   string // secret
+	// Invoke selects Bedrock InvokeModel instead of Converse (Anthropic models with Format "anthropic", embeddings).
+	Invoke bool
+	// Ambient lets the adapter fall back to credentials of the gateway process itself (AWS_* environment
+	// variables, GOOGLE_APPLICATION_CREDENTIALS, the GCE/GKE metadata server). Only set for deployments from
+	// the configuration file: a model added through the admin API must carry its own credential.
+	Ambient bool
 }
 
 // Usage is the normalized token usage of one request.
@@ -320,6 +343,9 @@ type SpendLog struct {
 	// besides its key / team / user / customer. Not a log column: it travels with the row to WriteSpend
 	// (and through the disk spool) so the pool counters share the row's exactly-once guarantee.
 	Charges []Charge `json:"charges,omitempty"`
+	// Trace is the request's trace context and step timings for trace-exporting callbacks (see trace.go).
+	// nil unless trace export is enabled; never serialized or persisted.
+	Trace *TraceInfo `json:"-"`
 }
 
 // AuditLog records a management-plane action (等保审计).
@@ -363,6 +389,8 @@ type LogFilter struct {
 	Tag        string // only rows carrying this request tag
 	ProjectID  string
 	SessionID  string
+	// Endpoints keeps only rows of these endpoint kinds ("chat", "mcp_tool_call", …); empty = all.
+	Endpoints []string
 	Page
 }
 
