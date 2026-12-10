@@ -14,6 +14,15 @@ general:
   auth_cache_ttl: 1s
   store_prompts: true
   usd_to_cny: 1                          # LiteLLM tests reason in USD; keep cost arithmetic 1:1
+  # LiteLLM frames POST /v1beta/models/{model}:streamGenerateContent as SSE even without ?alt=sse; stllm's
+  # default follows Google's API (a streamed JSON array unless alt=sse). Compatibility switch, on here because
+  # this run measures LiteLLM compatibility (llm_translation/test_google_native_e2e.py).
+  google_native_stream_default: sse
+  # Pass-through requests that name no model (/openai_passthrough/v1/files, /v1/batches ...) are admin-only by
+  # default in stllm: they act on resources of the provider account as a whole. LiteLLM admits every key.
+  # "any" is the supported setting for a gateway whose provider accounts serve a single tenant — which is what
+  # this stack is: one mock account, used by this test run only (llm_translation/test_passthrough_e2e.py).
+  passthrough_account_resources: any
 
 # Model names the LiteLLM e2e suites expect to be prewired (tests/e2e/CONTRIBUTING.md, e2e_config.py).
 model_list:
