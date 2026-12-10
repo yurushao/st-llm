@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math"
 	"sort"
@@ -232,12 +233,12 @@ func (s *Store) createEndUsers(ctx context.Context, tx *sql.Tx, ids map[string]s
 		order = append(order, id)
 	}
 	sort.Strings(order)
-	q := s.d.rebind(`INSERT INTO stllm_end_users (` + endUserCols + `) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)` +
+	q := s.d.rebind(`INSERT INTO stllm_end_users (` + endUserCols + `) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)` +
 		s.d.onConflictIgnore("end_user_id"))
 	now := nowMs().UnixMilli()
 	for _, id := range order {
 		if _, err := tx.ExecContext(ctx, q, id, "", 0, sql.NullFloat64{}, "", sql.NullInt64{}, 0.0, 0.0,
-			"", "", "", `{"auto_created":true}`, now); err != nil {
+			"", "", "", `{"auto_created":true}`, now, sql.NullString{}); err != nil {
 			return err
 		}
 	}
@@ -465,6 +466,9 @@ func (s *Store) DeleteTeamWithKeys(ctx context.Context, teamID, deletedBy string
 	if _, err := tx.ExecContext(ctx, s.d.rebind(`DELETE FROM stllm_team_members WHERE team_id = ?`), teamID); err != nil {
 		return nil, wrap(op, err)
 	}
+	if err := errors.Join(dropScope(ctx, s, tx, core.ScopeTeam, teamID), dropMemberScopesOfTeam(ctx, s, tx, teamID)); err != nil {
+		return nil, wrap(op, err)
+	}
 	rows, err := tx.QueryContext(ctx, s.d.rebind(`SELECT `+keyCols+` FROM stllm_keys WHERE team_id = ? ORDER BY key_hash`), teamID)
 	if err != nil {
 		return nil, wrap(op, err)
@@ -492,6 +496,9 @@ func (s *Store) DeleteTeamWithKeys(ctx context.Context, teamID, deletedBy string
 			return nil, wrap(op, jerr)
 		}
 		if _, err := tx.ExecContext(ctx, tomb, k.Hash, now, clean(deletedBy, maxStr), rec); err != nil {
+			return nil, wrap(op, err)
+		}
+		if err := dropScope(ctx, s, tx, core.ScopeKey, k.Hash); err != nil {
 			return nil, wrap(op, err)
 		}
 		hashes = append(hashes, k.Hash)
@@ -607,10 +614,11 @@ func (s *Store) MarkObjectBilled(ctx context.Context, kind, id string) (bool, er
 	return n == 1, nil
 }
 
-// DeleteBudgetUnreferenced deletes a reusable budget unless customers still reference it: deleting a
-// referenced budget would leave those customers without the limit it supplied. It returns the number of
-// referencing customers (the budget is deleted only when that is 0) and core.ErrStoreNotFound when the
-// budget does not exist. Check and delete run in one transaction.
+// DeleteBudgetUnreferenced deletes a reusable budget unless customers, keys or team members still reference
+// it: deleting a referenced budget would leave them without the limit it supplied. It returns the number
+// of referencing rows (the budget is deleted only when that is 0) and core.ErrStoreNotFound when the
+// budget does not exist. Check and delete run in one transaction. Keys and members hold the link in their
+// "extra" JSON, so that part of the check is a scan — acceptable for a rare administrative operation.
 func (s *Store) DeleteBudgetUnreferenced(ctx context.Context, id string) (int, error) {
 	const op = "delete budget"
 	tx, err := s.w.BeginTx(ctx, nil)
@@ -621,6 +629,18 @@ func (s *Store) DeleteBudgetUnreferenced(ctx context.Context, id string) (int, e
 	var refs int
 	if err := tx.QueryRowContext(ctx, s.d.rebind(`SELECT COUNT(*) FROM stllm_end_users WHERE budget_id = ?`), id).Scan(&refs); err != nil {
 		return 0, wrap(op, err)
+	}
+	link, jerr := json.Marshal(id)
+	if jerr != nil {
+		return 0, wrap(op, jerr)
+	}
+	pat := likeContains(`"budget_id":` + string(link))
+	for _, table := range []string{"stllm_keys", "stllm_team_members"} {
+		var n int
+		if err := tx.QueryRowContext(ctx, s.d.rebind(`SELECT COUNT(*) FROM `+table+` WHERE extra LIKE ? ESCAPE '!'`), pat).Scan(&n); err != nil {
+			return 0, wrap(op, err)
+		}
+		refs += n
 	}
 	if refs > 0 {
 		return refs, nil

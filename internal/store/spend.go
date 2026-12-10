@@ -70,14 +70,46 @@ type deltaKey struct {
 	cost                                float64
 	at                                  int64
 	skipUser                            bool
+	charges                             string
+}
+
+// chargeSig folds a delta's pool charges into a comparable string ("" for none, the common case).
+func chargeSig(cs []core.Charge) string {
+	if len(cs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, c := range cs {
+		b.WriteString(c.Kind)
+		b.WriteByte(0)
+		b.WriteString(c.ID)
+		b.WriteByte(0)
+	}
+	return b.String()
 }
 
 // aggregateDeltas folds the applicable deltas per entity. A delta applies when it is
 // unlinked (empty RequestID) or when its request id is in inserted, i.e. its log row was
 // newly written by this very transaction. Exact repeats of a linked delta count once.
-func aggregateDeltas(deltas []core.SpendDelta, inserted map[string]struct{}) (keys, teams, users, members, endUsers map[string]*spendAgg, create map[string]struct{}) {
+func aggregateDeltas(deltas []core.SpendDelta, inserted map[string]struct{}) (keys, teams, users, members, endUsers map[string]*spendAgg, create map[string]struct{}, scopes map[scopeRef]*spendAgg) {
 	keys, teams, users = map[string]*spendAgg{}, map[string]*spendAgg{}, map[string]*spendAgg{}
 	members, endUsers = map[string]*spendAgg{}, map[string]*spendAgg{}
+	scopes = map[scopeRef]*spendAgg{}
+	addScope := func(kind, id string, cost float64, at time.Time) {
+		if id == "" || kind == "" {
+			return
+		}
+		ref := scopeRef{kind, id}
+		a := scopes[ref]
+		if a == nil {
+			a = &spendAgg{}
+			scopes[ref] = a
+		}
+		a.cost += cost
+		if at.After(a.at) {
+			a.at = at
+		}
+	}
 	add := func(m map[string]*spendAgg, id string, cost float64, at time.Time) {
 		if id == "" {
 			return
@@ -103,7 +135,7 @@ func aggregateDeltas(deltas []core.SpendDelta, inserted map[string]struct{}) (ke
 			if _, ok := inserted[id]; !ok {
 				continue // row already existed (replay) or is not part of this call
 			}
-			k := deltaKey{id, d.KeyHash, d.TeamID, d.UserID, d.EndUser, cost, d.At.UnixNano(), d.SkipUserSpend}
+			k := deltaKey{id, d.KeyHash, d.TeamID, d.UserID, d.EndUser, cost, d.At.UnixNano(), d.SkipUserSpend, chargeSig(d.Charges)}
 			if _, dup := seen[k]; dup {
 				continue
 			}
@@ -127,6 +159,29 @@ func aggregateDeltas(deltas []core.SpendDelta, inserted map[string]struct{}) (ke
 			add(members, memberKey(d.TeamID, d.UserID), cost, at)
 		}
 		add(endUsers, d.EndUser, cost, at)
+		// The same delta feeds the budget windows of each entity and the pool scopes it names. A scope
+		// listed twice in one delta is charged once.
+		addScope(core.ScopeKey, d.KeyHash, cost, at)
+		addScope(core.ScopeTeam, d.TeamID, cost, at)
+		if !d.SkipUserSpend {
+			addScope(core.ScopeUser, d.UserID, cost, at)
+		}
+		if d.TeamID != "" && d.UserID != "" {
+			addScope(core.ScopeMember, core.MemberScopeID(d.TeamID, d.UserID), cost, at)
+		}
+		addScope(core.ScopeEndUser, d.EndUser, cost, at)
+		for i, c := range d.Charges {
+			dup := false
+			for _, p := range d.Charges[:i] {
+				if p == c {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				addScope(c.Kind, c.ID, cost, at)
+			}
+		}
 		if d.CreateEndUser && d.EndUser != "" {
 			if create == nil {
 				create = map[string]struct{}{}
@@ -212,7 +267,7 @@ func (s *Store) writeSpendOnce(ctx context.Context, logs []*core.SpendLog, ids [
 		}
 	}
 
-	keys, teams, users, members, endUsers, create := aggregateDeltas(deltas, inserted)
+	keys, teams, users, members, endUsers, create, scopes := aggregateDeltas(deltas, inserted)
 	keyQ := s.d.rebind(`UPDATE stllm_keys SET spend = spend + ?, total_spend = total_spend + ?,
 		last_used_at = CASE WHEN last_used_at IS NULL OR last_used_at < ? THEN ? ELSE last_used_at END
 		WHERE key_hash = ?`)
@@ -240,6 +295,11 @@ func (s *Store) writeSpendOnce(ctx context.Context, logs []*core.SpendLog, ids [
 		return err
 	}
 	if err := applyCost(ctx, tx, s.d.rebind(`UPDATE stllm_end_users SET spend = spend + ?, total_spend = total_spend + ? WHERE end_user_id = ?`), endUsers); err != nil {
+		return err
+	}
+	// Budget windows (budget_limits) of those entities and the pool budgets (organization, tag, access
+	// group): same transaction, same exactly-once rule.
+	if err := s.applyScopeCost(ctx, tx, scopes); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -491,6 +551,8 @@ func summaryGroupExpr(groupBy string) (expr string, ok bool) {
 		return "user_id", true
 	case "provider":
 		return "provider", true
+	case "deployment":
+		return "deployment_id", true
 	}
 	return "", false
 }
@@ -501,7 +563,7 @@ func summaryGroupExpr(groupBy string) (expr string, ok bool) {
 func (s *Store) Summary(ctx context.Context, f core.LogFilter, groupBy string) ([]core.SummaryRow, error) {
 	expr, ok := summaryGroupExpr(groupBy)
 	if !ok {
-		return nil, core.ErrBadRequest("不支持的分组维度，可选值：day、model、key、team、user、provider")
+		return nil, core.ErrBadRequest("不支持的分组维度，可选值：day、model、key、team、user、provider、deployment")
 	}
 	const aggs = `COUNT(*) AS requests,
 		COALESCE(SUM(CASE WHEN req_status <> 'success' THEN 1 ELSE 0 END), 0) AS failures,

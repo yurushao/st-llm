@@ -17,7 +17,7 @@ import (
 
 var allTables = []string{"stllm_keys", "stllm_teams", "stllm_users", "stllm_spend_logs", "stllm_audit_logs", "stllm_models",
 	"stllm_team_members", "stllm_end_users", "stllm_budgets", "stllm_deleted_keys", "stllm_access_groups", "stllm_settings",
-	"stllm_spend_log_tags", "stllm_daily_spend", "stllm_objects"}
+	"stllm_spend_log_tags", "stllm_daily_spend", "stllm_objects", "stllm_budget_windows", "stllm_docs"}
 
 // wipe empties every data table so each sub-test starts from a clean database.
 func wipe(t *testing.T, s *Store) {
@@ -973,6 +973,7 @@ func runSuite(t *testing.T, st core.Store) {
 
 	runIdentitySuite(t, s)
 	runReportSuite(t, s)
+	runBudgetSuite(t, s)
 }
 
 func hashes(keys []core.KeyRecord) []string {

@@ -55,6 +55,15 @@ func (s *Store) QueryAudit(ctx context.Context, f core.AuditFilter) ([]core.Audi
 	if f.Action != "" {
 		w.add("action_name = ?", f.Action)
 	}
+	if len(f.Actions) > 0 {
+		inList(&w, "action_name", f.Actions)
+	}
+	if f.TargetType != "" {
+		w.add("target_type = ?", f.TargetType)
+	}
+	if f.TargetID != "" {
+		w.add("target_id = ?", f.TargetID)
+	}
 	total, err := s.count(ctx, `SELECT COUNT(*) FROM stllm_audit_logs`+w.sql(), w.args...)
 	if err != nil {
 		return nil, 0, wrap("query audit", err)

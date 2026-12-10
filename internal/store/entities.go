@@ -15,7 +15,7 @@ import (
 
 const keyCols = `key_hash, key_prefix, key_alias, team_id, user_id, role_name, models, max_budget,
 	budget_duration, budget_reset_at, spend, total_spend, rpm_limit, tpm_limit, max_parallel, expires_at,
-	blocked, cn_only, allowed_ips, guardrails, metadata, created_at, created_by, last_used_at, model_max_budget`
+	blocked, cn_only, allowed_ips, guardrails, metadata, created_at, created_by, last_used_at, model_max_budget, extra`
 
 func scanKey(r rowScanner) (*core.KeyRecord, error) {
 	var (
@@ -24,11 +24,11 @@ func scanKey(r rowScanner) (*core.KeyRecord, error) {
 		resetAt, expires, lastUsed sql.NullInt64
 		created, blocked, cnOnly   int64
 		models, ips, guards, meta  string
-		modelBudgets               sql.NullString
+		modelBudgets, extra        sql.NullString
 	)
 	if err := r.Scan(&k.Hash, &k.Prefix, &k.Alias, &k.TeamID, &k.UserID, &k.Role, &models, &maxBudget,
 		&k.BudgetDuration, &resetAt, &k.Spend, &k.TotalSpend, &k.RPM, &k.TPM, &k.MaxParallel, &expires,
-		&blocked, &cnOnly, &ips, &guards, &meta, &created, &k.CreatedBy, &lastUsed, &modelBudgets); err != nil {
+		&blocked, &cnOnly, &ips, &guards, &meta, &created, &k.CreatedBy, &lastUsed, &modelBudgets, &extra); err != nil {
 		return nil, err
 	}
 	k.MaxBudget = fromNullFloat(maxBudget)
@@ -41,12 +41,18 @@ func scanKey(r rowScanner) (*core.KeyRecord, error) {
 		fromJSON(guards, &k.Guardrails), fromJSON(meta, &k.Metadata), fromJSON(modelBudgets.String, &k.ModelMaxBudget)); err != nil {
 		return nil, err
 	}
+	x, err := decodeExtra(extra)
+	if err != nil {
+		return nil, err
+	}
+	k.SoftBudget, k.BudgetID, k.BudgetLimits, k.Aliases, k.BudgetFallbacks = x.SoftBudget, x.BudgetID, x.windows(), x.Aliases, x.Fallbacks
 	return &k, nil
 }
 
 type keyJSON struct {
 	models, ips, guards, meta string
 	modelBudgets              sql.NullString // NULL when the key has no per-model budgets
+	extra                     sql.NullString
 }
 
 func encodeKey(k *core.KeyRecord) (j keyJSON, err error) {
@@ -64,8 +70,12 @@ func encodeKey(k *core.KeyRecord) (j keyJSON, err error) {
 	}
 	if k.ModelMaxBudget != nil {
 		j.modelBudgets.Valid = true
-		j.modelBudgets.String, err = toJSON(k.ModelMaxBudget)
+		if j.modelBudgets.String, err = toJSON(k.ModelMaxBudget); err != nil {
+			return
+		}
 	}
+	j.extra, err = encodeExtra(extraJSON{SoftBudget: k.SoftBudget, BudgetID: k.BudgetID, Limits: windowCfg(k.BudgetLimits),
+		Aliases: k.Aliases, Fallbacks: k.BudgetFallbacks})
 	return
 }
 
@@ -82,10 +92,10 @@ func (s *Store) CreateKey(ctx context.Context, k *core.KeyRecord) error {
 		k.CreatedAt = nowMs()
 	}
 	return s.insert(ctx, "create key", "密钥已存在",
-		`INSERT INTO stllm_keys (`+keyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO stllm_keys (`+keyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		k.Hash, k.Prefix, k.Alias, k.TeamID, k.UserID, k.Role, j.models, toNullFloat(k.MaxBudget),
 		k.BudgetDuration, toMsPtr(k.BudgetResetAt), k.Spend, k.TotalSpend, k.RPM, k.TPM, k.MaxParallel, toMsPtr(k.ExpiresAt),
-		b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, toMs(k.CreatedAt), k.CreatedBy, toMsPtr(k.LastUsedAt), j.modelBudgets)
+		b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, toMs(k.CreatedAt), k.CreatedBy, toMsPtr(k.LastUsedAt), j.modelBudgets, j.extra)
 }
 
 // GetKey returns the key with the given hash or core.ErrStoreNotFound.
@@ -113,16 +123,19 @@ func (s *Store) UpdateKey(ctx context.Context, k *core.KeyRecord) error {
 	return s.update(ctx, "update key", "stllm_keys", "key_hash", k.Hash,
 		`UPDATE stllm_keys SET key_prefix = ?, key_alias = ?, team_id = ?, user_id = ?, role_name = ?, models = ?,
 			max_budget = ?, budget_duration = ?, budget_reset_at = ?, rpm_limit = ?, tpm_limit = ?, max_parallel = ?,
-			expires_at = ?, blocked = ?, cn_only = ?, allowed_ips = ?, guardrails = ?, metadata = ?, model_max_budget = ?
+			expires_at = ?, blocked = ?, cn_only = ?, allowed_ips = ?, guardrails = ?, metadata = ?, model_max_budget = ?, extra = ?
 		WHERE key_hash = ?`,
 		k.Prefix, k.Alias, k.TeamID, k.UserID, k.Role, j.models,
 		toNullFloat(k.MaxBudget), k.BudgetDuration, toMsPtr(k.BudgetResetAt), k.RPM, k.TPM, k.MaxParallel,
-		toMsPtr(k.ExpiresAt), b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, j.modelBudgets, k.Hash)
+		toMsPtr(k.ExpiresAt), b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, j.modelBudgets, j.extra, k.Hash)
 }
 
 // DeleteKey removes a key; core.ErrStoreNotFound when it does not exist.
 func (s *Store) DeleteKey(ctx context.Context, hash string) error {
-	return s.deleteByID(ctx, "delete key", "stllm_keys", "key_hash", hash)
+	if err := s.deleteByID(ctx, "delete key", "stllm_keys", "key_hash", hash); err != nil {
+		return err
+	}
+	return s.DeleteBudgetScope(ctx, core.ScopeKey, hash)
 }
 
 // ListKeys returns one page of keys (newest first) and the total number of matches.
@@ -166,7 +179,7 @@ func (s *Store) ListKeys(ctx context.Context, f core.KeyFilter) ([]core.KeyRecor
 // ---------------------------------------------------------------- teams
 
 const teamCols = `team_id, team_alias, models, max_budget, budget_duration, budget_reset_at, spend, total_spend,
-	rpm_limit, tpm_limit, blocked, cn_only, metadata, created_at`
+	rpm_limit, tpm_limit, blocked, cn_only, metadata, created_at, org_id, extra`
 
 func scanTeam(r rowScanner) (*core.TeamRecord, error) {
 	var (
@@ -175,9 +188,10 @@ func scanTeam(r rowScanner) (*core.TeamRecord, error) {
 		resetAt                  sql.NullInt64
 		created, blocked, cnOnly int64
 		models, meta             string
+		extra                    sql.NullString
 	)
 	if err := r.Scan(&t.ID, &t.Alias, &models, &maxBudget, &t.BudgetDuration, &resetAt, &t.Spend, &t.TotalSpend,
-		&t.RPM, &t.TPM, &blocked, &cnOnly, &meta, &created); err != nil {
+		&t.RPM, &t.TPM, &blocked, &cnOnly, &meta, &created, &t.OrgID, &extra); err != nil {
 		return nil, err
 	}
 	t.MaxBudget = fromNullFloat(maxBudget)
@@ -187,6 +201,11 @@ func scanTeam(r rowScanner) (*core.TeamRecord, error) {
 	if err := errors.Join(fromJSON(models, &t.Models), fromJSON(meta, &t.Metadata)); err != nil {
 		return nil, err
 	}
+	x, err := decodeExtra(extra)
+	if err != nil {
+		return nil, err
+	}
+	t.SoftBudget, t.BudgetLimits, t.ModelAliases = x.SoftBudget, x.windows(), x.Aliases
 	return &t, nil
 }
 
@@ -197,16 +216,17 @@ func (s *Store) CreateTeam(ctx context.Context, t *core.TeamRecord) error {
 	}
 	models, err1 := toJSON(t.Models)
 	meta, err2 := toJSON(t.Metadata)
-	if err := errors.Join(err1, err2); err != nil {
+	extra, err3 := encodeExtra(extraJSON{SoftBudget: t.SoftBudget, Limits: windowCfg(t.BudgetLimits), Aliases: t.ModelAliases})
+	if err := errors.Join(err1, err2, err3); err != nil {
 		return wrap("create team", err)
 	}
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = nowMs()
 	}
 	return s.insert(ctx, "create team", "团队已存在",
-		`INSERT INTO stllm_teams (`+teamCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO stllm_teams (`+teamCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.Alias, models, toNullFloat(t.MaxBudget), t.BudgetDuration, toMsPtr(t.BudgetResetAt), t.Spend, t.TotalSpend,
-		t.RPM, t.TPM, b2i(t.Blocked), b2i(t.CNOnly), meta, toMs(t.CreatedAt))
+		t.RPM, t.TPM, b2i(t.Blocked), b2i(t.CNOnly), meta, toMs(t.CreatedAt), t.OrgID, extra)
 }
 
 // GetTeam returns the team or core.ErrStoreNotFound.
@@ -228,15 +248,16 @@ func (s *Store) UpdateTeam(ctx context.Context, t *core.TeamRecord) error {
 	}
 	models, err1 := toJSON(t.Models)
 	meta, err2 := toJSON(t.Metadata)
-	if err := errors.Join(err1, err2); err != nil {
+	extra, err3 := encodeExtra(extraJSON{SoftBudget: t.SoftBudget, Limits: windowCfg(t.BudgetLimits), Aliases: t.ModelAliases})
+	if err := errors.Join(err1, err2, err3); err != nil {
 		return wrap("update team", err)
 	}
 	return s.update(ctx, "update team", "stllm_teams", "team_id", t.ID,
 		`UPDATE stllm_teams SET team_alias = ?, models = ?, max_budget = ?, budget_duration = ?, budget_reset_at = ?,
-			rpm_limit = ?, tpm_limit = ?, blocked = ?, cn_only = ?, metadata = ?
+			rpm_limit = ?, tpm_limit = ?, blocked = ?, cn_only = ?, metadata = ?, org_id = ?, extra = ?
 		WHERE team_id = ?`,
 		t.Alias, models, toNullFloat(t.MaxBudget), t.BudgetDuration, toMsPtr(t.BudgetResetAt),
-		t.RPM, t.TPM, b2i(t.Blocked), b2i(t.CNOnly), meta, t.ID)
+		t.RPM, t.TPM, b2i(t.Blocked), b2i(t.CNOnly), meta, t.OrgID, extra, t.ID)
 }
 
 // DeleteTeam removes a team and its memberships; core.ErrStoreNotFound when it does not exist.
@@ -273,7 +294,7 @@ func (s *Store) ListTeams(ctx context.Context, p core.Page) ([]core.TeamRecord, 
 // ---------------------------------------------------------------- users
 
 const userCols = `user_id, user_alias, email, team_id, max_budget, budget_duration, budget_reset_at, spend, total_spend,
-	blocked, metadata, created_at`
+	blocked, metadata, created_at, extra`
 
 func scanUser(r rowScanner) (*core.UserRecord, error) {
 	var (
@@ -282,9 +303,10 @@ func scanUser(r rowScanner) (*core.UserRecord, error) {
 		resetAt          sql.NullInt64
 		created, blocked int64
 		meta             string
+		extra            sql.NullString
 	)
 	if err := r.Scan(&u.ID, &u.Alias, &u.Email, &u.TeamID, &maxBudget, &u.BudgetDuration, &resetAt, &u.Spend, &u.TotalSpend,
-		&blocked, &meta, &created); err != nil {
+		&blocked, &meta, &created, &extra); err != nil {
 		return nil, err
 	}
 	u.MaxBudget = fromNullFloat(maxBudget)
@@ -294,6 +316,11 @@ func scanUser(r rowScanner) (*core.UserRecord, error) {
 	if err := fromJSON(meta, &u.Metadata); err != nil {
 		return nil, err
 	}
+	x, err := decodeExtra(extra)
+	if err != nil {
+		return nil, err
+	}
+	u.SoftBudget, u.BudgetLimits = x.SoftBudget, x.windows()
 	return &u, nil
 }
 
@@ -306,13 +333,17 @@ func (s *Store) CreateUser(ctx context.Context, u *core.UserRecord) error {
 	if err != nil {
 		return wrap("create user", err)
 	}
+	extra, err := encodeExtra(extraJSON{SoftBudget: u.SoftBudget, Limits: windowCfg(u.BudgetLimits)})
+	if err != nil {
+		return wrap("create user", err)
+	}
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = nowMs()
 	}
 	return s.insert(ctx, "create user", "用户已存在",
-		`INSERT INTO stllm_users (`+userCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO stllm_users (`+userCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		u.ID, u.Alias, u.Email, u.TeamID, toNullFloat(u.MaxBudget), u.BudgetDuration, toMsPtr(u.BudgetResetAt), u.Spend, u.TotalSpend,
-		b2i(u.Blocked), meta, toMs(u.CreatedAt))
+		b2i(u.Blocked), meta, toMs(u.CreatedAt), extra)
 }
 
 // GetUser returns the user or core.ErrStoreNotFound.
@@ -336,12 +367,16 @@ func (s *Store) UpdateUser(ctx context.Context, u *core.UserRecord) error {
 	if err != nil {
 		return wrap("update user", err)
 	}
+	extra, err := encodeExtra(extraJSON{SoftBudget: u.SoftBudget, Limits: windowCfg(u.BudgetLimits)})
+	if err != nil {
+		return wrap("update user", err)
+	}
 	return s.update(ctx, "update user", "stllm_users", "user_id", u.ID,
 		`UPDATE stllm_users SET user_alias = ?, email = ?, team_id = ?, max_budget = ?, budget_duration = ?,
-			budget_reset_at = ?, blocked = ?, metadata = ?
+			budget_reset_at = ?, blocked = ?, metadata = ?, extra = ?
 		WHERE user_id = ?`,
 		u.Alias, u.Email, u.TeamID, toNullFloat(u.MaxBudget), u.BudgetDuration,
-		toMsPtr(u.BudgetResetAt), b2i(u.Blocked), meta, u.ID)
+		toMsPtr(u.BudgetResetAt), b2i(u.Blocked), meta, extra, u.ID)
 }
 
 // DeleteUser removes a user and its team memberships; core.ErrStoreNotFound when it does not exist.

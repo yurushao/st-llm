@@ -15,7 +15,7 @@ var _ core.IdentityStore = (*Store)(nil)
 
 // ---------------------------------------------------------------- team members
 
-const memberCols = `team_id, user_id, member_role, max_budget, budget_duration, budget_reset_at, spend, total_spend, created_at`
+const memberCols = `team_id, user_id, member_role, max_budget, budget_duration, budget_reset_at, spend, total_spend, created_at, extra`
 
 func scanMember(r rowScanner) (*core.TeamMember, error) {
 	var (
@@ -23,13 +23,19 @@ func scanMember(r rowScanner) (*core.TeamMember, error) {
 		maxBudget sql.NullFloat64
 		resetAt   sql.NullInt64
 		created   int64
+		extra     sql.NullString
 	)
-	if err := r.Scan(&m.TeamID, &m.UserID, &m.Role, &maxBudget, &m.BudgetDuration, &resetAt, &m.Spend, &m.TotalSpend, &created); err != nil {
+	if err := r.Scan(&m.TeamID, &m.UserID, &m.Role, &maxBudget, &m.BudgetDuration, &resetAt, &m.Spend, &m.TotalSpend, &created, &extra); err != nil {
 		return nil, err
 	}
 	m.MaxBudget = fromNullFloat(maxBudget)
 	m.BudgetResetAt = fromMsPtr(resetAt)
 	m.CreatedAt = fromMs(created)
+	x, err := decodeExtra(extra)
+	if err != nil {
+		return nil, err
+	}
+	m.BudgetID, m.BudgetLimits = x.BudgetID, x.windows()
 	return &m, nil
 }
 
@@ -45,10 +51,14 @@ func (s *Store) UpsertTeamMember(ctx context.Context, m *core.TeamMember) error 
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = nowMs()
 	}
-	_, err := s.exec(ctx, `INSERT INTO stllm_team_members (`+memberCols+`) VALUES (?,?,?,?,?,?,?,?,?)`+
-		s.d.upsert("team_id, user_id", "member_role", "max_budget", "budget_duration", "budget_reset_at"),
+	extra, err := encodeExtra(extraJSON{BudgetID: m.BudgetID, Limits: windowCfg(m.BudgetLimits)})
+	if err != nil {
+		return wrap("upsert team member", err)
+	}
+	_, err = s.exec(ctx, `INSERT INTO stllm_team_members (`+memberCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`+
+		s.d.upsert("team_id, user_id", "member_role", "max_budget", "budget_duration", "budget_reset_at", "extra"),
 		m.TeamID, m.UserID, m.Role, toNullFloat(m.MaxBudget), m.BudgetDuration, toMsPtr(m.BudgetResetAt),
-		m.Spend, m.TotalSpend, toMs(m.CreatedAt))
+		m.Spend, m.TotalSpend, toMs(m.CreatedAt), extra)
 	if err != nil {
 		return wrap("upsert team member", err)
 	}
@@ -76,7 +86,7 @@ func (s *Store) DeleteTeamMember(ctx context.Context, teamID, userID string) err
 	if n == 0 {
 		return core.ErrStoreNotFound
 	}
-	return nil
+	return s.DeleteBudgetScope(ctx, core.ScopeMember, core.MemberScopeID(teamID, userID))
 }
 
 // ListTeamMembers returns every member of a team, oldest first, with the e-mail address of each member's
@@ -84,7 +94,7 @@ func (s *Store) DeleteTeamMember(ctx context.Context, teamID, userID string) err
 func (s *Store) ListTeamMembers(ctx context.Context, teamID string) ([]core.TeamMember, error) {
 	const op = "list team members"
 	rows, err := s.query(ctx, `SELECT m.team_id, m.user_id, m.member_role, m.max_budget, m.budget_duration, m.budget_reset_at,
-			m.spend, m.total_spend, m.created_at, u.email
+			m.spend, m.total_spend, m.created_at, m.extra, u.email
 		FROM stllm_team_members m LEFT JOIN stllm_users u ON u.user_id = m.user_id
 		WHERE m.team_id = ? ORDER BY m.created_at ASC, m.user_id ASC`, teamID)
 	if err != nil {
@@ -99,10 +109,16 @@ func (s *Store) ListTeamMembers(ctx context.Context, teamID string) ([]core.Team
 			resetAt   sql.NullInt64
 			created   int64
 			email     sql.NullString
+			extra     sql.NullString
 		)
-		if err := rows.Scan(&m.TeamID, &m.UserID, &m.Role, &maxBudget, &m.BudgetDuration, &resetAt, &m.Spend, &m.TotalSpend, &created, &email); err != nil {
+		if err := rows.Scan(&m.TeamID, &m.UserID, &m.Role, &maxBudget, &m.BudgetDuration, &resetAt, &m.Spend, &m.TotalSpend, &created, &extra, &email); err != nil {
 			return nil, wrap(op, err)
 		}
+		x, xerr := decodeExtra(extra)
+		if xerr != nil {
+			return nil, wrap(op, xerr)
+		}
+		m.BudgetID, m.BudgetLimits = x.BudgetID, x.windows()
 		m.MaxBudget, m.BudgetResetAt, m.CreatedAt, m.Email = fromNullFloat(maxBudget), fromMsPtr(resetAt), fromMs(created), email.String
 		out = append(out, m)
 	}
@@ -186,6 +202,39 @@ func (s *Store) deleteWithMembers(ctx context.Context, op, table, idCol, id stri
 	if err != nil {
 		return wrap(op, err)
 	}
+	// Budget windows follow their entity: the team's (or user's) own and those of its memberships, so an id
+	// that is used again later never inherits old counters.
+	if idCol == "team_id" {
+		if err := errors.Join(dropScope(ctx, s, tx, core.ScopeTeam, id), dropMemberScopesOfTeam(ctx, s, tx, id)); err != nil {
+			return wrap(op, err)
+		}
+	} else {
+		if err := dropScope(ctx, s, tx, core.ScopeUser, id); err != nil {
+			return wrap(op, err)
+		}
+		rows, err := tx.QueryContext(ctx, s.d.rebind(`SELECT team_id FROM stllm_team_members WHERE user_id = ?`), id)
+		if err != nil {
+			return wrap(op, err)
+		}
+		var teams []string
+		for rows.Next() {
+			var t string
+			if err := rows.Scan(&t); err != nil {
+				rows.Close()
+				return wrap(op, err)
+			}
+			teams = append(teams, t)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return wrap(op, err)
+		}
+		for _, t := range teams {
+			if err := dropScope(ctx, s, tx, core.ScopeMember, core.MemberScopeID(t, id)); err != nil {
+				return wrap(op, err)
+			}
+		}
+	}
 	if _, err := tx.ExecContext(ctx, s.d.rebind(`DELETE FROM stllm_team_members WHERE `+idCol+` = ?`), id); err != nil {
 		return wrap(op, err)
 	}
@@ -201,7 +250,7 @@ func (s *Store) deleteWithMembers(ctx context.Context, op, table, idCol, id stri
 // ---------------------------------------------------------------- end users (customers)
 
 const endUserCols = `end_user_id, alias, blocked, max_budget, budget_duration, budget_reset_at, spend, total_spend,
-	allowed_region, default_model, budget_id, metadata, created_at`
+	allowed_region, default_model, budget_id, metadata, created_at, extra`
 
 func scanEndUser(r rowScanner) (*core.EndUserRecord, error) {
 	var (
@@ -210,9 +259,10 @@ func scanEndUser(r rowScanner) (*core.EndUserRecord, error) {
 		resetAt          sql.NullInt64
 		created, blocked int64
 		meta             string
+		extra            sql.NullString
 	)
 	if err := r.Scan(&u.ID, &u.Alias, &blocked, &maxBudget, &u.BudgetDuration, &resetAt, &u.Spend, &u.TotalSpend,
-		&u.AllowedRegion, &u.DefaultModel, &u.BudgetID, &meta, &created); err != nil {
+		&u.AllowedRegion, &u.DefaultModel, &u.BudgetID, &meta, &created, &extra); err != nil {
 		return nil, err
 	}
 	u.MaxBudget = fromNullFloat(maxBudget)
@@ -222,6 +272,11 @@ func scanEndUser(r rowScanner) (*core.EndUserRecord, error) {
 	if err := fromJSON(meta, &u.Metadata); err != nil {
 		return nil, err
 	}
+	x, err := decodeExtra(extra)
+	if err != nil {
+		return nil, err
+	}
+	u.BudgetLimits = x.windows()
 	return &u, nil
 }
 
@@ -234,13 +289,17 @@ func (s *Store) CreateEndUser(ctx context.Context, u *core.EndUserRecord) error 
 	if err != nil {
 		return wrap("create end user", err)
 	}
+	extra, err := encodeExtra(extraJSON{Limits: windowCfg(u.BudgetLimits)})
+	if err != nil {
+		return wrap("create end user", err)
+	}
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = nowMs()
 	}
 	return s.insert(ctx, "create end user", "客户已存在",
-		`INSERT INTO stllm_end_users (`+endUserCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO stllm_end_users (`+endUserCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		u.ID, u.Alias, b2i(u.Blocked), toNullFloat(u.MaxBudget), u.BudgetDuration, toMsPtr(u.BudgetResetAt), u.Spend, u.TotalSpend,
-		u.AllowedRegion, u.DefaultModel, u.BudgetID, meta, toMs(u.CreatedAt))
+		u.AllowedRegion, u.DefaultModel, u.BudgetID, meta, toMs(u.CreatedAt), extra)
 }
 
 // GetEndUser returns the customer or core.ErrStoreNotFound.
@@ -264,17 +323,24 @@ func (s *Store) UpdateEndUser(ctx context.Context, u *core.EndUserRecord) error 
 	if err != nil {
 		return wrap("update end user", err)
 	}
+	extra, err := encodeExtra(extraJSON{Limits: windowCfg(u.BudgetLimits)})
+	if err != nil {
+		return wrap("update end user", err)
+	}
 	return s.update(ctx, "update end user", "stllm_end_users", "end_user_id", u.ID,
 		`UPDATE stllm_end_users SET alias = ?, blocked = ?, max_budget = ?, budget_duration = ?, budget_reset_at = ?,
-			allowed_region = ?, default_model = ?, budget_id = ?, metadata = ?
+			allowed_region = ?, default_model = ?, budget_id = ?, metadata = ?, extra = ?
 		WHERE end_user_id = ?`,
 		u.Alias, b2i(u.Blocked), toNullFloat(u.MaxBudget), u.BudgetDuration, toMsPtr(u.BudgetResetAt),
-		u.AllowedRegion, u.DefaultModel, u.BudgetID, meta, u.ID)
+		u.AllowedRegion, u.DefaultModel, u.BudgetID, meta, extra, u.ID)
 }
 
 // DeleteEndUser removes a customer; core.ErrStoreNotFound when it does not exist.
 func (s *Store) DeleteEndUser(ctx context.Context, id string) error {
-	return s.deleteByID(ctx, "delete end user", "stllm_end_users", "end_user_id", id)
+	if err := s.deleteByID(ctx, "delete end user", "stllm_end_users", "end_user_id", id); err != nil {
+		return err
+	}
+	return s.DeleteBudgetScope(ctx, core.ScopeEndUser, id)
 }
 
 // ListEndUsers returns one page of customers (newest first) and the total count.
@@ -453,6 +519,9 @@ func (s *Store) DeleteKeyTombstone(ctx context.Context, hash, deletedBy string) 
 		return wrap("delete key", err)
 	}
 	if _, err := tx.ExecContext(ctx, s.d.rebind(`DELETE FROM stllm_keys WHERE key_hash = ?`), hash); err != nil {
+		return wrap("delete key", err)
+	}
+	if err := dropScope(ctx, s, tx, core.ScopeKey, hash); err != nil {
 		return wrap("delete key", err)
 	}
 	if err := tx.Commit(); err != nil {

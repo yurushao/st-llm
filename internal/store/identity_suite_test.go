@@ -405,9 +405,14 @@ func TestMigrationFromV1(t *testing.T) {
 	ctx := context.Background()
 	s, err := open(ctx, "sqlite://"+t.TempDir()+"/old.db")
 	must(t, err)
-	// Rebuild the pre-upgrade state: drop everything versions 2 to 4 added and forget that they ran.
+	// Rebuild the pre-upgrade state: drop everything versions 2 to 5 added and forget that they ran.
+	for _, q := range []string{"DROP INDEX stllm_teams_org_idx", "DROP INDEX stllm_audit_logs_target_idx", "ALTER TABLE stllm_teams DROP COLUMN org_id", "ALTER TABLE stllm_keys DROP COLUMN extra",
+		"ALTER TABLE stllm_teams DROP COLUMN extra", "ALTER TABLE stllm_users DROP COLUMN extra"} {
+		_, err := s.w.ExecContext(ctx, q)
+		must(t, err)
+	}
 	for _, tbl := range []string{"stllm_team_members", "stllm_end_users", "stllm_budgets", "stllm_deleted_keys", "stllm_access_groups", "stllm_settings",
-		"stllm_spend_log_tags", "stllm_daily_spend", "stllm_objects"} {
+		"stllm_spend_log_tags", "stllm_daily_spend", "stllm_objects", "stllm_budget_windows", "stllm_docs"} {
 		_, err := s.w.ExecContext(ctx, "DROP TABLE "+tbl)
 		must(t, err)
 	}
@@ -434,7 +439,9 @@ func TestMigrationFromV1(t *testing.T) {
 		spend, total_spend, rpm_limit, tpm_limit, max_parallel, blocked, cn_only, allowed_ips, guardrails, metadata, created_at, created_by)
 		VALUES ('h-old', 'p', 'a', '', '', 'user', 'null', '', 0, 0, 0, 0, 0, 0, 0, 'null', 'null', 'null', 1, 'master')`)
 	must(t, err)
-	must(t, s.CreateTeam(ctx, &core.TeamRecord{ID: "t-old"}))
+	_, err = s.w.ExecContext(ctx, `INSERT INTO stllm_teams (team_id, team_alias, models, budget_duration, spend, total_spend, rpm_limit, tpm_limit, blocked, cn_only, metadata, created_at)
+		VALUES ('t-old', '', 'null', '', 0, 0, 0, 0, 0, 0, 'null', 1)`)
+	must(t, err)
 
 	must(t, s.migrate(ctx))
 	must(t, s.migrate(ctx)) // idempotent

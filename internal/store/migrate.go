@@ -295,6 +295,43 @@ var migrations = []migration{
 		){{topt}}`,
 		`CREATE INDEX {{ine}} stllm_objects_owner_idx ON stllm_objects (obj_kind, owner, inserted_ms)`,
 	}},
+	// Version 5: multi-window budgets and pooled budgets (one row per scope and slot; slot "" is the main
+	// budget of a pool scope such as an organization, a tag or a model access group, any other slot is the
+	// duration of one budget_limits window), low-cardinality management documents (organizations, tags),
+	// the team -> organization link, and an "extra" JSON column per entity for optional settings that are
+	// never filtered on (soft budget, linked budget id, model aliases, window configuration).
+	{version: 5, stmts: []string{
+		`CREATE TABLE IF NOT EXISTS stllm_budget_windows (
+			scope_kind VARCHAR(16) NOT NULL,
+			scope_id {{str}} NOT NULL,
+			slot VARCHAR(32) NOT NULL,
+			budget_duration VARCHAR(32) NOT NULL,
+			max_budget DOUBLE PRECISION,
+			soft_budget DOUBLE PRECISION,
+			spend DOUBLE PRECISION NOT NULL,
+			total_spend DOUBLE PRECISION NOT NULL,
+			reset_at BIGINT,
+			updated_at BIGINT NOT NULL,
+			PRIMARY KEY (scope_kind, scope_id, slot)
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_budget_windows_id_idx ON stllm_budget_windows (scope_id)`,
+		`CREATE TABLE IF NOT EXISTS stllm_docs (
+			doc_kind VARCHAR(16) NOT NULL,
+			doc_id {{str}} NOT NULL,
+			body {{text}} NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			PRIMARY KEY (doc_kind, doc_id)
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_audit_logs_target_idx ON stllm_audit_logs (target_id)`,
+		`ALTER TABLE stllm_teams ADD COLUMN org_id {{str}} NOT NULL DEFAULT ''`,
+		`CREATE INDEX {{ine}} stllm_teams_org_idx ON stllm_teams (org_id)`,
+		`ALTER TABLE stllm_keys ADD COLUMN extra {{text}}`,
+		`ALTER TABLE stllm_teams ADD COLUMN extra {{text}}`,
+		`ALTER TABLE stllm_users ADD COLUMN extra {{text}}`,
+		`ALTER TABLE stllm_team_members ADD COLUMN extra {{text}}`,
+		`ALTER TABLE stllm_end_users ADD COLUMN extra {{text}}`,
+	}},
 }
 
 const (

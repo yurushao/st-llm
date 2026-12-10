@@ -74,7 +74,9 @@ func TestPostgres(t *testing.T) {
 	if url == "" {
 		t.Skip("STLLM_TEST_POSTGRES_URL not set")
 	}
-	runSuite(t, openTest(t, url))
+	st := openTest(t, url)
+	runSuite(t, st)
+	testUpgradeFromV4(t, st.(*Store))
 	testConcurrentOpen(t, url)
 }
 
@@ -83,7 +85,9 @@ func TestMySQL(t *testing.T) {
 	if url == "" {
 		t.Skip("STLLM_TEST_MYSQL_URL not set")
 	}
-	runSuite(t, openTest(t, url))
+	st := openTest(t, url)
+	runSuite(t, st)
+	testUpgradeFromV4(t, st.(*Store))
 	testConcurrentOpen(t, url)
 }
 
