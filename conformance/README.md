@@ -58,14 +58,23 @@ there too. Nothing leaves the machine.
 Inside those suites, individual cases are removed through `deselected.txt`, one node id per line with a category and
 a reason:
 
-- `out-of-scope:*` — LiteLLM-specific or enterprise features stllm intentionally does not have
-  (organizations, projects, MCP, LiteLLM's dashboard sessions, assorted LiteLLM admin endpoints), or cases that need
+- `out-of-scope:*` — LiteLLM-specific features stllm intentionally does not have (projects below teams, the
+  auto / complexity router, MCP, LiteLLM's dashboard login and session tokens, assorted LiteLLM admin endpoints
+  such as runtime fallback management, the JWT key-mapping table, the credential store), or cases that need
   infrastructure the run does not have (`out-of-scope:jwt-sso`: stllm implements JWT/OIDC, but these cases drive a
   Keycloak realm; `out-of-scope:needs-redis`);
 - `gap:*` — LiteLLM capabilities stllm lacks today; the routes do not exist, so running the case says nothing more.
-  These are the roadmap candidates;
+  What is left: the request queue (`/queue/chat/completions`, whose module fixture gates three cases), health-check
+  probes written as spend rows, and the session view of the spend log;
 - `needs-real-provider` — cannot be satisfied by a mock (provider-specific billing, Bedrock, Azure content filter…);
-- `litellm-internal:*` — asserts a LiteLLM implementation detail stllm deliberately does not imitate.
+- `litellm-internal:*` — asserts a LiteLLM implementation detail stllm deliberately does not imitate:
+  `cost-map` (the case prices a model from LiteLLM's bundled cost map; stllm prices come from its own
+  configuration — this also keeps the four access-group pooled-budget cases out, whose models are registered
+  without prices) and `router-semantics` (the case needs weight 0 to be an ordinary candidate outside
+  simple-shuffle and a deployment `tpm` not to be enforced under simple-shuffle; stllm treats weight 0 as
+  backup-only and enforces deployment limits under every strategy). The features themselves — pooled access-group
+  budgets, `/cost/estimate`, the per-request `routing_strategy` override — are implemented and covered by stllm's
+  own Go end-to-end tests.
 
 Everything not listed runs, and a failure there is a conformance failure.
 
@@ -106,60 +115,67 @@ management-API calls) — not done yet, and nothing about that suite is claimed 
 - **Prewired models.** Besides the models `tests/e2e` documents, `config.yaml` declares `openai-responses-codex`
   (for the `/v1/responses` cases) and `e2e-alias-rl-target` with `default_api_key_rpm_limit: 3` plus the alias
   `e2e-alias-rl-alias` (the configuration `test_model_group_alias_rate_limit_e2e.py` asks the proxy to have).
+- **Per-key Prometheus series.** stllm exports LiteLLM-compatible per-key metric families only when
+  `logging.metrics_per_key` is on (default off: one series per virtual key is unbounded cardinality unless capped).
+  `config.yaml` turns the opt-in on, so `test_one_request_lands_the_same_spend_on_every_surface`, which reads
+  `litellm_spend_metric_total{hashed_api_key=…}` from `/metrics/`, passes *with the switch on*. With stllm's
+  default the case fails at that last read (the spend-log, key, team and usage-export surfaces still agree).
 - **Reruns.** The upstream `pytest.ini` reruns network/5xx failures once; this harness passes `--reruns 0`.
 - **Poll timeout.** `E2E_POLL_TIMEOUT` is 30 s here (upstream default 120 s). One case cannot pass with 30 s on any
   proxy (`test_rpm_limit_resets_after_window` waits for a 60 s window); see the failures below.
+- **Run time.** The multi-window budget cases wait for real 30 s windows to elapse; a full run takes about 13 minutes.
 
-## Result of the last run (2026-12-10 PST)
+## Result of the last run (2026-12-10 03:10 PST / 11:10 UTC)
 
 All numbers in this section come from one full run of `conformance/run.sh` (LiteLLM commit `7c04b09b`).
 
-359 cases are in the selection (356 collected in the five suites + 3 `batches` cases); 155 are deselected
-(`deselected.txt`), 204 ran: **197 passed, 3 failed, 4 skipped**.
+359 cases are in the selection (356 collected in the five suites + 3 `batches` cases); 121 are deselected
+(`deselected.txt`), 238 ran: **230 passed, 2 failed, 6 skipped**.
 
 | suite | passed | failed | skipped | run | deselected |
 |---|---:|---:|---:|---:|---:|
 | access_control | 19 | 0 | 0 | 19 | 4 |
 | batches (3 selected cases) | 3 | 0 | 0 | 3 | — |
-| management | 72 | 0 | 0 | 72 | 61 |
+| management | 90 | 0 | 0 | 90 | 43 |
 | other | 6 | 0 | 0 | 6 | 24 |
-| quota_management/budgets | 28 | 0 | 2 | 30 | 14 |
+| quota_management/budgets | 38 | 0 | 2 | 40 | 4 |
 | quota_management/ratelimit | 6 | 1 | 1 | 8 | 3 |
-| quota_management/spend_tracking | 51 | 1 | 1 | 53 | 25 |
-| router | 12 | 1 | 0 | 13 | 24 |
-| **total** | **197** | **3** | **4** | **204** | **155** |
+| quota_management/spend_tracking | 56 | 0 | 1 | 57 | 21 |
+| router | 12 | 1 | 2 | 15 | 22 |
+| **total** | **230** | **2** | **6** | **238** | **121** |
 
-Deselected by class: `out-of-scope:*` 100 (jwt-sso 39, auto-router 14, litellm-admin-misc 13, organizations 11,
-mcp 10, projects 5, litellm-ui 5, needs-redis 3), `gap:*` 33 (multi-window-budgets 6, spend-reporting-extended 6,
-litellm-audit-api 5, tags 4, per-request-router-settings 4, model-access-groups 4, model-block 1, budget-fallbacks 1,
-budget-objects 1, openapi-schema 1), `needs-real-provider` 21, `litellm-internal:*` 1.
+Deselected by class: `out-of-scope:*` 87 (jwt-sso 39, auto-router 14, litellm-admin-misc 11, mcp 10, projects 5, litellm-ui 5, needs-redis 3), `gap:*` 5 (spend-reporting-extended 5),
+`needs-real-provider` 21, `litellm-internal:*` 8 (cost-map 6, router-semantics 2).
 
-The four skips are upstream's own `pytest.skip`: `test_end_user_model_max_budget_enforces_per_model_rpm` (upstream
+The skips are upstream's own `pytest.skip`: `test_end_user_model_max_budget_enforces_per_model_rpm` (upstream
 marks it a product gap), `test_cold_counter_reseed_keeps_counter_equal_to_db_spend` (needs Redis),
-`test_strict_mode_blocks_saturated_priority_but_serves_the_other` (LIT-5118) and
-`test_terminal_batch_cost_row_joins_the_retrieving_key` (no cost row for a $0 batch).
+`test_strict_mode_blocks_saturated_priority_but_serves_the_other` (LIT-5118),
+`test_terminal_batch_cost_row_joins_the_retrieving_key` (no cost row for a $0 batch), and the two per-request
+routing-strategy cases upstream disabled itself (`test_latency_based_routes_around_deployment_that_times_out`,
+`test_least_busy_avoids_deployment_with_request_in_flight`, LIT-7682).
 
-### The 3 failures
+### The 2 failures
 
 | Case | Cause | Status |
 |---|---|---|
 | `ratelimit/test_rate_limit_e2e::test_rpm_limit_resets_after_window` | Two things. (1) The case waits for a key with `rpm_limit: 1` to recover and requires that to take at least 55 s, but polls for `E2E_POLL_TIMEOUT`, which this harness sets to 30 s: it cannot pass here on any proxy. (2) Window semantics differ on purpose: LiteLLM opens a fixed 60 s window at the first request; stllm uses a sliding-window counter over clock-aligned minutes (previous minute weighted by overlap), which cannot be burst to twice the limit at a window boundary. For very small limits the estimate is conservative: a key with `rpm_limit: 1` recovers between 60 s and 120 s after its request. The 429 body, `Retry-After` and the limit headers this case also checks do pass (the two sibling cases pass). | Deliberate difference, documented in the README's known limitations. |
-| `spend_tracking/test_spend_surface_consistency_e2e::test_one_request_lands_the_same_spend_on_every_surface` | The spend-log, `/key/info`, team and user surfaces agree (the case gets past them); it then reads the Prometheus series `litellm_spend_metric_total{hashed_api_key=…}`. stllm does not export per-key Prometheus series: one time series per virtual key is unbounded label cardinality. | Deliberate difference. |
-| `router/test_reliability_cooldowns_e2e::test_5xx_trips_cooldown_then_recovers` | The case builds its "always 500" deployment by pointing a deployment at this same proxy fronting an unreachable address. LiteLLM answers an unreachable upstream with 500; stllm answers 502 Bad Gateway, so the first assertion (`== 500`) fails before the cooldown behaviour is looked at. The same cooldown / zero-weight-backup behaviour is exercised by the 429, 401 and timeout variants, which pass. | Deliberate difference (502 is the accurate status; SDKs retry both). |
+| `router/test_reliability_cooldowns_e2e::test_5xx_trips_cooldown_then_recovers` | The case builds its "always 500" deployment by pointing a deployment at this same proxy fronting an unreachable address. LiteLLM answers an unreachable upstream with 500; stllm answers 502 Bad Gateway, so the first assertion (`== 500`) fails before the cooldown behaviour is looked at. The same cooldown / zero-weight-backup behaviour is exercised by the 429, 401 and timeout variants, which pass. No client-compatibility reason to change it was found: the OpenAI and Anthropic SDKs retry 500 and 502 alike, and 502 tells an operator the fault is upstream of the gateway. | Deliberate difference, documented in the README's known limitations. |
 
 ### What changed since the previous run
 
-The previous documented run had 166 cases running with 148 passed and 16 failed; this one has 204 running with
-197 passed and 3 failed. What moved: spend-log lookup by response id, tag spend, daily activity, the spend report
-and `/spend/calculate`, `/v1/responses` attribution with auto-created customers, zero-weight backups with
-per-deployment cooldown policies and per-request `num_retries`, the model-group default per-key rate limit shared
-through an alias, rate-limit 429 wording, `/key/{key}/reset_spend`, team deletion deleting the team's keys, pre-call
-rejection attribution, the user-budget / team-key boundary, the non-admin `/model/new` wording, and the three
-`batches` cases.
+The previous documented run had 204 cases running with 197 passed and 3 failed. What moved into the passing set:
+multi-window budgets on keys and teams (`budget_limits`, enforcement and per-window reset), organizations
+(`/organization/*`, organization budgets capping their teams, the organization cap on a team administrator's budget
+edits, `/organization/daily/activity`), tag management and tag budgets, `budget_id` on keys, key
+`budget_fallbacks`, `/model/block` and `/model/unblock`, LiteLLM's `/audit` read API (including the audit rows of
+keys deleted with their user, team or membership), `/openapi.json`, `/callbacks/list`,
+`/global/activity/exceptions/deployment`, and the per-key Prometheus series (opt-in, on in this run). User deletion
+now deletes the user's keys, which two of the audit cases depend on.
 
-### Stored but not enforced
+### Formerly "stored but not enforced"
 
-Two fields are accepted, stored and returned for LiteLLM compatibility but have no effect in stllm today:
-`soft_budget` on reusable budgets (no alert is raised at that threshold; budget alerts follow
-`alerting.budget_thresholds` of `max_budget`) and `default_model` on customers (it is never substituted into a
-request).
+`soft_budget` (keys, teams, users, reusable budgets linked through `budget_id`, organizations, tags, access groups)
+now raises one `budget` alert per budget window when spend crosses it and never blocks; `/key/info` and
+`/team/info` report `soft_budget_exceeded`. A customer's `default_model` is validated on write (it must be a
+configured model, 422 otherwise, as in LiteLLM) and is used when the customer is restricted to a region in which
+the requested model has no deployment; the substitute is subject to the calling key's model access.

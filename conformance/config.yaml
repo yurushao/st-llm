@@ -61,3 +61,6 @@ rate_limit:
 logging:
   level: info
   format: json
+  # Opt-in (default off): LiteLLM-compatible per-key Prometheus families next to stllm's own. On here because
+  # test_spend_surface_consistency_e2e reads litellm_spend_metric_total{hashed_api_key=...} (see README.md).
+  metrics_per_key: true
