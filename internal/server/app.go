@@ -26,6 +26,7 @@ import (
 	"stllm/internal/config"
 	"stllm/internal/core"
 	"stllm/internal/guardrail"
+	"stllm/internal/jwtauth"
 	"stllm/internal/observe"
 	"stllm/internal/provider"
 	"stllm/internal/ratelimit"
@@ -56,6 +57,10 @@ type App struct {
 	alerter  *observe.Alerter
 	metrics  *observe.Metrics
 	throttle *secure.Throttle
+	autoCust *autoCustomers // creation caps for auto-created customers; see customers_auto.go
+	gate     *authGate      // data-plane throttle for repeated invalid credentials; see authgate.go (nil = off)
+	ext      extensions
+	jwt      atomic.Pointer[jwtauth.Authenticator] // nil unless jwt_auth is configured; see sso.go
 
 	adminIPs *secure.IPSet
 	trusted  *secure.IPSet
@@ -66,6 +71,8 @@ type App struct {
 	// dbModels indexes the admin-defined models currently loaded into the router by deployment id
 	// (LiteLLM-compatible /model/info view and mock_response support).
 	dbModels atomic.Pointer[map[string]*dbModel]
+
+	identity identityState // runtime access groups; see authz.go / access_groups.go
 
 	httpSrv  *http.Server
 	bg       sync.WaitGroup
@@ -119,6 +126,7 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 		if rerr != nil {
 			return nil, fmt.Errorf("连接 Redis 失败: %w", rerr)
 		}
+		a.ext.redis = client
 		if cfg.RateLimit.Backend == "redis" {
 			a.limiter = ratelimit.NewRedis(client, "stllm:rl:", *cfg.RateLimit.FailOpen, a.log)
 		}
@@ -146,7 +154,20 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 		AllowStaleOnErr:  *cfg.General.AllowOnDBUnavailable,
 		BudgetThresholds: cfg.Alerting.BudgetThresholds, Location: a.loc, Alerter: a.alerter, Logger: a.log,
 	})
+	a.applyPolicy(cfg)
+	a.autoCust = newAutoCustomers(a.store)
+	a.gate = newAuthGate(cfg)
 	a.throttle = secure.NewThrottle(10, 5*time.Minute, 15*time.Minute)
+	if err := a.initExtensions(cfg); err != nil {
+		return nil, err
+	}
+	a.auth.SetAccessGroups(a.accessGroupGrants)
+	if err := a.syncAccessGroups(ctx); err != nil {
+		return nil, fmt.Errorf("加载模型访问组失败: %w", err)
+	}
+	if err := a.setupJWT(cfg); err != nil {
+		return nil, err
+	}
 
 	if err := a.syncDBModels(ctx); err != nil {
 		a.log.Warn("加载数据库中的模型失败, 仅使用配置文件中的模型", "err", err)
@@ -154,6 +175,11 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	a.bg.Add(1)
 	go a.background()
 	return a, nil
+}
+
+// applyPolicy pushes the reloadable policy switches into the components that enforce them.
+func (a *App) applyPolicy(cfg *config.Config) {
+	a.auth.SetUserBudgetOnTeamKeys(cfg.General.UserBudgetAppliesToTeamKeys)
 }
 
 func spoolDir(cfg *config.Config) string {
@@ -202,6 +228,9 @@ func (a *App) background() {
 			if err := a.syncDBModels(ctx); err != nil {
 				a.log.Warn("同步数据库模型失败", "err", err)
 			}
+			if err := a.syncAccessGroups(ctx); err != nil {
+				a.log.Warn("同步模型访问组失败", "err", err)
+			}
 			cancel()
 		case <-purgeTick.C:
 			a.purge()
@@ -228,6 +257,16 @@ func (a *App) purge() {
 		a.log.Warn("清理过期日志失败", "err", err)
 	} else if n > 0 {
 		a.log.Info("已清理过期日志", "rows", n)
+	}
+	if d := cfg.General.RollupRetentionDays; d > 0 {
+		if rs, ok := a.store.(core.ReportStore); ok {
+			before := time.Now().In(a.loc).AddDate(0, 0, -d).Format("2006-01-02")
+			if n, err := rs.PurgeRollups(ctx, before); err != nil {
+				a.log.Warn("清理过期用量汇总失败", "err", err)
+			} else if n > 0 {
+				a.log.Info("已清理过期用量汇总", "rows", n, "before", before)
+			}
+		}
 	}
 }
 
@@ -288,6 +327,13 @@ func (a *App) deploymentFromRecord(cfg *config.Config, r *core.ModelRecord) (*co
 	if err != nil {
 		return nil, "", fmt.Errorf("解密 api_key 失败 (secret_key 是否变更?): %w", err)
 	}
+	if name, isRef := strings.CutPrefix(key, "os.environ/"); isRef {
+		// The variable existed when the model was saved; if it is gone now (a replica started without it),
+		// skip the model instead of calling the provider with an empty credential.
+		if _, set := os.LookupEnv(name); !set {
+			return nil, "", fmt.Errorf("api_key 引用的环境变量 %s 未设置", name)
+		}
+	}
 	p.APIKey = envRefValue(key)
 	d, err := config.BuildDeployment(r.ModelName, p, info, &cfg.Router, cfg.General.USDToCNY)
 	if err != nil {
@@ -326,8 +372,12 @@ func (a *App) Reload(ctx context.Context) error {
 		cfg.General.DatabaseURL != old.General.DatabaseURL || cfg.General.Crypto != old.General.Crypto {
 		return errors.New("master_key / secret_key / database_url / crypto 的变更需要重启服务")
 	}
+	if err := a.setupJWT(cfg); err != nil {
+		return err
+	}
 	a.guard.Store(eng)
 	a.cfg.Store(cfg)
+	a.applyPolicy(cfg)
 	a.dbModelsMu.Lock()
 	a.dbModelSig = ""
 	a.dbModelsMu.Unlock()
@@ -383,8 +433,10 @@ func (a *App) Shutdown(ctx context.Context) error {
 		first = err
 	}
 	_ = a.alerter.Close(flushCtx)
+	a.closeJWT()
 	a.auth.Close()
 	a.upstream.Close()
+	a.closeExtensions()
 	_ = a.limiter.Close()
 	if a.cache != nil {
 		_ = a.cache.Close()
@@ -459,6 +511,7 @@ func (a *App) Handler() http.Handler {
 	// Azure OpenAI SDK shape: /openai/deployments/{model}/chat/completions
 	mux.HandleFunc("POST /openai/deployments/{deployment}/chat/completions", a.handleChat(core.FormatOpenAI))
 	mux.HandleFunc("POST /openai/deployments/{deployment}/embeddings", a.handleGeneric(core.EndpointEmbeddings))
+	a.registerExtensions(mux) // /responses, /files, /batches
 
 	// health
 	mux.HandleFunc("GET /health/liveliness", a.handleLive)
@@ -468,6 +521,7 @@ func (a *App) Handler() http.Handler {
 
 	a.registerAdmin(mux)
 	if !a.cfg.Load().Server.DisableUI {
+		a.registerSSO(mux)
 		a.registerUI(mux)
 	}
 	return a.middleware(mux)
@@ -483,6 +537,7 @@ func (a *App) middleware(next http.Handler) http.Handler {
 		ip := secure.ClientIP(r, a.trusted)
 		ctx := context.WithValue(r.Context(), ctxReqID, id)
 		ctx = context.WithValue(ctx, ctxClientIP, ip)
+		ctx = a.withTeamHint(ctx, r)
 		r = r.WithContext(ctx)
 		h := w.Header()
 		h.Set("X-Request-Id", id)
@@ -603,8 +658,8 @@ func (a *App) handleReady(w http.ResponseWriter, r *http.Request) {
 // handleReadyDetails adds diagnostics for authenticated callers (LiteLLM: /health/readiness/details).
 // litellm_version carries the stllm version; the field name is kept for dashboards built against LiteLLM.
 func (a *App) handleReadyDetails(w http.ResponseWriter, r *http.Request) {
-	if _, err := a.auth.Authenticate(r.Context(), bearer(r), clientIP(r)); err != nil {
-		writeErr(w, r, core.AsError(err), core.FormatOpenAI)
+	if _, err := a.authenticate(r); err != nil {
+		writeErr(w, r, err, core.FormatOpenAI)
 		return
 	}
 	code, body := a.readiness(r)

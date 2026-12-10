@@ -18,6 +18,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +30,9 @@ type Server struct {
 	mu   sync.Mutex
 	hits map[string]int
 	last map[string]map[string]any // last request body per path
+
+	resOnce   sync.Once
+	resources *resources // Responses / Files / Batches state (resources.go)
 }
 
 // New builds a mock. MOCKLLM_MIN_LATENCY (a Go duration such as "5ms") sets a floor on response latency.
@@ -41,6 +45,9 @@ func New() *Server {
 }
 
 // Hits returns how many requests carried the given API key.
+// idSeq makes response ids unique: concurrent requests can read the same clock value.
+var idSeq atomic.Int64
+
 func (s *Server) Hits(key string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -107,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	both("/rerank", s.rerank)
 	both("/audio/speech", s.speech)
 	both("/audio/transcriptions", s.transcribe)
+	s.registerResources(mux)
 	// Azure-style path
 	mux.HandleFunc("POST /openai/deployments/{dep}/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Api-Key")
@@ -253,7 +261,7 @@ func (s *Server) chat(w http.ResponseWriter, _ *http.Request, key string, body m
 	usage := map[string]any{"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
 	_, hasTools := body["tools"]
 	wantTool := hasTools && strings.Contains(user, "call_tool")
-	id := fmt.Sprintf("chatcmpl-mock%d", time.Now().UnixNano())
+	id := fmt.Sprintf("chatcmpl-mock%d-%d", time.Now().UnixNano(), idSeq.Add(1))
 	created := time.Now().Unix()
 
 	if stream, _ := body["stream"].(bool); stream {
@@ -312,7 +320,7 @@ func (s *Server) messages(w http.ResponseWriter, _ *http.Request, key string, bo
 	user := lastUserText(body)
 	reply := "echo: " + user
 	in, out := countTokens(fmt.Sprint(body["messages"])), countTokens(reply)
-	id := fmt.Sprintf("msg_mock%d", time.Now().UnixNano())
+	id := fmt.Sprintf("msg_mock%d_%d", time.Now().UnixNano(), idSeq.Add(1))
 	_, hasTools := body["tools"]
 	wantTool := hasTools && strings.Contains(user, "call_tool")
 

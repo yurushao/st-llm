@@ -19,7 +19,6 @@ import (
 	"stllm/internal/core"
 	"stllm/internal/observe"
 	"stllm/internal/provider"
-	"stllm/internal/router"
 )
 
 // textFields lists the request fields holding user text per endpoint (guardrails + token estimation).
@@ -117,9 +116,7 @@ func (a *App) handleGeneric(endpoint string) http.HandlerFunc {
 
 		var resp *provider.Response
 		stream := st.stream && endpoint == core.EndpointCompletions
-		lease, err := a.router.Execute(r.Context(), router.Request{
-			Model: st.model, Fallbacks: perRequestFallbacks(st.body), Filter: st.residencyFilter(notAnthropic), EstTokens: st.est,
-		}, func(ctx context.Context, dep *core.Deployment, upModel string) error {
+		lease, err := a.router.Execute(r.Context(), st.routeRequest(st.residencyFilter(notAnthropic)), func(ctx context.Context, dep *core.Deployment, upModel string) error {
 			call := provider.Call{Endpoint: endpoint, Model: upModel, Stream: stream}
 			if endpoint == core.EndpointTranscription {
 				var berr error
@@ -184,6 +181,9 @@ func (a *App) handleGeneric(endpoint string) http.HandlerFunc {
 		}
 		cost := observe.Cost(dep.Pricing, usage, st.cfg.General.USDToCNY)
 		st.ttft = time.Since(st.start)
+		if endpoint == core.EndpointCompletions {
+			st.log.ResponseID = responseID(resp.Body)
+		}
 		setCostHeader(w, cost)
 		writeRaw(w, http.StatusOK, resp.ContentType, resp.Body)
 		if cacheKey != "" && len(resp.Body) <= st.cfg.Cache.MaxEntryKB<<10 {
@@ -200,9 +200,11 @@ func (st *state) passStream(src core.Stream) {
 	first, err := src.Recv()
 	if err != nil && !errors.Is(err, io.EOF) {
 		e := core.AsError(err)
-		writeErr(st.w, st.r, e, st.format)
-		st.finishErr(e)
+		st.fail(e)
 		return
+	}
+	if err == nil {
+		st.log.ResponseID = streamEventID(first.Data)
 	}
 	sw := newSSEWriter(st.w)
 	sw.start()
@@ -308,16 +310,16 @@ func (a *App) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 
 // handleModels lists the model groups visible to the caller.
 func (a *App) handleModels(w http.ResponseWriter, r *http.Request) {
-	id, err := a.auth.Authenticate(r.Context(), bearer(r), clientIP(r))
-	if err != nil {
-		writeErr(w, r, core.AsError(err), core.FormatOpenAI)
+	id, aerr := a.authenticate(r)
+	if aerr != nil {
+		writeErr(w, r, aerr, core.FormatOpenAI)
 		return
 	}
 	cfg := a.cfg.Load()
 	cnOnly := cfg.General.DataResidency == "cn_only" || id.CNOnly
 	data := []any{}
 	for _, g := range a.router.Groups() {
-		if !id.IsMaster && (!auth.ModelAllowed(id.KeyModels, g) || !auth.ModelAllowed(id.TeamModels, g)) {
+		if !id.IsMaster && (!a.auth.ListAllows(id.KeyModels, g) || !a.auth.ListAllows(id.TeamModels, g)) {
 			continue
 		}
 		owner, visible := "", false

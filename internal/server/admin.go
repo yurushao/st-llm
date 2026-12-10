@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -51,28 +53,23 @@ func (a *App) registerAdmin(mux *http.ServeMux) {
 	rd := func(pattern string, h adminHandler) { mux.HandleFunc(pattern, a.admin(false, h)) }
 	wr := func(pattern string, h adminHandler) { mux.HandleFunc(pattern, a.admin(true, h)) }
 
-	wr("POST /key/generate", a.keyGenerate)
-	wr("POST /key/update", a.keyUpdate)
-	wr("POST /key/delete", a.keyDelete)
-	wr("POST /key/regenerate", a.keyRegenerate)
+	// Routes a team administrator may also use (/key/generate|update|delete|regenerate|block|unblock|list,
+	// /team/info|update, /spend/logs*, /spend/summary) are registered with delegation in registerIdentity.
+	a.registerIdentity(mux, rd, wr)
 	wr("POST /key/reset_spend", a.resetSpend("key"))
 	wr("POST /key/{key}/reset_spend", a.resetSpend("key"))
 	wr("POST /team/reset_spend", a.resetSpend("team"))
 	wr("POST /user/reset_spend", a.resetSpend("user"))
-	wr("POST /key/block", a.keyBlock(true))
-	wr("POST /key/unblock", a.keyBlock(false))
 	wr("POST /key/bulk_update", a.keyBulkUpdate)
 	mux.HandleFunc("POST /key/health", a.keyHealth)
-	rd("GET /key/list", a.keyList)
 	mux.HandleFunc("GET /key/info", a.keyInfo) // self-service for ordinary keys
 
 	wr("POST /team/new", a.teamNew)
-	wr("POST /team/update", a.teamUpdate)
 	wr("POST /team/delete", a.teamDelete)
 	wr("POST /team/block", a.teamBlock(true))
 	wr("POST /team/unblock", a.teamBlock(false))
-	rd("GET /team/info", a.teamInfo)
-	rd("GET /team/list", a.teamList)
+	mux.HandleFunc("GET /team/list", a.delegated(false, a.teamList, a.taTeamList))
+	mux.HandleFunc("GET /auth/whoami", a.whoami)
 
 	wr("POST /user/new", a.userNew)
 	wr("POST /user/update", a.userUpdate)
@@ -86,11 +83,8 @@ func (a *App) registerAdmin(mux *http.ServeMux) {
 	rd("GET /model/info", a.modelInfo)
 	rd("GET /v1/model/info", a.modelInfo)
 
-	rd("GET /spend/logs", a.spendLogs)
-	rd("GET /spend/logs/v2", a.spendLogsPage)
-	rd("GET /spend/logs/ui", a.spendLogsPage)
-	rd("GET /spend/summary", a.spendSummary)
 	a.registerLiteLLMReports(rd)
+	a.registerUsageReports(mux, rd)
 	rd("GET /audit/logs", a.auditLogs)
 
 	rd("GET /admin/status", a.adminStatus)
@@ -107,6 +101,20 @@ type adminHandler func(w http.ResponseWriter, r *http.Request, id *auth.Identity
 
 // adminAuth enforces the management-plane controls: IP allow-list, brute-force throttle, role.
 func (a *App) adminAuth(w http.ResponseWriter, r *http.Request, write bool) (*auth.Identity, bool) {
+	id, ok := a.adminIdentity(w, r)
+	if !ok {
+		return nil, false
+	}
+	if !isGlobal(id, write) {
+		writeErr(w, r, errNotAllowed(r), core.FormatOpenAI)
+		return nil, false
+	}
+	return id, true
+}
+
+// adminIdentity authenticates a management request behind the IP allow-list and the brute-force throttle.
+// It decides nothing about roles: callers must authorize the identity (adminAuth, or delegated in authz.go).
+func (a *App) adminIdentity(w http.ResponseWriter, r *http.Request) (*auth.Identity, bool) {
 	ip := clientIP(r)
 	if !a.adminIPs.Empty() && !a.adminIPs.Contains(ip) {
 		writeErr(w, r, core.ErrForbidden(core.CodePermissionDenied, "来源 IP 不允许访问管理接口"), core.FormatOpenAI)
@@ -119,20 +127,13 @@ func (a *App) adminAuth(w http.ResponseWriter, r *http.Request, write bool) (*au
 	id, err := a.auth.Authenticate(r.Context(), bearer(r), ip)
 	if err != nil {
 		e := core.AsError(err)
-		if e.Status == http.StatusUnauthorized {
+		if e.Status == http.StatusUnauthorized && e.Code != core.CodeTokenExpired { // an expired signed token is not a guess
 			a.throttle.Fail(ip)
 		}
 		writeErr(w, r, e, core.FormatOpenAI)
 		return nil, false
 	}
 	a.throttle.Success(ip)
-	allowed := id.IsMaster || id.Role == core.RoleAdmin || (!write && id.Role == core.RoleViewer)
-	if !allowed {
-		// The English half mirrors LiteLLM's wording, which clients migrating from it match on.
-		writeErr(w, r, core.ErrForbidden(core.CodePermissionDenied,
-			"当前密钥没有管理权限 (Virtual key is not allowed to call this route: "+r.URL.Path+")"), core.FormatOpenAI)
-		return nil, false
-	}
 	return id, true
 }
 
@@ -299,6 +300,9 @@ func (a *App) applyKeyPatch(ctx context.Context, p patch, k *core.KeyRecord, id 
 	if err := nonNeg("限流参数", k.RPM, k.TPM, int64(k.MaxParallel)); err != nil {
 		return err
 	}
+	if err := applyKeyModelBudgets(p, k); err != nil {
+		return err
+	}
 	if len(k.Alias) > 128 {
 		return core.ErrBadRequest("key_alias 长度不能超过 128")
 	}
@@ -404,7 +408,7 @@ var hexHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // keyHashOf accepts either the plaintext key or its stored hash.
 func (a *App) keyHashOf(s string) string {
 	s = strings.TrimSpace(s)
-	if hexHash.MatchString(s) {
+	if hexHash.MatchString(s) || strings.HasPrefix(s, "jwt:") { // "jwt:…" is the pseudo key hash of a JWT/SSO subject
 		return s
 	}
 	return a.suite.HashKey(s)
@@ -510,7 +514,7 @@ func (a *App) keyDelete(w http.ResponseWriter, r *http.Request, id *auth.Identit
 		if k.Role != core.RoleUser && k.Role != "" && !id.IsMaster {
 			return core.ErrForbidden(core.CodePermissionDenied, "只有主密钥可以删除管理角色的密钥")
 		}
-		if derr := a.store.DeleteKey(r.Context(), hash); derr != nil && !errors.Is(derr, core.ErrStoreNotFound) {
+		if derr := a.deleteKey(r.Context(), hash, actor(id)); derr != nil && !errors.Is(derr, core.ErrStoreNotFound) {
 			return derr
 		}
 		a.auth.Invalidate("key", hash)
@@ -671,9 +675,9 @@ func (a *App) keyList(w http.ResponseWriter, r *http.Request, _ *auth.Identity) 
 // keyInfo: admins may query any key; an ordinary key may only inspect itself.
 func (a *App) keyInfo(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	id, err := a.auth.Authenticate(r.Context(), bearer(r), ip)
-	if err != nil {
-		writeErr(w, r, core.AsError(err), core.FormatOpenAI)
+	id, aerr := a.authenticate(r)
+	if aerr != nil {
+		writeErr(w, r, aerr, core.FormatOpenAI)
 		return
 	}
 	isAdmin := id.IsMaster || id.Role == core.RoleAdmin || id.Role == core.RoleViewer
@@ -681,11 +685,19 @@ func (a *App) keyInfo(w http.ResponseWriter, r *http.Request) {
 		isAdmin = false
 	}
 	hash := id.KeyHash
+	// teamScoped: a caller without global rights asking about another key. It is answered only when the key
+	// (or its tombstone) belongs to a team the caller administers; every other outcome — unknown key, other
+	// team, no team — is the same refusal, so the route cannot be used to probe for keys.
+	teamScoped := false
+	denied := core.ErrForbidden(core.CodePermissionDenied, "只能查询当前密钥自身或自己管理的团队的密钥 (not allowed to view this key)")
 	if ref := r.URL.Query().Get("key"); ref != "" {
 		h := a.keyHashOf(ref)
 		if h != id.KeyHash && !isAdmin {
-			writeErr(w, r, core.ErrForbidden(core.CodePermissionDenied, "只能查询当前密钥自身的信息"), core.FormatOpenAI)
-			return
+			if !a.adminIPs.Empty() && !a.adminIPs.Contains(ip) {
+				writeErr(w, r, denied, core.FormatOpenAI)
+				return
+			}
+			teamScoped = true
 		}
 		hash = h
 	}
@@ -698,7 +710,33 @@ func (a *App) keyInfo(w http.ResponseWriter, r *http.Request) {
 		k, err = a.store.GetKey(r.Context(), hash)
 	}
 	if err != nil {
+		if errors.Is(err, core.ErrStoreNotFound) && teamScoped {
+			if ids, ierr := a.ids(); ierr == nil {
+				if d, derr := ids.GetDeletedKey(r.Context(), hash); derr == nil && a.mayReadKey(r.Context(), id, d.Key.TeamID) {
+					if gone, ok := a.deletedKeyInfo(r.Context(), hash); ok {
+						writeJSON(w, 200, gone)
+						return
+					}
+				}
+			}
+			writeErr(w, r, denied, core.FormatOpenAI)
+			return
+		}
+		if errors.Is(err, core.ErrStoreNotFound) && isAdmin { // a deleted key stays readable for administrators
+			if gone, ok := a.deletedKeyInfo(r.Context(), hash); ok {
+				writeJSON(w, 200, gone)
+				return
+			}
+		}
+		if teamScoped {
+			writeErr(w, r, denied, core.FormatOpenAI)
+			return
+		}
 		writeErr(w, r, core.AsError(translateStoreErr(err)), core.FormatOpenAI)
+		return
+	}
+	if teamScoped && !a.mayReadKey(r.Context(), id, k.TeamID) {
+		writeErr(w, r, denied, core.FormatOpenAI)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"key": hash, "info": keyView(k)})
@@ -737,10 +775,17 @@ func (a *App) teamNew(w http.ResponseWriter, r *http.Request, id *auth.Identity)
 	if err := a.applyTeamPatch(p, t); err != nil {
 		return err
 	}
+	members, err := initialMembers(p)
+	if err != nil {
+		return err
+	}
 	if err := a.store.CreateTeam(r.Context(), t); err != nil {
 		return err
 	}
-	a.audit(r, id, "team.new", "team", t.ID, map[string]any{"alias": t.Alias})
+	if err := a.saveInitialMembers(r.Context(), t.ID, members); err != nil {
+		return err
+	}
+	a.audit(r, id, "team.new", "team", t.ID, map[string]any{"alias": t.Alias, "members": len(members)})
 	writeJSON(w, 200, teamView(t))
 	return nil
 }
@@ -789,23 +834,40 @@ func (a *App) teamDelete(w http.ResponseWriter, r *http.Request, id *auth.Identi
 	if len(ids) == 0 {
 		return core.ErrBadRequest("缺少参数 team_ids")
 	}
+	// Deleting a team deletes its keys with it (LiteLLM's behaviour), in the same transaction, each leaving
+	// a tombstone like an individually deleted key. Independently of that, authentication fails closed for
+	// any key that still names a team which no longer exists.
+	rs, _ := a.store.(core.ReportStore)
 	deleted := []string{}
+	deletedKeys := 0
 	for _, tid := range ids {
-		if derr := a.store.DeleteTeam(r.Context(), tid); derr != nil {
+		var keys []string
+		var derr error
+		if rs != nil {
+			keys, derr = rs.DeleteTeamWithKeys(r.Context(), tid, actor(id))
+		} else {
+			derr = a.store.DeleteTeam(r.Context(), tid)
+		}
+		if derr != nil {
 			if errors.Is(derr, core.ErrStoreNotFound) {
 				continue
 			}
 			return derr
 		}
 		a.auth.Invalidate("team", tid)
-		a.audit(r, id, "team.delete", "team", tid, nil)
+		for _, h := range keys {
+			a.auth.Invalidate("key", h)
+			a.audit(r, id, "key.delete", "key", h, map[string]any{"reason": "team deleted", "team_id": tid})
+		}
+		a.audit(r, id, "team.delete", "team", tid, map[string]any{"deleted_keys": len(keys)})
 		deleted = append(deleted, tid)
+		deletedKeys += len(keys)
 	}
-	writeJSON(w, 200, map[string]any{"deleted_teams": deleted})
+	writeJSON(w, 200, map[string]any{"deleted_teams": deleted, "deleted_keys": deletedKeys})
 	return nil
 }
 
-func (a *App) teamInfo(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+func (a *App) teamInfo(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
 	tid := r.URL.Query().Get("team_id")
 	t, err := a.store.GetTeam(r.Context(), tid)
 	if err == nil && a.rollBudget(r.Context(), "team", tid, t.BudgetDuration, t.BudgetResetAt) {
@@ -818,7 +880,14 @@ func (a *App) teamInfo(w http.ResponseWriter, r *http.Request, _ *auth.Identity)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]any{"team_id": tid, "team_info": teamView(t), "keys": keyViews(keys)})
+	body, err := a.teamInfoBody(r.Context(), id, t, keys)
+	if err != nil {
+		return err
+	}
+	// What the team may call (names, modes, access groups only): team administrators have no access to
+	// /model/info or /access_group/list, which also expose endpoints and prices.
+	body["available_models"] = a.teamModels(t)
+	writeJSON(w, 200, body)
 	return nil
 }
 
@@ -980,7 +1049,8 @@ func (a *App) userInfo(w http.ResponseWriter, r *http.Request, _ *auth.Identity)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]any{"user_id": uid, "user_info": userView(u), "keys": keyViews(keys)})
+	teams, memberships := a.userTeams(r.Context(), u)
+	writeJSON(w, 200, map[string]any{"user_id": uid, "user_info": userView(u), "keys": keyViews(keys), "teams": teams, "team_memberships": memberships})
 	return nil
 }
 
@@ -1061,6 +1131,11 @@ func (a *App) saveModel(ctx context.Context, rec *core.ModelRecord, id *auth.Ide
 			}
 			if !envRefAllowed(name) {
 				return core.ErrBadRequest("不允许引用该环境变量: " + name)
+			}
+			// A reference to a variable that is not set would silently become an empty credential (or
+			// endpoint) and every call through the model would fail at the provider: refuse it here.
+			if _, set := os.LookupEnv(name); !set {
+				return core.ErrBadRequest("环境变量未设置: " + name + " (environment variable is not set)")
 			}
 		}
 	}
@@ -1238,6 +1313,7 @@ func (a *App) modelInfo(w http.ResponseWriter, _ *http.Request, _ *auth.Identity
 				"input_cost_per_mtok": d.Pricing.InputPerMTok, "output_cost_per_mtok": d.Pricing.OutputPerMTok,
 				"cache_read_cost_per_mtok": d.Pricing.CacheReadPerMTok, "currency": d.Pricing.Currency,
 				"max_input_tokens": d.MaxInputTok, "max_output_tokens": d.MaxOutputTok, "tags": d.Tags,
+				"access_groups": append([]string{}, d.AccessGroups...),
 				// LiteLLM names: prices per token in USD, provider as litellm_provider
 				"db_model": d.Source == "db", "litellm_provider": d.Provider,
 				"input_cost_per_token": perTokenUSD(d.Pricing, d.Pricing.InputPerMTok, usd), "output_cost_per_token": perTokenUSD(d.Pricing, d.Pricing.OutputPerMTok, usd),
@@ -1295,6 +1371,8 @@ func (a *App) logFilter(r *http.Request) (core.LogFilter, error) {
 	f := core.LogFilter{
 		TeamID: q.Get("team_id"), UserID: q.Get("user_id"), ModelGroup: q.Get("model"),
 		Status: q.Get("status"), RequestID: q.Get("request_id"), Page: page(r),
+		EndUser: firstNonBlank(q.Get("end_user"), q.Get("customer_id")),
+		Tag:     firstNonBlank(q.Get("tag"), q.Get("request_tag")),
 	}
 	if k := q.Get("api_key"); k != "" {
 		f.KeyHash = a.keyHashOf(k)
@@ -1364,6 +1442,7 @@ func (a *App) adminStatus(w http.ResponseWriter, r *http.Request, id *auth.Ident
 	out := map[string]any{
 		"version": Version, "uptime_seconds": int(time.Since(a.started).Seconds()),
 		"role":        map[bool]string{true: "master", false: id.Role}[id.IsMaster],
+		"identity":    a.callerIdentity(ctx, r, id),
 		"db_ok":       a.store.Ping(ctx) == nil,
 		"deployments": a.router.Status(),
 		"recorder":    a.recorder.Stats(),
@@ -1375,10 +1454,16 @@ func (a *App) adminStatus(w http.ResponseWriter, r *http.Request, id *auth.Ident
 			"store_prompts": cfg.General.StorePrompts, "crypto": cfg.General.Crypto, "timezone": cfg.Server.Timezone,
 			"log_retention_days": cfg.General.LogRetentionDays, "alert_channels": len(cfg.Alerting.Channels),
 			"fallbacks": cfg.Router.Fallbacks, "model_aliases": cfg.Router.ModelAliases,
+			"jwt_auth_enabled": cfg.JWTAuth.On(), "sso_enabled": cfg.JWTAuth.On() && cfg.JWTAuth.SSO.Enabled && !cfg.Server.DisableUI,
 		},
 	}
 	if a.cache != nil {
 		out["cache"] = a.cache.Stats()
+	}
+	for k, v := range out["identity"].(map[string]any) { // the whoami fields, also at the top level
+		if _, taken := out[k]; !taken {
+			out[k] = v
+		}
 	}
 	writeJSON(w, 200, out)
 	return nil
@@ -1442,12 +1527,46 @@ func (a *App) resetSpend(entity string) adminHandler {
 		if entity == "key" {
 			target = a.keyHashOf(ref)
 		}
-		if err := a.store.SetSpend(r.Context(), entity, target, 0); err != nil {
+		// reset_to (LiteLLM's /key/{key}/reset_spend): the value the window spend is set to, between 0 and the
+		// current spend. Default 0.
+		var resetTo *float64
+		if err := pget(p, "reset_to", &resetTo); err != nil {
+			return err
+		}
+		var previous float64
+		switch entity {
+		case "key":
+			k, gerr := a.store.GetKey(r.Context(), target)
+			if gerr != nil {
+				return gerr
+			}
+			previous = k.Spend
+		case "team":
+			t, gerr := a.store.GetTeam(r.Context(), target)
+			if gerr != nil {
+				return gerr
+			}
+			previous = t.Spend
+		case "user":
+			u, gerr := a.store.GetUser(r.Context(), target)
+			if gerr != nil {
+				return gerr
+			}
+			previous = u.Spend
+		}
+		spend := 0.0
+		if resetTo != nil {
+			if math.IsNaN(*resetTo) || *resetTo < 0 || *resetTo > previous {
+				return core.ErrBadRequest("reset_to 必须在 0 与当前消费之间 (reset_to must be >= 0 and <= current spend)")
+			}
+			spend = *resetTo
+		}
+		if err := a.store.SetSpend(r.Context(), entity, target, spend); err != nil {
 			return err
 		}
 		a.auth.Invalidate(entity, target)
-		a.audit(r, id, entity+".reset_spend", entity, target, nil)
-		writeJSON(w, 200, map[string]any{"status": "ok", entity: target, "spend": 0})
+		a.audit(r, id, entity+".reset_spend", entity, target, map[string]any{"previous_spend": previous, "spend": spend})
+		writeJSON(w, 200, map[string]any{"status": "ok", entity: target, "spend": spend, "previous_spend": previous})
 		return nil
 	}
 }

@@ -327,7 +327,13 @@ func TestAuthAndAccessControl(t *testing.T) {
 	if r := h.do("POST", "/v1/chat/completions", key, chatBody("lb", "x")); r.Status != 403 || errCode(t, r) != "model_not_allowed" {
 		t.Fatalf("model not allowed: %d %s", r.Status, r.Body)
 	}
-	if r := h.do("POST", "/v1/chat/completions", key, chatBody("nope", "x")); r.Status != 400 || errCode(t, r) != "model_not_found" {
+	// A key with a restricted model list is told "no access" for a name that does not exist (like LiteLLM, and
+	// so that it cannot probe which models are configured); an unrestricted key gets the 400.
+	if r := h.do("POST", "/v1/chat/completions", key, chatBody("nope", "x")); r.Status != 403 || errCode(t, r) != "model_not_allowed" {
+		t.Fatalf("unknown model, restricted key: %d %s", r.Status, r.Body)
+	}
+	openKey, _ := h.genKey(map[string]any{})
+	if r := h.do("POST", "/v1/chat/completions", openKey, chatBody("nope", "x")); r.Status != 400 || errCode(t, r) != "model_not_found" {
 		t.Fatalf("unknown model: %d %s", r.Status, r.Body)
 	}
 	if r := h.do("POST", "/v1/chat/completions", key, chatBody("wild/anything-v2", "x")); r.Status != 200 {
@@ -1066,7 +1072,8 @@ func TestLiteLLMErrorCompat(t *testing.T) {
 
 	errOf := func(r resp) map[string]any { return r.JSON(t)["error"].(map[string]any) }
 	// unknown model: 400 with the OpenAI envelope and param=model
-	r := h.do("POST", "/v1/chat/completions", key, chatBody("no-such-model", "x"))
+	openKey, _ := h.genKey(map[string]any{})
+	r := h.do("POST", "/v1/chat/completions", openKey, chatBody("no-such-model", "x"))
 	if e := errOf(r); r.Status != 400 || e["code"] != "model_not_found" || e["param"] != "model" || e["message"] == "" {
 		t.Fatalf("unknown model: %d %s", r.Status, r.Body)
 	}

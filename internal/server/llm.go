@@ -76,9 +76,9 @@ func truncate(s string, n int) string {
 
 // authenticate resolves the caller. Returns false after writing the error.
 func (st *state) authenticate() bool {
-	id, err := st.a.auth.Authenticate(st.r.Context(), bearer(st.r), clientIP(st.r))
+	id, err := st.a.authenticate(st.r)
 	if err != nil {
-		st.fail(core.AsError(err))
+		st.fail(err)
 		return false
 	}
 	st.id = id
@@ -126,6 +126,20 @@ func (st *state) resolveModel() bool {
 	st.log.ModelGroup = truncate(model, 128)
 	group, ok := st.a.router.Resolve(model)
 	if !ok {
+		// A bare well-known name ("gpt-4o") also reaches a provider-prefixed wildcard group ("openai/gpt-4*").
+		if p := inferProvider(model); p != "" && !strings.Contains(model, "/") {
+			if g, found := st.a.router.Resolve(p + "/" + model); found {
+				group, ok, model = g, true, p+"/"+model
+				st.model = model
+			}
+		}
+	}
+	if !ok {
+		// A caller with a restricted model list is told "no access", not whether the name exists.
+		if err := st.a.auth.CheckModel(st.id, model, ""); err != nil && (len(st.id.KeyModels) > 0 || len(st.id.TeamModels) > 0) {
+			st.fail(core.AsError(err))
+			return false
+		}
 		// 400 (not 404) like LiteLLM: SDKs surface it as a BadRequestError naming the model parameter.
 		e := core.NewError(http.StatusBadRequest, core.CodeModelNotFound,
 			fmt.Sprintf("模型 %s 不存在或未配置 (Invalid model name passed in model=%s)", truncate(model, 128), truncate(model, 128)))
@@ -135,7 +149,18 @@ func (st *state) resolveModel() bool {
 	}
 	st.group = group
 	st.log.ModelGroup = group
+	if st.a.auth.SelectTeamForModel(st.id, model, group) { // JWT caller in several teams: bind one that serves the model
+		st.log.TeamID = st.id.TeamID
+	}
 	if err := st.a.auth.CheckModel(st.id, model, group); err != nil {
+		st.fail(core.AsError(err))
+		return false
+	}
+	st.log.EndUser = endUser(st.body)
+	if eu := st.id.ExternalEndUser(); eu != "" { // asserted by the identity provider: not overridable by the body
+		st.log.EndUser = eu
+	}
+	if err := st.a.auth.AttachEndUser(st.r.Context(), st.id, st.log.EndUser); err != nil {
 		st.fail(core.AsError(err))
 		return false
 	}
@@ -143,10 +168,17 @@ func (st *state) resolveModel() bool {
 		st.fail(budgetError(err))
 		return false
 	}
+	if err := st.a.auth.CheckModelBudget(st.r.Context(), st.id, model, group); err != nil {
+		st.fail(budgetError(err))
+		return false
+	}
 	st.stream, _ = st.body["stream"].(bool)
 	st.log.Stream = st.stream
 	st.log.Tags = requestTags(st.r, st.body)
 	st.log.EndUser = endUser(st.body)
+	if eu := st.id.ExternalEndUser(); eu != "" { // asserted by the identity provider: not overridable by the body
+		st.log.EndUser = eu
+	}
 	return true
 }
 
@@ -228,6 +260,13 @@ func (st *state) rateLimit() bool {
 		}
 		if rpm > 0 || tpm > 0 || st.id.MaxParallel > 0 {
 			limits = append(limits, ratelimit.Limit{Scope: "key:" + st.id.KeyHash, RPM: rpm, TPM: tpm, MaxParallel: st.id.MaxParallel})
+		}
+		if st.group != "" {
+			// The model group's default per-key limit: one bucket per (key, group), so calls through an alias
+			// of the group draw on the same bucket.
+			if grpm, gtpm := st.a.router.GroupKeyLimits(st.group); grpm > 0 || gtpm > 0 {
+				limits = append(limits, ratelimit.Limit{Scope: "key:" + st.id.KeyHash + "|model:" + st.group, RPM: grpm, TPM: gtpm})
+			}
 		}
 		if st.id.TeamID != "" && (st.id.TeamRPM > 0 || st.id.TeamTPM > 0) {
 			limits = append(limits, ratelimit.Limit{Scope: "team:" + st.id.TeamID, RPM: st.id.TeamRPM, TPM: st.id.TeamTPM})
@@ -329,6 +368,9 @@ func (st *state) residencyFilter(extra func(*core.Deployment) bool) func(*core.D
 		if cnOnly && d.Region == core.RegionGlobal {
 			return false
 		}
+		if st.id.RegionOnly != "" && d.Region != st.id.RegionOnly {
+			return false
+		}
 		return extra == nil || extra(d)
 	}
 }
@@ -348,22 +390,22 @@ func (st *state) cacheScope() string {
 	return "key:" + st.id.KeyHash
 }
 
-// perRequestFallbacks reads the per-request fallback list: either the flat form {"fallbacks": ["m1", "m2"]}
-// or LiteLLM's {"router_settings_override": {"fallbacks": [{"<requested model>": ["m1", "m2"]}]}}.
-func perRequestFallbacks(body map[string]any) []string {
+// perRequestFallbacks reads one per-request fallback list: the flat form {"<field>": ["m1", "m2"]} or
+// LiteLLM's {"router_settings_override": {"<field>": [{"<requested model>": ["m1", "m2"]}]}}.
+func perRequestFallbacks(body map[string]any, field string) []string {
 	var out []string
 	add := func(v any) {
 		arr, _ := v.([]any)
 		for _, e := range arr {
-			if s, ok := e.(string); ok && s != "" {
-				out = append(out, s)
+			if s, ok := e.(string); ok && s != "" && len(out) < 16 {
+				out = append(out, truncate(s, 128))
 			}
 		}
 	}
-	add(body["fallbacks"])
+	add(body[field])
 	if ov, ok := body["router_settings_override"].(map[string]any); ok {
 		model, _ := body["model"].(string)
-		entries, _ := ov["fallbacks"].([]any)
+		entries, _ := ov[field].([]any)
 		for _, e := range entries {
 			if m, ok := e.(map[string]any); ok {
 				add(m[model])
@@ -373,13 +415,99 @@ func perRequestFallbacks(body map[string]any) []string {
 	return out
 }
 
+// perRequestRetries reads num_retries from the body or from router_settings_override (nil when absent or
+// not a non-negative integer).
+func perRequestRetries(body map[string]any) *int {
+	read := func(v any) *int {
+		n, ok := v.(json.Number)
+		if !ok {
+			return nil
+		}
+		i, err := n.Int64()
+		if err != nil || i < 0 {
+			return nil
+		}
+		r := int(min(i, router.MaxRequestRetries))
+		return &r
+	}
+	if ov, ok := body["router_settings_override"].(map[string]any); ok {
+		if r := read(ov["num_retries"]); r != nil {
+			return r
+		}
+	}
+	return read(body["num_retries"])
+}
+
+// routeRequest builds the router request with the caller's per-request routing options. Fallback models
+// named by the caller are held to the caller's own model access: a key restricted to one model must not
+// reach another one by listing it as a fallback. (Fallbacks configured by the operator are the operator's
+// decision and are not filtered.)
+func (st *state) routeRequest(filter func(*core.Deployment) bool) router.Request {
+	allowed := func(names []string) []string {
+		if st.id == nil || st.id.IsMaster || len(names) == 0 {
+			return names
+		}
+		kept := names[:0]
+		for _, name := range names {
+			group, ok := st.a.router.Resolve(name)
+			if ok && st.a.auth.CheckModel(st.id, name, group) == nil {
+				kept = append(kept, name)
+			}
+		}
+		return kept
+	}
+	return router.Request{
+		Model: st.model, Filter: filter, EstTokens: st.est,
+		Fallbacks:              allowed(perRequestFallbacks(st.body, "fallbacks")),
+		ContextWindowFallbacks: allowed(perRequestFallbacks(st.body, "context_window_fallbacks")),
+		ContentPolicyFallbacks: allowed(perRequestFallbacks(st.body, "content_policy_fallbacks")),
+		NumRetries:             perRequestRetries(st.body),
+	}
+}
+
 // fail writes the error to the client and records the request.
 func (st *state) fail(e *core.Error) {
 	if e.Status >= 500 && e.Cause != nil {
 		st.a.log.Error("request failed", "request_id", st.log.RequestID, "err", e.Error())
 	}
+	e = st.clientError(e)
 	writeErr(st.w, st.r, e, st.format)
 	st.finishErr(e)
+}
+
+// attributeUnrouted stamps provider and deployment on a request that never reached the router (rejected by a
+// rate limit, budget or guardrail, or answered from the cache) when the model group leaves no doubt: the
+// provider when every deployment of the group shares it, the deployment when the group has exactly one.
+// Per-provider and per-deployment failure reports can then count these rows too.
+func (st *state) attributeUnrouted() {
+	deps := st.a.router.GroupDeployments(st.group)
+	if len(deps) == 0 {
+		return
+	}
+	provider := deps[0].Provider
+	for _, d := range deps[1:] {
+		if d.Provider != provider {
+			return
+		}
+	}
+	st.log.Provider = provider
+	if len(deps) == 1 && st.log.DeploymentID == "" {
+		st.log.DeploymentID = deps[0].ID
+		if st.log.UpstreamModel == "" && !strings.Contains(deps[0].UpstreamModel, "*") {
+			st.log.UpstreamModel = deps[0].UpstreamModel
+		}
+	}
+}
+
+// clientError maps a gateway error to what the client is told. An upstream timeout is 504 by default and
+// 408 (LiteLLM's status) when router.timeout_status says so; the router always sees the original.
+func (st *state) clientError(e *core.Error) *core.Error {
+	if e.Code == core.CodeUpstreamTimeout && e.Status == http.StatusGatewayTimeout && st.cfg.Router.TimeoutStatus == http.StatusRequestTimeout {
+		c := *e
+		c.Status = http.StatusRequestTimeout
+		return &c
+	}
+	return e
 }
 
 // finishErr records a failed request without writing anything (used once the response has started).
@@ -416,6 +544,8 @@ func (st *state) finish(u core.Usage, cost float64, streamErr *core.Error) {
 		st.lease.Done(total, lerr)
 		st.log.DeploymentID, st.log.Provider = st.lease.Dep.ID, st.lease.Dep.Provider
 		st.log.UpstreamModel, st.log.Attempts, st.log.FallbackFrom = st.lease.UpstreamModel, st.lease.Attempts, st.lease.FallbackFrom
+	} else if st.group != "" && st.log.Provider == "" {
+		st.attributeUnrouted()
 	}
 	if st.ticket != nil {
 		if total == 0 {
@@ -442,6 +572,12 @@ func (st *state) finish(u core.Usage, cost float64, streamErr *core.Error) {
 	}
 	if st.id != nil && !st.id.IsMaster {
 		st.a.auth.AddSpend(st.id, cost)
+	}
+	l.SkipUserSpend = st.id.SkipUserSpend()
+	if cost > 0 && l.EndUser != "" && st.id != nil && st.id.EndUser == "" {
+		// A paying request named a customer nobody declared: have its record created with the spend, while
+		// the creation caps allow (see customers_auto.go).
+		l.AutoCreateEndUser = st.a.autoCust.allow(st.cfg, st.id.KeyHash, l.EndUser)
 	}
 	st.a.metrics.ObserveRequest(l)
 	if st.id != nil { // unauthenticated noise is not persisted (it would let anyone fill the log table)
@@ -483,7 +619,8 @@ func setCostHeader(w http.ResponseWriter, cost float64) {
 
 // ---------- chat completions & messages ----------
 
-var gatewayFields = []string{"cache", "fallbacks", "tags", "request_id", "guardrails", "router_settings_override"}
+var gatewayFields = []string{"cache", "fallbacks", "tags", "request_id", "guardrails", "router_settings_override",
+	"num_retries", "context_window_fallbacks", "content_policy_fallbacks"}
 
 func isAnthropic(d *core.Deployment) bool { return d.Format == core.FormatAnthropic }
 
@@ -619,9 +756,7 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 				}
 			}
 		}
-		lease, err := a.router.Execute(r.Context(), router.Request{
-			Model: st.model, Fallbacks: perRequestFallbacks(st.body), Filter: st.residencyFilter(nil), EstTokens: st.est,
-		}, func(ctx context.Context, dep *core.Deployment, upModel string) error {
+		lease, err := a.router.Execute(r.Context(), st.routeRequest(st.residencyFilter(nil)), func(ctx context.Context, dep *core.Deployment, upModel string) error {
 			if m := a.dbModel(dep.ID); m != nil && m.mock != "" {
 				rs, merr := st.mockResponse(dep, upModel, m.mock)
 				if merr != nil {
@@ -738,6 +873,7 @@ func (st *state) serveJSON(resp *provider.Response, cacheKey string, cacheTTL ti
 		cacheKey = "" // never cache moderated output decisions across guardrail config changes
 	}
 	st.ttft = time.Since(st.start)
+	st.log.ResponseID = responseID(out)
 	setCostHeader(st.w, cost)
 	writeRaw(st.w, http.StatusOK, "", out)
 	if cacheKey != "" && len(out) <= st.cfg.Cache.MaxEntryKB<<10 {
@@ -751,6 +887,7 @@ func (st *state) serveJSON(resp *provider.Response, cacheKey string, cacheTTL ti
 
 func (st *state) serveCached(data []byte) {
 	st.log.CacheHit = true
+	st.log.ResponseID = cacheHitID(responseID(data))
 	st.setRouteHeaders("HIT")
 	usage := st.usageOf(st.format, data)
 	usage.Estimated = false
@@ -826,11 +963,13 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 	first, err := out.Recv()
 	if err != nil && !errors.Is(err, io.EOF) {
 		e := core.AsError(err)
-		writeErr(st.w, st.r, e, st.format)
-		st.finishErr(e)
+		st.fail(e)
 		return
 	}
 
+	if err == nil {
+		st.log.ResponseID = streamEventID(first.Data)
+	}
 	var checker *guardrail.StreamChecker
 	if st.guards.HasOutput() {
 		checker = st.guards.NewStreamChecker(st.r.Context())

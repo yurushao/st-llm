@@ -91,8 +91,8 @@ func pageMeta(p core.Page, total int) (page, totalPages int) {
 
 // keyHealth serves POST /key/health: any valid key may ask whether it is usable.
 func (a *App) keyHealth(w http.ResponseWriter, r *http.Request) {
-	if _, err := a.auth.Authenticate(r.Context(), bearer(r), clientIP(r)); err != nil {
-		writeErr(w, r, core.AsError(err), core.FormatOpenAI)
+	if _, err := a.authenticate(r); err != nil {
+		writeErr(w, r, err, core.FormatOpenAI)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"key": "healthy", "logging_callbacks": nil})

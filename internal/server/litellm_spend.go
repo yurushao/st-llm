@@ -13,13 +13,19 @@ import (
 var callTypes = map[string]string{
 	core.EndpointChat: "acompletion", core.EndpointMessages: "anthropic_messages", core.EndpointCompletions: "atext_completion",
 	core.EndpointEmbeddings: "aembedding", core.EndpointImages: "aimage_generation", core.EndpointRerank: "arerank",
-	core.EndpointSpeech: "aspeech", core.EndpointTranscription: "atranscription",
+	core.EndpointSpeech: "aspeech", core.EndpointTranscription: "atranscription", core.EndpointResponses: "aresponses",
 }
 
 // spendLogView renders one request record with both the native field names (used by the console) and the
 // LiteLLM SpendLogs ones (api_key, spend, model, startTime ...), so tooling written for either works.
 // "status" keeps the native values (success | failure | blocked | cancelled); metadata.status carries
 // LiteLLM's binary success/failure.
+//
+// request_id follows LiteLLM: it is the id the client saw in the response body (chatcmpl-…, msg_…, resp_…;
+// a cache hit has its own "<id>_cache_hit<n>"), falling back to the gateway's request id for rows without
+// one (failures, endpoints whose responses carry no id). The gateway's own id — the X-Request-Id /
+// x-litellm-call-id response header, and the key of exactly-once accounting — is always in
+// gateway_request_id and litellm_call_id. /spend/logs?request_id= accepts either.
 func spendLogView(l *core.SpendLog) map[string]any {
 	var m map[string]any
 	_ = remarshal(l, &m)
@@ -49,10 +55,15 @@ func spendLogView(l *core.SpendLog) map[string]any {
 		"custom_llm_provider": l.Provider, "call_type": callType, "startTime": l.StartTime, "endTime": l.EndTime,
 		"user": l.UserID, "end_user": l.EndUser, "request_tags": tags, "requester_ip_address": l.ClientIP,
 		"cache_hit": map[bool]string{true: "True", false: "False"}[l.CacheHit],
-		"metadata":  meta, "litellm_call_id": l.RequestID,
+		"metadata":  meta, "litellm_call_id": l.RequestID, "gateway_request_id": l.RequestID,
 	} {
 		m[k] = v
 	}
+	if l.ResponseID != "" {
+		m["request_id"] = l.ResponseID
+	}
+	delete(m, "auto_create_end_user")
+	delete(m, "skip_user_spend")
 	if l.UpstreamModel == "" {
 		m["model"] = l.ModelGroup
 	}

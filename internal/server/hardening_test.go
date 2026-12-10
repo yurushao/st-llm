@@ -1,8 +1,14 @@
 package server
 
 import (
+	"context"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"stllm/internal/core"
 )
 
 // An admin-role key must not be able to make the gateway send its own secrets (or any environment variable)
@@ -48,10 +54,28 @@ func TestTeamDeletionRevokesKeys(t *testing.T) {
 	if r := h.do("POST", "/team/delete", masterKey, map[string]any{"team_ids": []string{"tmp"}}); r.Status != 200 {
 		t.Fatalf("team/delete: %d %s", r.Status, r.Body)
 	}
+	// The team's keys are deleted with it (as tombstones): the key is simply no longer valid.
 	for _, m := range []string{"chat-ok", "lb"} { // neither the allowed nor the previously forbidden model
-		if r := h.do("POST", "/v1/chat/completions", key, chatBody(m, "x")); r.Status != 403 {
+		if r := h.do("POST", "/v1/chat/completions", key, chatBody(m, "x")); r.Status != 401 {
 			t.Fatalf("key of a deleted team on %s: %d %s", m, r.Status, r.Body)
 		}
+	}
+	hash := h.app.suite.HashKey(key)
+	ids, _ := h.app.ids()
+	if d, err := ids.GetDeletedKey(context.Background(), hash); err != nil || d.Key.TeamID != "tmp" || d.DeletedBy == "" {
+		t.Fatalf("tombstone of a key deleted with its team: %+v %v", d, err)
+	}
+
+	// Defence in depth: a key row that still names a team which does not exist (written by an older version,
+	// restored from a backup, ...) fails closed at authentication instead of running without the team's limits.
+	orphan := "sk-orphan-key-0123456789abcdef"
+	if err := h.app.store.CreateKey(context.Background(), &core.KeyRecord{
+		Hash: h.app.suite.HashKey(orphan), Prefix: "sk-or...", TeamID: "gone", Role: core.RoleUser, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.do("POST", "/v1/chat/completions", orphan, chatBody("chat-ok", "x")); r.Status != 403 {
+		t.Fatalf("key naming a missing team: %d %s", r.Status, r.Body)
 	}
 }
 
@@ -79,5 +103,92 @@ func TestResetSpend(t *testing.T) {
 	info := h.do("GET", "/key/info?key="+hash, masterKey, nil).JSON(t)["info"].(map[string]any)
 	if info["total_spend"].(float64) <= 0 {
 		t.Fatalf("lifetime total must survive a reset: %v", info)
+	}
+}
+
+// Repeated invalid credentials from one address are answered 429 + Retry-After without being looked at; a
+// handful of typos is not enough, credentials in a known state do not count, and the lockout is short.
+func TestInvalidCredentialThrottle(t *testing.T) {
+	h := newHarness(t, "server:\n  auth_fail_limit: 5\n  auth_fail_lockout: 300ms\n")
+	good, hash := h.genKey(nil)
+	blockedKey, blockedHash := h.genKey(nil)
+	if r := h.do("POST", "/key/block", masterKey, map[string]any{"key": blockedHash}); r.Status != 200 {
+		t.Fatalf("block: %d %s", r.Status, r.Body)
+	}
+	chat := func(key string) resp { return h.do("POST", "/v1/chat/completions", key, chatBody("chat-ok", "x")) }
+
+	// A missing key and a blocked key are not guesses: any number of them leaves the address alone.
+	for i := 0; i < 12; i++ {
+		if r := chat(""); r.Status != 401 {
+			t.Fatalf("missing key: %d", r.Status)
+		}
+		if r := chat(blockedKey); r.Status != 401 {
+			t.Fatalf("blocked key: %d %s", r.Status, r.Body)
+		}
+	}
+	// A few typos do not lock anybody out, and a success in between does not reset the count.
+	for i := 0; i < 4; i++ {
+		if r := chat(fmt.Sprintf("sk-wrong-%d", i)); r.Status != 401 {
+			t.Fatalf("invalid key %d: %d %s", i, r.Status, r.Body)
+		}
+	}
+	if r := chat(good); r.Status != 200 {
+		t.Fatalf("valid key below the limit: %d %s", r.Status, r.Body)
+	}
+	if r := chat("sk-wrong-last"); r.Status != 401 { // the 5th failure trips the lockout
+		t.Fatalf("5th invalid key: %d", r.Status)
+	}
+	for _, key := range []string{"sk-wrong-again", good, masterKey} {
+		r := chat(key)
+		if r.Status != http.StatusTooManyRequests || r.Header.Get("Retry-After") == "" {
+			t.Fatalf("locked-out address with key %.8s: %d %s (Retry-After %q)", key, r.Status, r.Body, r.Header.Get("Retry-After"))
+		}
+		if strings.Contains(string(r.Body), hash) {
+			t.Fatal("throttle answer leaked a key hash")
+		}
+	}
+	// Every data-plane entry point is behind the same gate.
+	for _, probe := range []struct{ method, path string }{{"GET", "/v1/models"}, {"GET", "/key/info"}, {"POST", "/key/health"}, {"GET", "/v1/files"}, {"GET", "/v1/responses/resp_x"}} {
+		if r := h.do(probe.method, probe.path, good, nil); r.Status != http.StatusTooManyRequests {
+			t.Fatalf("%s %s during lockout: %d", probe.method, probe.path, r.Status)
+		}
+	}
+	// The lockout is short and ends by itself.
+	eventually(t, "lockout over", func() bool { return chat(good).Status == 200 })
+}
+
+func TestThrottleKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.7":          "203.0.113.7",
+		"::ffff:203.0.113.7":   "203.0.113.7",
+		"2001:db8:1:2:aaaa::1": "2001:db8:1:2::/64",
+		"2001:db8:1:2:bbbb::9": "2001:db8:1:2::/64",
+		"2001:db8:1:3::1":      "2001:db8:1:3::/64",
+		"not-an-ip":            "not-an-ip",
+	} {
+		if got := throttleKey(in); got != want {
+			t.Errorf("throttleKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A model whose credential references an environment variable that is not set is refused up front.
+func TestModelEnvReferenceMustExist(t *testing.T) {
+	h := newHarness(t, "")
+	body := func(key, base string) map[string]any {
+		return map[string]any{"model_name": "env-model", "params": map[string]any{"model": "custom/m", "api_base": base, "api_key": key}}
+	}
+	for name, b := range map[string]map[string]any{
+		"api_key":  body("os.environ/SOME_UNSET_PROVIDER_VAR_1", h.up.URL+"/v1"),
+		"api_base": body("k", "os.environ/SOME_UNSET_PROVIDER_VAR_2"),
+	} {
+		_ = name
+		r := h.do("POST", "/model/new", masterKey, b)
+		if r.Status != 400 {
+			t.Fatalf("%s referencing an unset variable: %d %s", name, r.Status, r.Body)
+		}
+	}
+	if r := h.do("POST", "/v1/chat/completions", masterKey, chatBody("env-model", "x")); r.Status == 200 {
+		t.Fatal("a refused model must not have been registered")
 	}
 }
