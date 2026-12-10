@@ -355,8 +355,8 @@ func (r *Router) runGroup(ctx context.Context, snap *snapshot, g *group, model s
 }
 
 // backoffFor computes the sleep before retrying an already-tried deployment: exponential
-// backoff with full jitter, or the upstream Retry-After when it applies to the same
-// deployment and does not exceed the cap.
+// backoff with full jitter (never less than router.retry_after), or the upstream Retry-After when it
+// applies to the same deployment and does not exceed the cap.
 func (r *Router) backoffFor(cfg *settings, n int, last *core.Error, sameDep bool) time.Duration {
 	if sameDep && last != nil && last.RetryAfter > 0 && last.RetryAfter <= cfg.maxBackoff {
 		return last.RetryAfter
@@ -368,10 +368,12 @@ func (r *Router) backoffFor(cfg *settings, n int, last *core.Error, sameDep bool
 	if ceil > cfg.maxBackoff {
 		ceil = cfg.maxBackoff
 	}
-	if ceil <= 0 {
-		return 0
+	var d time.Duration
+	if ceil > 0 {
+		d = time.Duration(r.rng.int64n(int64(ceil) + 1))
 	}
-	return time.Duration(r.rng.int64n(int64(ceil) + 1))
+	// router.retry_after is a floor under the jittered backoff (LiteLLM: "minimum time to wait before retrying").
+	return max(d, cfg.retryAfter)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {

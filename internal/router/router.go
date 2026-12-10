@@ -155,6 +155,7 @@ type settings struct {
 	maxBackoff   time.Duration
 	cooldown     time.Duration
 	allowedFails int64
+	retryAfter   time.Duration // minimum wait before retrying an already-tried deployment (router.retry_after)
 }
 
 type group struct {
@@ -211,6 +212,7 @@ func parseSettings(c config.Router) settings {
 		maxBackoff:   c.MaxRetryBackoff.D(),
 		cooldown:     c.CooldownTime.D(),
 		allowedFails: int64(c.AllowedFails),
+		retryAfter:   time.Duration(max(c.RetryAfter, 0)) * time.Second,
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Strategy)) {
 	case "least-busy":
