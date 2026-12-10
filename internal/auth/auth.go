@@ -29,15 +29,24 @@ type Options struct {
 	Alerter          core.Alerter
 	Logger           *slog.Logger
 	Now              func() time.Time
+	// OnBudget, when set, is told the state of a key / team / user main budget after spend was added to it
+	// (used to export remaining-budget gauges). It must not block.
+	OnBudget func(kind, id, alias string, max *float64, spend float64, resetAt *time.Time)
 }
 
-// budget tracks the spend window of one key/team/user. Shared by every Identity referring to it.
+// budget tracks one spend window of a key / team / user / member / customer / pool. Shared by every Identity
+// referring to it. An entity has one main budget (slot "") and any number of additional windows
+// (budget_limits), each its own budget with the window's duration as slot.
 type budget struct {
 	kind, id, alias string
+	slot            string // "" = main budget; otherwise the duration that names one budget_limits window
+	scope           string // budget-store scope id of window and pool budgets (see core.MemberScopeID)
+	pool            bool   // organization / tag / access-group pool: its main budget lives in the budget store too
 
 	mu       sync.Mutex
 	spend    float64
 	max      *float64
+	soft     *float64 // alert-only threshold
 	duration string
 	resetAt  *time.Time
 }
@@ -45,20 +54,39 @@ type budget struct {
 type keyEntry struct {
 	rec      core.KeyRecord
 	bud      *budget
+	wins     []*budget
+	lim      keyLimits // effective limits (the key's own, completed by its linked budget)
 	loadedAt time.Time
 	usedAt   time.Time
+}
+
+// keyLimits are the rate limits a key ends up with once its linked budget filled in what it leaves unset.
+type keyLimits struct {
+	rpm, tpm    int64
+	maxParallel int
 }
 
 type teamEntry struct {
 	rec      core.TeamRecord
 	bud      *budget
+	wins     []*budget
+	org      *orgEntry // the team's organization; nil when it has none
 	loadedAt time.Time
 }
 
 type userEntry struct {
 	rec      core.UserRecord
 	bud      *budget
+	wins     []*budget
 	loadedAt time.Time
+}
+
+// all returns the main budget followed by the windows.
+func all(main *budget, wins []*budget) []*budget {
+	if len(wins) == 0 {
+		return []*budget{main}
+	}
+	return append([]*budget{main}, wins...)
 }
 
 // Identity is an authenticated caller plus the budget handles needed to charge it.
@@ -76,6 +104,58 @@ type Identity struct {
 	// userExempt: the owner's personal budget does not cover this (team) key, so its spend must not be
 	// counted against the user's personal spend either.
 	userExempt bool
+
+	// Organization of the bound team ("" = none): its model allow-list and limits cap the team's.
+	OrgID          string
+	OrgModels      []string
+	OrgRPM, OrgTPM int64
+	// Aliases are the caller's private model names (team aliases overridden by the key's own).
+	Aliases map[string]string
+	// BudgetFallbacks of the key: per model, the models to use once the key's budget for it is spent.
+	BudgetFallbacks map[string][]string
+	// CustomerDefaultModel / CustomerRegion: set by AttachEndUser from the customer record.
+	CustomerDefaultModel string
+	CustomerRegion       string
+	charges              []core.Charge // pool scopes (tags, access groups) attached by AttachPools
+}
+
+// Charges lists the pool scopes this identity's requests are charged to: its organization and whatever
+// AttachPools attached.
+func (id *Identity) Charges() []core.Charge {
+	if id == nil || (id.OrgID == "" && len(id.charges) == 0) {
+		return nil
+	}
+	out := make([]core.Charge, 0, len(id.charges)+1)
+	if id.OrgID != "" {
+		out = append(out, core.Charge{Kind: core.ScopeOrg, ID: id.OrgID})
+	}
+	return append(out, id.charges...)
+}
+
+// ResolveAlias maps a caller-private model alias to its target model name.
+func (id *Identity) ResolveAlias(model string) (string, bool) {
+	if id == nil || len(id.Aliases) == 0 {
+		return "", false
+	}
+	t, ok := id.Aliases[model]
+	return t, ok && t != ""
+}
+
+func mergeAliases(team, key map[string]string) map[string]string {
+	if len(team) == 0 {
+		return key
+	}
+	if len(key) == 0 {
+		return team
+	}
+	out := make(map[string]string, len(team)+len(key))
+	for k, v := range team {
+		out[k] = v
+	}
+	for k, v := range key { // the key's own alias wins
+		out[k] = v
+	}
+	return out
 }
 
 // SkipUserSpend reports whether requests of this identity leave the user's personal spend counter alone
@@ -217,11 +297,13 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 	id := &Identity{
 		Principal: core.Principal{
 			Role: firstNonEmpty(k.Role, core.RoleUser), KeyHash: k.Hash, KeyAlias: k.Alias, TeamID: k.TeamID, UserID: k.UserID,
-			Models: k.Models, RPM: k.RPM, TPM: k.TPM, MaxParallel: k.MaxParallel, CNOnly: k.CNOnly,
+			Models: k.Models, RPM: ke.lim.rpm, TPM: ke.lim.tpm, MaxParallel: ke.lim.maxParallel, CNOnly: k.CNOnly,
 			Guardrails: k.Guardrails, Metadata: k.Metadata, AllowedIPs: k.AllowedIPs,
 		},
-		KeyModels: k.Models,
-		budgets:   []*budget{ke.bud},
+		KeyModels:       k.Models,
+		budgets:         all(ke.bud, ke.wins),
+		Aliases:         k.Aliases,
+		BudgetFallbacks: k.BudgetFallbacks,
 	}
 	if k.TeamID != "" {
 		te, terr := s.loadTeam(ctx, k.TeamID)
@@ -233,7 +315,11 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 			id.TeamModels = te.rec.Models
 			id.TeamRPM, id.TeamTPM = te.rec.RPM, te.rec.TPM
 			id.CNOnly = id.CNOnly || te.rec.CNOnly
-			id.budgets = append(id.budgets, te.bud)
+			id.budgets = append(id.budgets, all(te.bud, te.wins)...)
+			id.Aliases = mergeAliases(te.rec.ModelAliases, k.Aliases)
+			if err := id.bindOrg(te.org); err != nil {
+				return nil, err
+			}
 		case errors.Is(terr, core.ErrStoreNotFound):
 			// Fail closed: a key must never outlive its team's budget and model restrictions.
 			return nil, core.ErrForbidden(core.CodeKeyBlocked, "该 API Key 所属团队已被删除, 密钥已失效")
@@ -251,7 +337,7 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 			// The personal budget follows the person across personal keys. A team key is governed by the
 			// team budget and the member's budget inside the team, unless configured otherwise.
 			if k.TeamID == "" || s.userBudgetOnTeamKeys.Load() {
-				id.budgets = append(id.budgets, ue.bud)
+				id.budgets = append(id.budgets, all(ue.bud, ue.wins)...)
 			} else {
 				id.userExempt = true
 			}
@@ -304,15 +390,57 @@ func (s *Service) loadKey(ctx context.Context, hash string) (*keyEntry, error) {
 		if gerr != nil {
 			return nil, gerr
 		}
+		alias := firstNonEmpty(rec.Alias, rec.Prefix)
+		max, soft, duration := rec.MaxBudget, rec.SoftBudget, rec.BudgetDuration
+		lim := keyLimits{rpm: rec.RPM, tpm: rec.TPM, maxParallel: rec.MaxParallel}
+		if rec.BudgetID != "" {
+			// A linked reusable budget supplies whatever the key does not set itself. A budget that was
+			// deleted afterwards leaves the key with its own settings.
+			b, berr := s.linkedBudget(cctx, rec.BudgetID)
+			if berr != nil {
+				return nil, berr
+			}
+			if b != nil {
+				if max == nil {
+					max = b.MaxBudget
+				}
+				if soft == nil {
+					soft = b.SoftBudget
+				}
+				if duration == "" {
+					duration = b.BudgetDuration
+				}
+				if lim.rpm == 0 {
+					lim.rpm = b.RPM
+				}
+				if lim.tpm == 0 {
+					lim.tpm = b.TPM
+				}
+				if lim.maxParallel == 0 {
+					lim.maxParallel = b.MaxParallel
+				}
+			}
+		}
+		s.mu.RLock()
+		var oldWins []*budget
+		if old := s.keys[hash]; old != nil {
+			oldWins = old.wins
+		}
+		s.mu.RUnlock()
+		wins, werr := s.windowBudgets(cctx, "key", hash, hash, alias, rec.BudgetLimits, oldWins)
+		if werr != nil {
+			return nil, werr
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		ne := &keyEntry{rec: *rec, loadedAt: s.opt.Now(), usedAt: s.opt.Now()}
+		ne := &keyEntry{rec: *rec, wins: wins, lim: lim, loadedAt: s.opt.Now(), usedAt: s.opt.Now()}
 		if old := s.keys[hash]; old != nil {
 			ne.bud = old.bud
 		} else {
 			ne.bud = &budget{kind: "key", id: hash}
 		}
-		ne.bud.sync(firstNonEmpty(rec.Alias, rec.Prefix), rec.Spend, rec.MaxBudget, rec.BudgetDuration, rec.BudgetResetAt)
+		ne.bud.sync(alias, rec.Spend, max, duration, rec.BudgetResetAt)
+		ne.bud.setSoft(soft)
 		s.keys[hash] = ne
 		delete(s.neg, hash)
 		return ne, nil
@@ -352,15 +480,33 @@ func (s *Service) loadTeam(ctx context.Context, id string) (*teamEntry, error) {
 		if gerr != nil {
 			return nil, gerr
 		}
+		var org *orgEntry
+		if rec.OrgID != "" {
+			var oerr error
+			if org, oerr = s.loadOrg(cctx, rec.OrgID); oerr != nil {
+				return nil, oerr
+			}
+		}
+		s.mu.RLock()
+		var oldWins []*budget
+		if old := s.teams[id]; old != nil {
+			oldWins = old.wins
+		}
+		s.mu.RUnlock()
+		wins, werr := s.windowBudgets(cctx, "team", id, id, firstNonEmpty(rec.Alias, id), rec.BudgetLimits, oldWins)
+		if werr != nil {
+			return nil, werr
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		ne := &teamEntry{rec: *rec, loadedAt: s.opt.Now()}
+		ne := &teamEntry{rec: *rec, wins: wins, org: org, loadedAt: s.opt.Now()}
 		if old := s.teams[id]; old != nil {
 			ne.bud = old.bud
 		} else {
 			ne.bud = &budget{kind: "team", id: id}
 		}
 		ne.bud.sync(firstNonEmpty(rec.Alias, id), rec.Spend, rec.MaxBudget, rec.BudgetDuration, rec.BudgetResetAt)
+		ne.bud.setSoft(rec.SoftBudget)
 		s.teams[id] = ne
 		return ne, nil
 	})
@@ -394,15 +540,26 @@ func (s *Service) loadUser(ctx context.Context, id string) (*userEntry, error) {
 		if gerr != nil {
 			return nil, gerr
 		}
+		s.mu.RLock()
+		var oldWins []*budget
+		if old := s.users[id]; old != nil {
+			oldWins = old.wins
+		}
+		s.mu.RUnlock()
+		wins, werr := s.windowBudgets(cctx, "user", id, id, firstNonEmpty(rec.Alias, id), rec.BudgetLimits, oldWins)
+		if werr != nil {
+			return nil, werr
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		ne := &userEntry{rec: *rec, loadedAt: s.opt.Now()}
+		ne := &userEntry{rec: *rec, wins: wins, loadedAt: s.opt.Now()}
 		if old := s.users[id]; old != nil {
 			ne.bud = old.bud
 		} else {
 			ne.bud = &budget{kind: "user", id: id}
 		}
 		ne.bud.sync(firstNonEmpty(rec.Alias, id), rec.Spend, rec.MaxBudget, rec.BudgetDuration, rec.BudgetResetAt)
+		ne.bud.setSoft(rec.SoftBudget)
 		s.users[id] = ne
 		return ne, nil
 	})
@@ -468,6 +625,21 @@ func (b *budget) sync(alias string, spend float64, max *float64, duration string
 	b.alias, b.max, b.duration, b.resetAt = alias, max, duration, resetAt
 }
 
+func (b *budget) setSoft(soft *float64) {
+	b.mu.Lock()
+	b.soft = soft
+	b.mu.Unlock()
+}
+
+// describe names the budget in an error or alert: "团队", "标签「x」".
+func (b *budget) describe() string {
+	label := kindLabel[b.kind]
+	if b.pool {
+		label += "「" + b.alias + "」"
+	}
+	return label
+}
+
 // Invalidate drops cached state so the next request re-reads the store (called after admin mutations).
 // kind: "key" | "team" | "user".
 func (s *Service) Invalidate(kind, id string) {
@@ -481,6 +653,16 @@ func (s *Service) Invalidate(kind, id string) {
 		delete(s.teams, id)
 	case "user":
 		delete(s.users, id)
+	case core.ScopeOrg:
+		delete(s.idx.orgs, id)
+		delete(s.idx.pools, poolID(core.ScopeOrg, id))
+		for tid, te := range s.teams { // teams cache their organization: re-read them too
+			if te.rec.OrgID == id {
+				delete(s.teams, tid)
+			}
+		}
+	case core.ScopeTag, core.ScopeAccessGroup:
+		delete(s.idx.pools, poolID(kind, id))
 	}
 }
 
@@ -499,21 +681,31 @@ func (s *Service) CheckBudget(ctx context.Context, id *Identity) error {
 			if err == nil {
 				b.spend = 0
 				b.resetAt = &next
-				kind, bid := b.kind, b.id
-				go func() {
-					cctx, cancel := context.WithTimeout(context.Background(), storeLimit)
-					defer cancel()
-					if rerr := s.resetBudget(cctx, kind, bid, now, next); rerr != nil {
-						s.opt.Logger.Error("auth: reset budget failed", "kind", kind, "err", rerr)
-					}
-				}()
+				// Persist the reset before this request can be charged: done later (asynchronously), the
+				// store-side reset could run after the first spend of the new window was written and wipe it.
+				// It happens once per window and entity; concurrent requests on the same budget wait for it.
+				// On failure the stored window stays the old one, so the next cache refresh retries the reset.
+				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeLimit)
+				if rerr := s.resetBudget(cctx, b, now, next); rerr != nil {
+					s.opt.Logger.Error("auth: reset budget failed", "kind", b.kind, "err", rerr)
+				}
+				cancel()
 			}
 		}
 		exceeded := b.max != nil && b.spend >= *b.max
 		spend, max := b.spend, b.max
 		b.mu.Unlock()
 		if exceeded {
-			return core.ErrBudget(fmt.Sprintf("%s预算已用尽: 已使用 ¥%.4f, 上限 ¥%.4f", kindLabel[b.kind], spend, *max))
+			if b.slot != "" {
+				// "over <window> budget" is LiteLLM's wording for a budget_limits window; clients match on it.
+				return core.ErrBudget(fmt.Sprintf("%s的 %s 窗口预算已用尽 (over %s budget): 已使用 ¥%.4f, 上限 ¥%.4f",
+					b.describe(), b.slot, b.slot, spend, *max))
+			}
+			if b.kind == core.ScopeOrg {
+				// "Organization=<id>" is how LiteLLM names the blocker; clients and dashboards match on it.
+				return core.ErrBudget(fmt.Sprintf("%s预算已用尽 (Budget has been exceeded! Organization=%s): 已使用 ¥%.4f, 上限 ¥%.4f", b.describe(), b.id, spend, *max))
+			}
+			return core.ErrBudget(fmt.Sprintf("%s预算已用尽: 已使用 ¥%.4f, 上限 ¥%.4f", b.describe(), spend, *max))
 		}
 	}
 	return nil
@@ -528,9 +720,28 @@ func (s *Service) AddSpend(id *Identity, cost float64) {
 		b.mu.Lock()
 		old := b.spend
 		b.spend += cost
-		cur, max, alias := b.spend, b.max, b.alias
+		cur, max, alias, soft, resetAt := b.spend, b.max, b.alias, b.soft, b.resetAt
 		b.mu.Unlock()
-		if max == nil || *max <= 0 || s.opt.Alerter == nil {
+		if s.opt.OnBudget != nil && b.slot == "" && !b.pool {
+			s.opt.OnBudget(b.kind, b.id, alias, max, cur, resetAt)
+		}
+		if s.opt.Alerter == nil {
+			continue
+		}
+		if soft != nil && old < *soft && cur >= *soft {
+			// Soft budget: alert once per window (the reset time is part of the dedupe key), never block.
+			var window int64
+			if resetAt != nil {
+				window = resetAt.Unix()
+			}
+			s.opt.Alerter.Notify(core.Alert{
+				Type: "budget", Level: "warn",
+				Title:     fmt.Sprintf("%s「%s」已超过软预算", kindLabel[b.kind], alias),
+				Body:      fmt.Sprintf("已使用 ¥%.4f, 软预算 ¥%.4f (仅告警, 不拦截请求)", cur, *soft),
+				DedupeKey: fmt.Sprintf("soft:%s:%s:%s:%d", b.kind, b.id, b.slot, window),
+			})
+		}
+		if max == nil || *max <= 0 {
 			continue
 		}
 		var crossed float64
@@ -548,7 +759,7 @@ func (s *Service) AddSpend(id *Identity, cost float64) {
 				Type: "budget", Level: level,
 				Title:     fmt.Sprintf("%s「%s」预算已使用 %.0f%%", kindLabel[b.kind], alias, crossed*100),
 				Body:      fmt.Sprintf("已使用 ¥%.2f / 上限 ¥%.2f", cur, *max),
-				DedupeKey: fmt.Sprintf("budget:%s:%s:%.2f", b.kind, b.id, crossed),
+				DedupeKey: fmt.Sprintf("budget:%s:%s:%s:%.2f", b.kind, b.id, b.slot, crossed),
 			})
 		}
 	}
@@ -559,7 +770,7 @@ func (s *Service) CheckModel(id *Identity, requested, group string) error {
 	if id == nil || id.IsMaster {
 		return nil
 	}
-	for i, list := range [][]string{id.KeyModels, id.TeamModels} {
+	for i, list := range [][]string{id.KeyModels, id.TeamModels, id.OrgModels} {
 		if len(list) == 0 {
 			continue
 		}
@@ -568,9 +779,13 @@ func (s *Service) CheckModel(id *Identity, requested, group string) error {
 			// and dashboards that branch on them keep working.
 			e := core.ErrForbidden(core.CodeModelNotAllowed, fmt.Sprintf("当前 API Key 无权访问模型 %s", requested))
 			e.Type, e.Param = "key_model_access_denied", "model"
-			if i == 1 {
+			switch i {
+			case 1:
 				e.Type = "team_model_access_denied"
 				e.Message = fmt.Sprintf("当前 API Key 所属团队无权访问模型 %s", requested)
+			case 2:
+				e.Type = "org_model_access_denied"
+				e.Message = fmt.Sprintf("当前 API Key 所属组织无权访问模型 %s", requested)
 			}
 			return e
 		}

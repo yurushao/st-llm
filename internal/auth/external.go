@@ -151,7 +151,7 @@ func (s *Service) IdentityFor(ctx context.Context, p ExternalPrincipal) (*Identi
 		te, err := s.loadTeam(ctx, tid)
 		switch {
 		case err == nil:
-			if te.rec.Blocked {
+			if te.rec.Blocked || (te.org != nil && (te.org.missing || te.org.rec.Blocked)) {
 				blocked = tid
 				continue
 			}
@@ -204,7 +204,7 @@ func (s *Service) IdentityFor(ctx context.Context, p ExternalPrincipal) (*Identi
 			}
 			// Unlike a team key, a token IS the person: there is no separate "personal" credential the
 			// personal budget could follow instead, so it always applies, whichever team the token is bound to.
-			id.budgets = append(id.budgets, ue.bud)
+			id.budgets = append(id.budgets, all(ue.bud, ue.wins)...)
 			switch UserRoleOf(&ue.rec) { // same rule as for keys: the user record can raise, never lower
 			case UserRoleProxyAdmin:
 				id.Role = core.RoleAdmin
@@ -231,16 +231,19 @@ func (s *Service) IdentityFor(ctx context.Context, p ExternalPrincipal) (*Identi
 func (id *Identity) bindTeam(t extTeam) {
 	kept := id.budgets[:0:0]
 	for _, b := range id.budgets {
-		if b.kind != "team" && b.kind != kindMember {
+		if b.kind != "team" && b.kind != kindMember && b.kind != core.ScopeOrg {
 			kept = append(kept, b)
 		}
 	}
-	id.budgets = append([]*budget{t.te.bud}, kept...)
+	id.budgets = append(all(t.te.bud, t.te.wins), kept...)
 	id.TeamRole = ""
 	if t.me != nil {
 		id.TeamRole = t.me.rec.Role
-		id.budgets = append(id.budgets, t.me.bud)
+		id.budgets = append(id.budgets, all(t.me.bud, t.me.wins)...)
 	}
+	id.OrgID, id.OrgModels, id.OrgRPM, id.OrgTPM = "", nil, 0, 0
+	_ = id.bindOrg(t.te.org) // a blocked or deleted organization was excluded when the candidates were collected
+	id.Aliases = t.te.rec.ModelAliases
 	id.TeamID = t.te.rec.ID
 	id.TeamModels = t.te.rec.Models
 	id.TeamRPM, id.TeamTPM = t.te.rec.RPM, t.te.rec.TPM

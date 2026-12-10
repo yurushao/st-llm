@@ -25,6 +25,9 @@ func init() {
 	kindLabel[kindMember] = "团队成员"
 	kindLabel[kindEndUser] = "客户"
 	kindLabel[kindKeyModel] = "API Key 的模型"
+	kindLabel[core.ScopeOrg] = "组织"
+	kindLabel[core.ScopeTag] = "标签"
+	kindLabel[core.ScopeAccessGroup] = "模型访问组"
 }
 
 const (
@@ -42,6 +45,10 @@ type AccessGroupFunc func(name, group string) bool
 // identityExt is the Service state behind the features above.
 type identityExt struct {
 	ids core.IdentityStore // nil when the store does not support identities
+	bs  core.BudgetStore   // nil when the store has no budget windows / pools
+
+	pools map[string]*poolEntry // pool budgets by poolID(kind, id), including negative entries; guarded by Service.mu
+	orgs  map[string]*orgEntry  // organizations by id; guarded by Service.mu
 
 	members     map[string]*memberEntry   // by memberID(team, user); guarded by Service.mu
 	endUsers    map[string]*endUserEntry  // by customer id; guarded by Service.mu
@@ -53,6 +60,7 @@ type identityExt struct {
 type memberEntry struct {
 	rec      core.TeamMember
 	bud      *budget
+	wins     []*budget
 	missing  bool // no membership row: cached so the store is not asked on every request
 	loadedAt time.Time
 }
@@ -60,11 +68,14 @@ type memberEntry struct {
 type endUserEntry struct {
 	rec      core.EndUserRecord
 	bud      *budget
+	wins     []*budget
 	loadedAt time.Time
 }
 
 func (x *identityExt) init(store core.Store) {
 	x.ids, _ = store.(core.IdentityStore)
+	x.bs, _ = store.(core.BudgetStore)
+	x.pools, x.orgs = map[string]*poolEntry{}, map[string]*orgEntry{}
 	x.members, x.endUsers, x.endUserNeg = map[string]*memberEntry{}, map[string]*endUserEntry{}, map[string]time.Time{}
 	x.keyModels = map[string]*keyModelEntry{}
 }
@@ -89,6 +100,16 @@ func (x *identityExt) evict(now time.Time) {
 	for id, at := range x.endUserNeg {
 		if now.Sub(at) > negTTL {
 			delete(x.endUserNeg, id)
+		}
+	}
+	for id, e := range x.pools {
+		if now.Sub(e.loadedAt) > idleEvict {
+			delete(x.pools, id)
+		}
+	}
+	for id, e := range x.orgs {
+		if now.Sub(e.loadedAt) > idleEvict {
+			delete(x.orgs, id)
 		}
 	}
 }
@@ -156,7 +177,7 @@ func (s *Service) attachMember(ctx context.Context, id *Identity, k *core.KeyRec
 		return nil
 	}
 	id.TeamRole = me.rec.Role
-	id.budgets = append(id.budgets, me.bud)
+	id.budgets = append(id.budgets, all(me.bud, me.wins)...)
 	return nil
 }
 
@@ -176,9 +197,34 @@ func (s *Service) loadMember(ctx context.Context, teamID, userID string) (*membe
 		if gerr != nil && !errors.Is(gerr, core.ErrStoreNotFound) {
 			return nil, gerr
 		}
+		var wins []*budget
+		if gerr == nil {
+			if rec.BudgetID != "" && rec.MaxBudget == nil {
+				b, berr := s.linkedBudget(cctx, rec.BudgetID)
+				if berr != nil {
+					return nil, berr
+				}
+				if b != nil {
+					rec.MaxBudget = b.MaxBudget
+					if rec.BudgetDuration == "" {
+						rec.BudgetDuration = b.BudgetDuration
+					}
+				}
+			}
+			s.mu.RLock()
+			var oldWins []*budget
+			if old := s.idx.members[mid]; old != nil {
+				oldWins = old.wins
+			}
+			s.mu.RUnlock()
+			var werr error
+			if wins, werr = s.windowBudgets(cctx, kindMember, mid, core.MemberScopeID(teamID, userID), userID+"@"+teamID, rec.BudgetLimits, oldWins); werr != nil {
+				return nil, werr
+			}
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		ne := &memberEntry{loadedAt: s.opt.Now()}
+		ne := &memberEntry{loadedAt: s.opt.Now(), wins: wins}
 		if gerr != nil {
 			ne.missing = true
 			s.idx.members[mid] = ne
@@ -230,7 +276,8 @@ func (s *Service) AttachEndUser(ctx context.Context, id *Identity, endUser strin
 		id.CNOnly, id.RegionOnly = true, core.RegionPrivate
 	}
 	id.EndUser = e.rec.ID
-	id.budgets = append(id.budgets, e.bud)
+	id.CustomerDefaultModel, id.CustomerRegion = e.rec.DefaultModel, e.rec.AllowedRegion
+	id.budgets = append(id.budgets, all(e.bud, e.wins)...)
 	return nil
 }
 
@@ -262,26 +309,38 @@ func (s *Service) loadEndUser(ctx context.Context, id string) (*endUserEntry, er
 			return nil, gerr
 		}
 		max, duration := rec.MaxBudget, rec.BudgetDuration
+		var soft *float64
 		if rec.BudgetID != "" {
 			// A linked reusable budget supplies the limit. A budget that was deleted afterwards leaves the
 			// customer with its own (inline) settings.
 			b, berr := s.idx.ids.GetBudget(cctx, rec.BudgetID)
 			switch {
 			case berr == nil:
-				max, duration = b.MaxBudget, b.BudgetDuration
+				max, duration, soft = b.MaxBudget, b.BudgetDuration, b.SoftBudget
 			case !errors.Is(berr, core.ErrStoreNotFound):
 				return nil, berr
 			}
 		}
+		s.mu.RLock()
+		var oldWins []*budget
+		if old := s.idx.endUsers[id]; old != nil {
+			oldWins = old.wins
+		}
+		s.mu.RUnlock()
+		wins, werr := s.windowBudgets(cctx, kindEndUser, id, id, firstNonEmpty(rec.Alias, id), rec.BudgetLimits, oldWins)
+		if werr != nil {
+			return nil, werr
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		ne := &endUserEntry{rec: *rec, loadedAt: s.opt.Now()}
+		ne := &endUserEntry{rec: *rec, wins: wins, loadedAt: s.opt.Now()}
 		if old := s.idx.endUsers[id]; old != nil {
 			ne.bud = old.bud
 		} else {
 			ne.bud = &budget{kind: kindEndUser, id: id}
 		}
 		ne.bud.sync(firstNonEmpty(rec.Alias, id), rec.Spend, max, duration, rec.BudgetResetAt)
+		ne.bud.setSoft(soft)
 		s.idx.endUsers[id] = ne
 		delete(s.idx.endUserNeg, id)
 		return ne, nil
@@ -306,7 +365,14 @@ func (s *Service) loadEndUser(ctx context.Context, id string) (*endUserEntry, er
 }
 
 // resetBudget persists an elapsed budget window for any budget kind.
-func (s *Service) resetBudget(ctx context.Context, kind, id string, now, next time.Time) error {
+func (s *Service) resetBudget(ctx context.Context, b *budget, now, next time.Time) error {
+	kind, id := b.kind, b.id
+	if b.slot != "" || b.pool {
+		if s.idx.bs == nil {
+			return nil
+		}
+		return s.idx.bs.ResetBudgetWindow(ctx, kind, b.scope, b.slot, now, next)
+	}
 	switch kind {
 	case kindMember:
 		teamID, userID, _ := strings.Cut(id, "\x00")
