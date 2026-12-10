@@ -25,6 +25,9 @@ type TeamMember struct {
 	CreatedAt      time.Time  `json:"created_at"`
 	// Email is the member's e-mail address from the user record. Read-only: filled by ListTeamMembers.
 	Email string `json:"user_email"`
+	// BudgetID links a reusable budget that supplies the member's limit while it exists.
+	BudgetID     string         `json:"budget_id"`
+	BudgetLimits []BudgetWindow `json:"budget_limits"`
 }
 
 // EndUserRecord is a "customer": the party named by the request's `user` field. It carries its own budget,
@@ -43,6 +46,7 @@ type EndUserRecord struct {
 	BudgetID       string         `json:"budget_id"` // optional reusable budget; when set it supplies max_budget / budget_duration
 	Metadata       map[string]any `json:"metadata"`
 	CreatedAt      time.Time      `json:"created_at"`
+	BudgetLimits   []BudgetWindow `json:"budget_limits"`
 }
 
 // BudgetRecord is a reusable budget definition (LiteLLM: LiteLLM_BudgetTable) referenced by budget_id.

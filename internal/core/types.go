@@ -106,6 +106,8 @@ type Deployment struct {
 	// ("timeout", "server", "rate_limit", "auth", ...). A class present here cools the deployment down
 	// once its failures in the window exceed the value (0 = on the first failure). nil = router defaults.
 	AllowedFails map[string]int
+	// Blocked deployments stay listed but are never selected (admin /model/block).
+	Blocked bool
 }
 
 // Usage is the normalized token usage of one request.
@@ -176,6 +178,18 @@ type KeyRecord struct {
 	// ModelMaxBudget limits what the key may spend per model group (LiteLLM: model_max_budget), in addition
 	// to every other budget. nil = no per-model limits.
 	ModelMaxBudget map[string]ModelBudget `json:"model_max_budget"`
+	// SoftBudget raises an alert when the window spend crosses it; it never blocks.
+	SoftBudget *float64 `json:"soft_budget"`
+	// BudgetID links a reusable budget (BudgetRecord): while it exists it supplies max_budget, soft_budget,
+	// budget_duration and the rate limits the key does not set itself.
+	BudgetID string `json:"budget_id"`
+	// BudgetLimits are additional concurrent budget windows (configuration only: Duration, MaxBudget).
+	BudgetLimits []BudgetWindow `json:"budget_limits"`
+	// Aliases map client-facing model names to model groups for this key only (access is checked on the target).
+	Aliases map[string]string `json:"aliases"`
+	// BudgetFallbacks names, per model, the models to use instead once the key's budget for that model
+	// (ModelMaxBudget) is spent.
+	BudgetFallbacks map[string][]string `json:"budget_fallbacks"`
 }
 
 // ModelBudget is one per-model limit of a key: at most BudgetLimit (CNY) per TimePeriod ("1d", "30d", ...;
@@ -201,6 +215,12 @@ type TeamRecord struct {
 	CNOnly         bool           `json:"cn_only"`
 	Metadata       map[string]any `json:"metadata"`
 	CreatedAt      time.Time      `json:"created_at"`
+	// OrgID is the organization the team belongs to ("" = none): the organization's budget, model
+	// allow-list, block flag and rate limits cap the team.
+	OrgID        string            `json:"organization_id"`
+	SoftBudget   *float64          `json:"soft_budget"`
+	BudgetLimits []BudgetWindow    `json:"budget_limits"`
+	ModelAliases map[string]string `json:"model_aliases"` // client-facing name -> model group, for the team's callers
 }
 
 // UserRecord is an internal user (员工) owning keys with a personal budget.
@@ -217,6 +237,8 @@ type UserRecord struct {
 	Blocked        bool           `json:"blocked"`
 	Metadata       map[string]any `json:"metadata"`
 	CreatedAt      time.Time      `json:"created_at"`
+	SoftBudget     *float64       `json:"soft_budget"`
+	BudgetLimits   []BudgetWindow `json:"budget_limits"`
 }
 
 // ModelRecord is a deployment defined at runtime through the admin API (stored in DB).
@@ -277,6 +299,10 @@ type SpendLog struct {
 	// the personal budget does not cover them (general.user_budget_applies_to_team_keys off). The row is
 	// still attributed to the user in logs and reports, and charged to the team and the membership.
 	SkipUserSpend bool `json:"skip_user_spend,omitempty"`
+	// Charges are the pool scopes (organization, tags, model access groups) this row's cost is charged to
+	// besides its key / team / user / customer. Not a log column: it travels with the row to WriteSpend
+	// (and through the disk spool) so the pool counters share the row's exactly-once guarantee.
+	Charges []Charge `json:"charges,omitempty"`
 }
 
 // AuditLog records a management-plane action (等保审计).
@@ -323,6 +349,10 @@ type AuditFilter struct {
 	Start, End time.Time
 	Actor      string
 	Action     string
+	// Actions matches any of several action names (in addition to Action when both are set).
+	Actions    []string
+	TargetType string
+	TargetID   string
 	Page
 }
 
@@ -355,8 +385,10 @@ type SpendDelta struct {
 	// SkipUserSpend leaves the user's personal spend counter alone (the team and membership counters still
 	// follow TeamID / UserID): used for team keys when the personal budget does not cover them.
 	SkipUserSpend bool
-	Cost          float64
-	At            time.Time
+	// Charges are additional pool scopes (organization, tags, access groups) charged with the same cost.
+	Charges []Charge
+	Cost    float64
+	At      time.Time
 }
 
 // Store is the persistence layer (SQLite / PostgreSQL / MySQL).
@@ -394,7 +426,7 @@ type Store interface {
 	// Must be idempotent on SpendLog.RequestID (duplicate rows ignored together with nothing else failing).
 	WriteSpend(ctx context.Context, logs []SpendLog, deltas []SpendDelta) error
 	QueryLogs(ctx context.Context, f LogFilter) ([]SpendLog, int, error)
-	// Summary aggregates logs. groupBy: "day" | "model" | "key" | "team" | "user" | "provider" | "" (single total row).
+	// Summary aggregates logs. groupBy: "day" | "model" | "key" | "team" | "user" | "provider" | "deployment" | "" (single total row).
 	Summary(ctx context.Context, f LogFilter, groupBy string) ([]SummaryRow, error)
 	// Purge deletes spend logs / audit logs older than the cutoffs (zero time = skip). Returns rows deleted.
 	Purge(ctx context.Context, logsBefore, auditBefore time.Time) (int64, error)
