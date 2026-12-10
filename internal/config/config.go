@@ -12,6 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"stllm/internal/autoroute"
 	"stllm/internal/core"
 	"stllm/internal/preset"
 )
@@ -60,8 +61,12 @@ type Config struct {
 	Guardrails  []Guardrail        `yaml:"guardrails"`
 	Alerting    Alerting           `yaml:"alerting"`
 	Logging     Logging            `yaml:"logging"`
-	JWTAuth     JWTAuth            `yaml:"jwt_auth"` // enterprise SSO: JWT bearer auth + OIDC console login (see jwt.go)
-	Deployments []*core.Deployment `yaml:"-"`        // built from ModelList by Load
+	JWTAuth     JWTAuth            `yaml:"jwt_auth"`     // enterprise SSO: JWT bearer auth + OIDC console login (see jwt.go)
+	Queue       Queue              `yaml:"queue"`        // request queue behind /queue/chat/completions
+	Deployments []*core.Deployment `yaml:"-"`            // built from ModelList by Load
+	MCPServers  []MCPServer        `yaml:"mcp_servers"`  // upstream MCP servers behind the MCP gateway (see mcp.go)
+	MCP         MCPSettings        `yaml:"mcp_settings"` // MCP gateway tuning (see mcp.go)
+	AutoRouters []*autoroute.Spec  `yaml:"-"`            // model_list entries whose model is "auto_router/..." (see autoroute.go)
 }
 
 type Server struct {
@@ -169,6 +174,12 @@ type ModelParams struct {
 	SkipTLSVerify bool              `yaml:"skip_tls_verify" json:"skip_tls_verify"`
 	// ResponsesAPI overrides the provider preset: true = forward /v1/responses natively, false = bridge to chat.
 	ResponsesAPI *bool `yaml:"responses_api" json:"responses_api"`
+	// CredentialName names an entry of the credential store (POST /credentials) that supplies api_key and,
+	// when set there, api_base / api_version. LitellmCredentialName is LiteLLM's name for the same field.
+	CredentialName        string `yaml:"credential_name" json:"credential_name"`
+	LitellmCredentialName string `yaml:"litellm_credential_name" json:"litellm_credential_name"`
+	// Settings of an auto-router entry (model: auto_router/...); see autoroute.go.
+	AutoRouterParams `yaml:",inline"`
 }
 
 type ModelInfo struct {
@@ -210,6 +221,32 @@ type Router struct {
 	// TimeoutStatus is the HTTP status clients get when the upstream timed out: 504 (default, the accurate
 	// gateway status) or 408 (what LiteLLM answers). OpenAI/Anthropic SDKs retry both.
 	TimeoutStatus int `yaml:"timeout_status"`
+	// EnableTagFiltering turns on tag-based routing for every request: a request carrying tags is only
+	// served by deployments (model_info.tags) with a matching tag or tagged "default"; see README.
+	// A key can switch it on for itself through its router_settings.
+	EnableTagFiltering bool `yaml:"enable_tag_filtering"`
+	// TagFilteringMatchAny: true (default) = any common tag matches; false = the deployment must carry
+	// every tag of the request.
+	TagFilteringMatchAny *bool `yaml:"tag_filtering_match_any"`
+	// RetryAfter is the minimum number of seconds to wait before retrying a deployment that was already tried
+	// in the same request (LiteLLM: router_settings.retry_after). 0 = no minimum (exponential backoff only).
+	RetryAfter int `yaml:"retry_after"`
+	// HealthCheckSpendLogs controls whether health probes (GET /health and the background checker) are written
+	// to the spend log under the service account "litellm-internal-health-check". Default true.
+	HealthCheckSpendLogs *bool `yaml:"health_check_spend_logs"`
+
+	// Keys lists the settings the configuration file sets explicitly (YAML key names under `router:`); those
+	// are owned by the file and cannot be changed through the runtime settings API. Filled by Parse.
+	Keys map[string]bool `yaml:"-"`
+}
+
+// Queue bounds the in-process request queue behind POST /queue/chat/completions: requests that find no
+// deployment capacity (every deployment of the model group cooling down, at its rpm/tpm/parallel limit, or
+// answering 429) wait there instead of failing, most urgent priority first.
+type Queue struct {
+	MaxSize   int      `yaml:"max_size"`    // waiting requests across all model groups, default 1000
+	MaxPerKey int      `yaml:"max_per_key"` // waiting requests of one key, default 100
+	MaxWait   Duration `yaml:"max_wait"`    // longest time one request may wait, default 60s
 }
 
 type Cache struct {
@@ -223,7 +260,11 @@ type Cache struct {
 }
 
 type RateLimit struct {
-	Backend    string `yaml:"backend"` // memory | redis
+	Backend string `yaml:"backend"` // memory | redis
+	// Algorithm selects the RPM / TPM window: "sliding" (default; sliding-window counter, no burst across a
+	// window boundary) or "fixed" (LiteLLM-compatible: a 60s window per scope that opens at its first request;
+	// allows up to 2x the limit across a boundary). Not reloadable; all replicas must use the same value.
+	Algorithm  string `yaml:"algorithm"`
 	DefaultRPM int64  `yaml:"default_key_rpm"`
 	DefaultTPM int64  `yaml:"default_key_tpm"`
 	GlobalRPM  int64  `yaml:"global_rpm"` // whole-gateway protection
@@ -360,11 +401,35 @@ func Parse(raw []byte) (*Config, error) {
 			return nil, fmt.Errorf("配置文件解析失败: %w", err)
 		}
 	}
+	cfg.Router.Keys = sectionKeys(&root, "router")
 	cfg.applyDefaults()
+	cfg.applyMCPDefaults()
 	if err := cfg.build(); err != nil {
 		return nil, err
 	}
+	if err := cfg.validateMCP(); err != nil {
+		return nil, err
+	}
 	return cfg, cfg.validate()
+}
+
+// sectionKeys returns the key names present in a top-level mapping section of the document.
+func sectionKeys(root *yaml.Node, section string) map[string]bool {
+	out := map[string]bool{}
+	if len(root.Content) == 0 || root.Content[0].Kind != yaml.MappingNode {
+		return out
+	}
+	top := root.Content[0]
+	for i := 0; i+1 < len(top.Content); i += 2 {
+		if top.Content[i].Value != section || top.Content[i+1].Kind != yaml.MappingNode {
+			continue
+		}
+		sec := top.Content[i+1]
+		for j := 0; j+1 < len(sec.Content); j += 2 {
+			out[sec.Content[j].Value] = true
+		}
+	}
+	return out
 }
 
 func (c *Config) applyDefaults() {
@@ -466,6 +531,19 @@ func (c *Config) applyDefaults() {
 	if r.TimeoutStatus == 0 {
 		r.TimeoutStatus = 504
 	}
+	if c.Queue.MaxSize == 0 {
+		c.Queue.MaxSize = 1000
+	}
+	if c.Queue.MaxPerKey == 0 {
+		c.Queue.MaxPerKey = 100
+	}
+	if c.Queue.MaxWait == 0 {
+		c.Queue.MaxWait = Duration(60 * time.Second)
+	}
+	if r.HealthCheckSpendLogs == nil {
+		t := true
+		r.HealthCheckSpendLogs = &t
+	}
 	ca := &c.Cache
 	if ca.Backend == "" {
 		ca.Backend = "memory"
@@ -488,6 +566,9 @@ func (c *Config) applyDefaults() {
 	rl := &c.RateLimit
 	if rl.Backend == "" {
 		rl.Backend = "memory"
+	}
+	if rl.Algorithm == "" {
+		rl.Algorithm = "sliding"
 	}
 	if rl.FailOpen == nil {
 		t := true
@@ -537,11 +618,20 @@ func (c *Config) applyDefaults() {
 
 func (c *Config) build() error {
 	c.Deployments = c.Deployments[:0]
+	c.AutoRouters = c.AutoRouters[:0]
 	seen := map[string]int{}
 	for i := range c.ModelList {
 		e := &c.ModelList[i]
 		if e.LitellmParams != nil && e.Params.Model == "" {
 			e.Params = *e.LitellmParams
+		}
+		if autoroute.IsMarkerModel(e.Params.Model) { // a virtual model: it has no deployment
+			spec, err := buildAutoRouter(e)
+			if err != nil {
+				return fmt.Errorf("model_list[%d] (%s): %w", i, e.ModelName, err)
+			}
+			c.AutoRouters = append(c.AutoRouters, spec)
+			continue
 		}
 		d, err := BuildDeployment(e.ModelName, e.Params, e.ModelInfo, &c.Router, c.General.USDToCNY)
 		if err != nil {
@@ -599,10 +689,16 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 	if p.ResponsesAPI != nil {
 		d.ResponsesAPI = *p.ResponsesAPI && d.Format != core.FormatAnthropic
 	}
-	if d.APIBase == "" {
+	// A deployment that names a stored credential takes api_key (and api_base / api_version when the
+	// credential carries them) from the credential store when it is loaded into the router.
+	d.CredentialName = firstNonEmpty(p.CredentialName, p.LitellmCredentialName)
+	if d.CredentialName != "" && p.APIKey != "" {
+		return nil, fmt.Errorf("credential_name 与 api_key 不能同时设置")
+	}
+	if d.APIBase == "" && d.CredentialName == "" {
 		return nil, fmt.Errorf("厂商 %s 需要显式配置 api_base", ps.Name)
 	}
-	if !strings.HasPrefix(d.APIBase, "http://") && !strings.HasPrefix(d.APIBase, "https://") {
+	if d.APIBase != "" && !strings.HasPrefix(d.APIBase, "http://") && !strings.HasPrefix(d.APIBase, "https://") {
 		return nil, fmt.Errorf("api_base 必须以 http:// 或 https:// 开头: %s", d.APIBase)
 	}
 	switch d.Format {
@@ -672,7 +768,11 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 	if pr.Currency != "CNY" && pr.Currency != "USD" {
 		return nil, fmt.Errorf("不支持的计价货币 %q (可选: CNY, USD)", pr.Currency)
 	}
-	sum := sha256.Sum256([]byte(strings.Join([]string{modelName, d.Provider, upstream, d.APIBase, d.APIVersion, d.APIKey}, "\x00")))
+	idParts := []string{modelName, d.Provider, upstream, d.APIBase, d.APIVersion, d.APIKey}
+	if d.CredentialName != "" { // only then, so ids of deployments without a credential are unchanged
+		idParts = append(idParts, "credential:"+d.CredentialName)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(idParts, "\x00")))
 	d.ID = hex.EncodeToString(sum[:6])
 	return d, nil
 }
@@ -714,10 +814,24 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("router.routing_strategy 不支持 %q", c.Router.Strategy)
 	}
+	if c.Queue.MaxSize < 0 || c.Queue.MaxSize > 100000 {
+		return fmt.Errorf("queue.max_size 必须在 1 到 100000 之间")
+	}
+	if c.Queue.MaxPerKey < 0 || c.Queue.MaxWait < 0 || c.Queue.MaxWait.D() > time.Hour {
+		return fmt.Errorf("queue.max_per_key 不能为负数, queue.max_wait 必须在 0 到 1h 之间")
+	}
+	if c.Router.RetryAfter < 0 || c.Router.RetryAfter > 300 {
+		return fmt.Errorf("router.retry_after 必须在 0 到 300 秒之间")
+	}
 	switch c.Router.TimeoutStatus {
 	case 504, 408:
 	default:
 		return fmt.Errorf("router.timeout_status 仅支持 504 或 408")
+	}
+	switch c.RateLimit.Algorithm {
+	case "sliding", "fixed":
+	default:
+		return fmt.Errorf("rate_limit.algorithm 仅支持 sliding 或 fixed")
 	}
 	if (c.Cache.Enabled && c.Cache.Backend == "redis" || c.RateLimit.Backend == "redis") && c.General.RedisURL == "" {
 		return fmt.Errorf("使用 redis 后端时必须设置 general.redis_url")
@@ -739,6 +853,9 @@ func (c *Config) validate() error {
 	}
 	if n := c.Logging.MetricsMaxSeries; n < 0 || n > MaxMetricsMaxSeries {
 		return fmt.Errorf("logging.metrics_max_series 必须在 1 到 %d 之间 (0 或留空 = 默认 %d)", MaxMetricsMaxSeries, DefaultMetricsMaxSeries)
+	}
+	if err := c.validateAutoRouters(); err != nil {
+		return err
 	}
 	return c.JWTAuth.validate()
 }

@@ -137,3 +137,51 @@ func TestLoggingMetricsPerKey(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterKeysQueueAndRetryAfter(t *testing.T) {
+	cfg, err := Parse([]byte(`
+general: { master_key: sk-test-master-key-000000 }
+router: { num_retries: 1, fallbacks: { a: [b] }, retry_after: 3 }
+queue: { max_size: 5, max_wait: 2s }
+model_list:
+  - model_name: a
+    params: { model: deepseek/deepseek-chat, api_key: k }
+  - model_name: b
+    params: { model: deepseek/deepseek-chat, api_key: k2 }
+  - model_name: c
+    params: { model: azure/dep, credential_name: shared }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Router.Keys["num_retries"] || !cfg.Router.Keys["fallbacks"] || !cfg.Router.Keys["retry_after"] || cfg.Router.Keys["cooldown_time"] || cfg.Router.Keys["routing_strategy"] {
+		t.Fatalf("router keys: %v", cfg.Router.Keys)
+	}
+	if cfg.Router.RetryAfter != 3 || cfg.Queue.MaxSize != 5 || cfg.Queue.MaxPerKey != 100 || cfg.Queue.MaxWait.D() != 2*time.Second {
+		t.Fatalf("queue / retry_after: %+v %d", cfg.Queue, cfg.Router.RetryAfter)
+	}
+	if cfg.Router.HealthCheckSpendLogs == nil || !*cfg.Router.HealthCheckSpendLogs {
+		t.Fatal("health_check_spend_logs should default to true")
+	}
+	var c *core.Deployment
+	for _, d := range cfg.Deployments {
+		if d.ModelName == "c" {
+			c = d
+		}
+	}
+	if c == nil || c.CredentialName != "shared" || c.APIBase != "" || c.APIKey != "" {
+		t.Fatalf("deployment with a credential reference: %+v", c)
+	}
+	for _, bad := range []string{
+		"router: { retry_after: -1 }", "router: { retry_after: 301 }", "queue: { max_size: -1 }", "queue: { max_wait: 2h }",
+		"model_list:\n  - model_name: x\n    params: { model: deepseek/deepseek-chat, api_key: k, credential_name: s }",
+	} {
+		if _, err := Parse([]byte("general: { master_key: sk-test-master-key-000000 }\n" + bad)); err == nil {
+			t.Fatalf("accepted: %s", bad)
+		}
+	}
+	empty, err := Parse([]byte("general: { master_key: sk-test-master-key-000000 }\n"))
+	if err != nil || len(empty.Router.Keys) != 0 || empty.Queue.MaxSize != 1000 || empty.Queue.MaxWait.D() != time.Minute {
+		t.Fatalf("defaults: %v %+v", err, empty)
+	}
+}
