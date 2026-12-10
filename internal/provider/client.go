@@ -99,6 +99,18 @@ type Call struct {
 	ContentType string      // default "application/json"; multipart for transcriptions
 	Stream      bool        // expect text/event-stream
 	Header      http.Header // extra headers to forward (e.g. anthropic-beta)
+
+	// The fields below serve resource-style endpoints (responses sub-resources, files, batches).
+	Method string // default POST
+	Path   string // appended to the endpoint path, e.g. "/resp_123/cancel"; must start with "/" when set
+	Query  string // raw query string appended to the URL (already encoded)
+	// BodyReader, when set, is streamed to the upstream instead of Body (large uploads). The call is then not
+	// repeatable. ContentLength is its size, or <= 0 when unknown (chunked transfer).
+	BodyReader    io.Reader
+	ContentLength int64
+	// RawBody returns the 2xx response body unread as Response.Raw (file downloads): no size cap, no buffering.
+	// Deployment.Timeout then only bounds the time to response headers.
+	RawBody bool
 }
 
 // Response is a successful (2xx) upstream response.
@@ -110,8 +122,9 @@ type Response struct {
 	Status      int
 	Header      http.Header
 	ContentType string
-	Body        []byte      // non-stream (also for binary speech audio)
-	Stream      core.Stream // stream; caller must Close
+	Body        []byte        // non-stream (also for binary speech audio)
+	Stream      core.Stream   // stream; caller must Close
+	Raw         io.ReadCloser // Call.RawBody; caller must Close
 }
 
 // transport returns the shared transport for the deployment's (proxy, skip-TLS) pair.
@@ -185,6 +198,22 @@ func (c *Client) Do(ctx context.Context, dep *core.Deployment, call Call) (*Resp
 	if err != nil {
 		return nil, err
 	}
+	if call.Path != "" || call.Query != "" {
+		if target, err = extendURL(dep, target, call.Path, call.Query); err != nil {
+			return nil, err
+		}
+	}
+	method := call.Method
+	if method == "" {
+		method = http.MethodPost
+	}
+	var reqBody io.Reader
+	switch {
+	case call.BodyReader != nil:
+		reqBody = call.BodyReader
+	case len(call.Body) > 0 || method == http.MethodPost:
+		reqBody = bytes.NewReader(call.Body)
+	}
 	if e := ctx.Err(); e != nil {
 		return nil, ctxError(dep.Provider, e)
 	}
@@ -196,14 +225,22 @@ func (c *Client) Do(ctx context.Context, dep *core.Deployment, call Call) (*Resp
 	}
 
 	rctx, cancel := context.WithCancel(ctx)
-	req, err := http.NewRequestWithContext(rctx, http.MethodPost, target, bytes.NewReader(call.Body))
+	req, err := http.NewRequestWithContext(rctx, method, target, reqBody)
 	if err != nil {
 		cancel()
 		e := core.NewError(http.StatusBadGateway, core.CodeUpstreamError, prefix(dep.Provider)+"上游地址无效，请检查 api_base 配置")
 		e.Provider, e.Upstream = dep.Provider, true
 		return nil, e
 	}
+	if call.BodyReader != nil {
+		// NewRequest cannot size an arbitrary reader: declare the length when the caller knows it, else chunk.
+		req.ContentLength = max(call.ContentLength, 0)
+		req.GetBody = nil
+	}
 	c.buildHeader(req, dep, call)
+	if reqBody == nil {
+		req.Header.Del("Content-Type")
+	}
 
 	// dep.Timeout: total deadline for non-stream calls, time-to-headers for stream calls.
 	var timedOut atomic.Bool
@@ -244,6 +281,19 @@ func (c *Client) Do(ctx context.Context, dep *core.Deployment, call Call) (*Resp
 	}
 
 	out := &Response{Status: resp.StatusCode, Header: resp.Header, ContentType: resp.Header.Get("Content-Type")}
+
+	if call.RawBody {
+		if timer != nil && !timer.Stop() {
+			resp.Body.Close()
+			cancel()
+			if e := ctx.Err(); e != nil {
+				return nil, ctxError(dep.Provider, e)
+			}
+			return nil, timeoutError(dep.Provider, "上游响应超时（等待响应头）", context.DeadlineExceeded)
+		}
+		out.Raw = &rawBody{ReadCloser: resp.Body, cancel: cancel}
+		return out, nil
+	}
 
 	if call.Stream && !isJSONContentType(out.ContentType) {
 		// Headers are in: the header timeout no longer applies, the idle watchdog takes over.
@@ -290,6 +340,39 @@ func (c *Client) Do(ctx context.Context, dep *core.Deployment, call Call) (*Resp
 		out.Stream = &staticStream{events: []core.StreamEvent{{Data: body}}}
 	}
 	return out, nil
+}
+
+// rawBody releases the request context when the caller is done with an unbuffered response body.
+type rawBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *rawBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
+}
+
+// extendURL appends a resource path and query to an endpoint URL built by URL.
+func extendURL(dep *core.Deployment, target, path, query string) (string, error) {
+	if path != "" && (path[0] != '/' || strings.ContainsAny(path, "?#") || strings.Contains(path, "..")) {
+		e := core.NewError(http.StatusBadRequest, core.CodeInvalidRequest, prefix(dep.Provider)+"无效的资源路径")
+		e.Provider = dep.Provider
+		return "", e
+	}
+	base, q, _ := strings.Cut(target, "?")
+	base += path
+	switch {
+	case q != "" && query != "":
+		q += "&" + query
+	case query != "":
+		q = query
+	}
+	if q != "" {
+		base += "?" + q
+	}
+	return base, nil
 }
 
 // gzipBody decompresses a stream body. Close only touches the raw body so that it stays safe
@@ -358,6 +441,28 @@ var openAIPaths = map[string]string{
 	core.EndpointRerank:        "/rerank",
 	core.EndpointSpeech:        "/audio/speech",
 	core.EndpointTranscription: "/audio/transcriptions",
+	core.EndpointResponses:     "/responses",
+	core.EndpointFiles:         "/files",
+	core.EndpointBatches:       "/batches",
+}
+
+// azureV1Endpoints are served by Azure OpenAI's resource-level v1 API ({resource}/openai/v1/...): they take the
+// model in the body instead of a deployment path segment and need no api-version.
+var azureV1Endpoints = map[string]bool{core.EndpointResponses: true, core.EndpointFiles: true, core.EndpointBatches: true}
+
+// azureResourceBase strips a deployment or /openai suffix from an Azure api_base, leaving the resource root.
+func azureResourceBase(base string) string {
+	lower := strings.ToLower(base)
+	if i := strings.Index(lower, "/openai/deployments/"); i >= 0 {
+		return base[:i]
+	}
+	if strings.HasSuffix(lower, "/openai/v1") {
+		return base[:len(base)-len("/openai/v1")]
+	}
+	if strings.HasSuffix(lower, "/openai") {
+		return base[:len(base)-len("/openai")]
+	}
+	return base
 }
 
 // URL returns the final URL for a deployment+endpoint. The error is a *core.Error.
@@ -399,6 +504,8 @@ func URL(dep *core.Deployment, endpoint, model string) (string, error) {
 			return unsupported()
 		}
 		switch {
+		case azureV1Endpoints[endpoint]:
+			u = azureResourceBase(base) + "/openai/v1" + p
 		case strings.Contains(lower, "/openai/deployments/"):
 			u = base + p // api_base already pins the deployment
 		case model == "":
@@ -410,7 +517,7 @@ func URL(dep *core.Deployment, endpoint, model string) (string, error) {
 		default:
 			u = base + "/openai/deployments/" + url.PathEscape(model) + p
 		}
-		if dep.APIVersion != "" && !hasQueryKey(query, "api-version") {
+		if dep.APIVersion != "" && !hasQueryKey(query, "api-version") && !azureV1Endpoints[endpoint] {
 			if query != "" {
 				query += "&"
 			}
