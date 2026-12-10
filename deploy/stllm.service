@@ -1,0 +1,26 @@
+# systemd 单机部署: 复制到 /etc/systemd/system/stllm.service
+# 二进制放 /usr/local/bin/stllm, 配置放 /etc/stllm/config.yaml, 密钥放 /etc/stllm/env (权限 600)
+[Unit]
+Description=stllm LLM Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=stllm
+Group=stllm
+WorkingDirectory=/var/lib/stllm
+EnvironmentFile=/etc/stllm/env
+ExecStart=/usr/local/bin/stllm --config /etc/stllm/config.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+TimeoutStopSec=40
+LimitNOFILE=1048576
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/stllm
+
+[Install]
+WantedBy=multi-user.target

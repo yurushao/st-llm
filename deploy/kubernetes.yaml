@@ -1,0 +1,45 @@
+# Kubernetes 参考部署 (多副本需使用 PostgreSQL/MySQL + Redis, 见 config 中 database_url / redis_url)
+# 先创建: kubectl create secret generic stllm-secrets --from-literal=STLLM_MASTER_KEY=... --from-literal=STLLM_SECRET_KEY=... (及各厂商密钥)
+#        kubectl create configmap stllm-config --from-file=config.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: stllm, labels: { app: stllm } }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: stllm } }
+  strategy: { rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  template:
+    metadata: { labels: { app: stllm } }
+    spec:
+      terminationGracePeriodSeconds: 45        # 大于 server.shutdown_timeout, 让流式请求排空
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001 }
+      containers:
+        - name: stllm
+          image: stllm:latest
+          args: ["--config", "/etc/stllm/config.yaml"]
+          ports: [{ name: http, containerPort: 4000 }]
+          envFrom: [{ secretRef: { name: stllm-secrets } }]
+          readinessProbe: { httpGet: { path: /health/readiness, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health/liveliness, port: http }, periodSeconds: 10, failureThreshold: 3 }
+          resources: { requests: { cpu: 500m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: config, mountPath: /etc/stllm, readOnly: true }
+            - { name: data, mountPath: /app/data }        # 记账磁盘缓冲 (spool); 需要跨重启保留时改用 PVC
+      volumes:
+        - { name: config, configMap: { name: stllm-config } }
+        - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: stllm }
+spec:
+  selector: { app: stllm }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: stllm }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: stllm } }
