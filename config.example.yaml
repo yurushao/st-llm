@@ -50,6 +50,17 @@ general:
   # auto_create_customers_per_key_hourly: 1000
   # 每日用量汇总 (日活动/标签/客户报表的数据来源) 的保留天数, 与 log_retention_days 相互独立; 负数 = 永久保留
   # rollup_retention_days: 400
+  # 厂商直通路由 (/openai/..., /gemini/... 等) 中不带模型名的请求 (文件、批处理、缓存内容、列表) 操作的是
+  # 部署背后整个厂商账号的资源, 网关无法区分资源属于哪个调用方:
+  #   admin   (默认) 仅主密钥与管理员密钥
+  #   granted 另外允许 metadata.allowed_passthrough_routes 列出的路径前缀 (密钥自身的列表; 密钥未设置时取团队的),
+  #           例如 ["/openai/v1/files", "/gemini"]
+  #   any     任何对该厂商至少一个模型组有权限的密钥。仅适用于"一个厂商账号只服务一个租户"的部署
+  # passthrough_account_resources: admin
+  # Google 原生接口 POST /v1beta/models/{model}:streamGenerateContent 在请求未指明分帧 (没有 ?alt=sse,
+  # 也没有 Accept: text/event-stream) 时的返回形式: json_array (默认, Google API 的行为) 或 sse (LiteLLM 的行为)。
+  # Google 官方 SDK 总是带 alt=sse, 不受影响。
+  # google_native_stream_default: json_array
 
 # 模型列表: 同一个 model_name 配多条即为一个负载均衡组
 # model 格式为 "厂商/上游模型名"。内置厂商: deepseek dashscope(通义) zhipu moonshot volcengine(豆包)
@@ -81,6 +92,16 @@ model_list:
       api_key: os.environ/DASHSCOPE_API_KEY_B
       weight: 1
     model_info: { input_cost_per_mtok: 0.8, output_cost_per_mtok: 2 }
+  # 接口能力 (可选): 声明后, 其他接口的请求在调用上游之前被网关以 400 拒绝 (除非回退链里有能服务该接口的模型组)。
+  #   model_info.mode: embedding | image | rerank | audio | realtime   非对话 mode 默认只服务各自的接口族;
+  #                                                                    chat / 不写 mode 不受限
+  #   model_info.supported_endpoints: ["/v1/embeddings"]               显式列表, 需同时设
+  #   model_info.enforce_supported_endpoints: true                     才生效 (LiteLLM 语义); 设为 false 则完全不限制
+  # Realtime API 部署 (OpenAI / Azure OpenAI), 音频 token 可单独定价 (不写则按文本价):
+  # - model_name: gpt-realtime
+  #   params: { model: openai/gpt-realtime, api_key: os.environ/OPENAI_API_KEY }
+  #   model_info: { mode: realtime, currency: USD, input_cost_per_mtok: 4, output_cost_per_mtok: 16, cache_read_cost_per_mtok: 0.4,
+  #                 audio_input_cost_per_mtok: 32, audio_output_cost_per_mtok: 64, audio_cache_read_cost_per_mtok: 0.4 }
   # 更多按部署生效的路由参数 (均可选):
   #   weight: 0                        仅作备份: 只要同组还有权重 > 0 的部署可用就不会被选中
   #   cooldown_time: 60s               覆盖 router.cooldown_time; 0 = 该部署永不因失败被熔断
@@ -361,6 +382,39 @@ guardrails:
   #   stage: input
   #   webhook: { url: "http://audit.internal/check", timeout: 3s, fail_open: false }
   #
+  # ---- 智能体管控（字段名与 LiteLLM 的 litellm_params 相同）----
+  # - name: agent-tools
+  #   type: tool_permission              # 请求可声明哪些工具（input）、模型返回的哪些工具调用可放行（output）
+  #   stage: both                        # 建议 both：只配 input 时不检查模型返回的调用
+  #   default_on: true
+  #   default_action: deny               # deny（默认，规则即白名单，推荐）| allow（规则即黑名单，只能按名称拦截）
+  #   on_disallowed_action: block        # block（默认，返回 400）| rewrite（移除被拒绝的工具 / 调用后继续）
+  #   # violation_message_template: "组织策略不允许使用 {tool_name}（规则 {rule_id}）"
+  #   rules:                             # 按顺序匹配，第一条命中的生效；tool_name / tool_type 为 RE2 正则，须匹配完整名称
+  #     - { id: weather, tool_name: "get_weather", decision: allow }
+  #     - { id: github-read, tool_name: "github-(search|get)_.*", decision: allow }   # MCP 工具：<服务别名>-<工具名>
+  #     - { id: web-search, tool_type: "web_search(_preview)?", decision: allow }     # 托管工具按类型匹配
+  #     - id: shell-read-only
+  #       tool_name: "Bash"
+  #       decision: allow
+  #       allowed_param_patterns:        # 仅对工具调用（output 阶段、MCP tools/call）检查；路径形如 a.b、items[]
+  #         command: "(ls|cat|grep) [^;&|`$]*"
+  #
+  # - name: no-code-execution
+  #   type: block_code_execution         # 启发式：围栏代码块 + “请运行 / 执行”类短语；不理解语义，见 README
+  #   stage: input                       # input：返回一条 "Content blocked: …" 的正常回复且不调用模型；output：400
+  #   default_on: false                  # 按需附加：密钥 guardrails、团队 metadata.guardrails 或请求体 guardrails
+  #   action: block                      # block | mask（替换为 [CODE_BLOCK_REDACTED]）| log
+  #   # blocked_languages: [python, bash]   # 留空 = 所有围栏代码块；别名 js / py / sh / ts 自动归一
+  #   # confidence_threshold: 0.5
+  #   # detect_execution_intent: true    # false = 只要出现被拦截语言的代码块就处理
+  #
+  # 护栏的选择与豁免（不在配置文件里，而在密钥 / 团队 / 请求上）：
+  #   密钥: guardrails: [名称] 或 metadata.guardrails: [名称]          团队: metadata.guardrails: [名称]
+  #   请求: "guardrails": ["名称"]（只能增加，不能关闭默认护栏）；"include_guardrail_response": true 返回执行信息
+  #   豁免默认护栏（仅全局管理员，写审计日志）: 团队 / 密钥 metadata.disable_global_guardrails: true，
+  #   团队 metadata.opted_out_global_guardrails: [名称]
+  #
   # ---- 第三方内容安全服务（追加到 guardrails: 列表）----
   # 共同规则：
   #   - timeout 默认 3s；fail_open 默认 false（服务报错 / 超时即拦截），设为 true 则放行并记一条 <服务>_error 命中
@@ -512,6 +566,8 @@ logging:
   # 从 LiteLLM 迁移来的 Grafana 看板可直接复用。金额单位为人民币（与调用日志的 cost 相同）。
   # 每个密钥都会产生独立的时间序列，密钥数量很大时请留意 Prometheus 的存储压力。
   # 这两项仅在启动时读取，修改后需重启网关才生效（配置热加载不会应用）。
+  # 开启后还会导出 litellm_request_queue_time_seconds（到达网关 → 第一次上游尝试开始；不开启时只有
+  # stllm_request_queue_time_seconds{model,provider}）。
   # metrics_per_key: true
   # metrics_max_series: 2000     # 每个 litellm_* 指标族最多保留的标签组合数；超出部分合并计入标签值为 "other" 的序列（总量不丢）
 
@@ -612,6 +668,23 @@ logging:
 #     params:
 #       model: deepseek/deepseek-chat
 #       api_key: vault/secret/stllm/providers/deepseek#api_key
+
+# ---------------------------------------------------------------- Realtime API
+# GET /v1/realtime (WebSocket 代理)、POST /v1/realtime/client_secrets、/v1/realtime/calls (WebRTC)。以下均为默认值。
+# realtime:
+#   enabled: true
+#   max_message_kb: 16384          # 单条 WebSocket 消息上限 (音频以 base64 放在 JSON 事件里); 超出以 1009 关闭
+#   idle_timeout: 10m              # 双方都没有消息的最长时间, 超时以 1001 关闭
+#   max_session_duration: 2h       # 会话最长时长 (负数 = 不限)
+#   handshake_timeout: 15s         # 连接上游并完成升级的时限
+#   write_timeout: 30s             # 对端停止读取时一次写入的时限, 超时断开该会话
+#   ping_interval: 30s             # 网关向两端发送 ping 的间隔 (负数 = 不发)
+#   budget_check_interval: 30s     # 会话期间复查密钥 (吊销/禁用/过期) 与预算的间隔; 每条计费响应之后也会复查。
+#                                  # 不通过时先发 error 事件, 再以 1008 关闭。最小 1s
+#   max_sessions: 2000             # 单个网关进程的并发会话上限 (负数 = 不限)
+#   meter_webrtc_calls: true       # WebRTC 通话: 网关以观察者身份加入上游的事件通道来计量与管控;
+#                                  # 无法加入时挂断通话并返回 503。false = 不计量直接放行
+#   log_events: true               # general.store_prompts 开启时, 在调用日志中保存会话的文本 (不保存音频)
 
 # ---------------------------------------------------------------- MCP 网关
 # 把上游 MCP 服务器聚合到 /mcp（Streamable HTTP）。也可在运行时通过 /v1/mcp/server 管理（凭证加密落库）。
