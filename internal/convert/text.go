@@ -54,7 +54,7 @@ func walkInputTexts(body map[string]any, format string, fn func(role, text strin
 					}
 				case "document":
 					if src := asMap(b["source"]); str(src["type"]) == "text" {
-						visit(src, "data", role)
+						visit(src, "data", RoleDocument)
 					} else if str(src["type"]) == "content" {
 						blocks(src["content"], role)
 					}
@@ -107,7 +107,8 @@ func walkInputTexts(body map[string]any, format string, fn func(role, text strin
 // MapInputTexts walks every piece of INPUT text in a request body of the given format — system prompts, message
 // string content, text parts and tool results (plus "prompt"/"input" of completions/embeddings bodies); tool and
 // function descriptions, tool-call arguments and reasoning are NOT included — and replaces it with fn's result when
-// different. role is the message role ("system", "user", "assistant", "tool"). It returns a new body if anything
+// different. role is the message role ("system", "user", "assistant", "tool"), or RoleDocument for the text of an
+// attached document (Anthropic text documents and inline base64 files of a text media type, see files_text.go). It returns a new body if anything
 // changed (the input is never mutated) and the number of changed texts; otherwise the original body and 0.
 func MapInputTexts(body map[string]any, format string, fn func(role, text string) string) (map[string]any, int) {
 	if body == nil {
@@ -122,7 +123,7 @@ func MapInputTexts(body map[string]any, format string, fn func(role, text string
 			cp[k] = v
 		}
 	}
-	n := walkInputTexts(cp, format, fn)
+	n := walkInputTexts(cp, format, fn) + walkInlineFiles(cp, format, fn)
 	if n == 0 {
 		return body, 0
 	}

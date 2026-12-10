@@ -786,7 +786,7 @@ func MapResponsesInputTexts(body map[string]any, fn func(role, text string) stri
 			cp[k] = v
 		}
 	}
-	n := walkResponsesInput(cp, fn)
+	n := walkResponsesInput(cp, fn) + walkInlineFiles(cp, "", fn)
 	if n == 0 {
 		return body, 0
 	}

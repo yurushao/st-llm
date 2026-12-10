@@ -34,7 +34,7 @@ func TestMapInputTexts(t *testing.T) {
 	}{
 		{core.FormatOpenAI, oaTextBody, []call{{"system", "SYS"}, {"user", "U1"}, {"user", "U2"}, {"assistant", "A1"}, {"tool", "T1"}}},
 		{core.FormatAzure, oaTextBody, []call{{"system", "SYS"}, {"user", "U1"}, {"user", "U2"}, {"assistant", "A1"}, {"tool", "T1"}}},
-		{core.FormatAnthropic, anTextBody, []call{{"system", "SYS1"}, {"system", "SYS2"}, {"user", "U1"}, {"assistant", "A1"}, {"tool", "T1"}, {"tool", "T2"}, {"user", "DOC"}, {"user", "U2"}}},
+		{core.FormatAnthropic, anTextBody, []call{{"system", "SYS1"}, {"system", "SYS2"}, {"user", "U1"}, {"assistant", "A1"}, {"tool", "T1"}, {"tool", "T2"}, {"document", "DOC"}, {"user", "U2"}}},
 		{core.FormatAnthropic, `{"system":"S","messages":[{"role":"user","content":"U"}]}`, []call{{"system", "S"}, {"user", "U"}}},
 		{core.FormatOpenAI, `{"prompt":["P1","P2"]}`, []call{{"user", "P1"}, {"user", "P2"}}},
 		{core.FormatOpenAI, `{"input":"E1"}`, []call{{"user", "E1"}}},
