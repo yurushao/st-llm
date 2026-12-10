@@ -172,6 +172,8 @@ table.t { width: 100%; border-collapse: collapse; }
 .t .cell-sub { color: var(--ink-3); font-size: 12px; }
 .t .actions { white-space: nowrap; text-align: right; }
 .t td.narrow { max-width: 220px; }
+.t td.addr { max-width: 220px; }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t td.clip { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t th:first-child, .t td:first-child { padding-left: 16px; } .t th:last-child, .t td:last-child { padding-right: 16px; }
 .t tr.grouprow td { background: var(--surface); padding-top: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line-strong); max-width: none; }
@@ -229,6 +231,21 @@ table.t { width: 100%; border-collapse: collapse; }
 .bar-val { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 500; }
 .bar-track { height: 6px; }
 .bar-fill { height: 100%; background: var(--series); border-radius: 0 3px 3px 0; min-width: 2px; }
+.health { display: flex; flex-wrap: wrap; align-items: stretch; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.health-t { display: flex; align-items: center; padding: 9px 16px; font-weight: 600; border-right: 1px solid var(--line); background: var(--surface-2); white-space: nowrap; }
+.hs { display: flex; align-items: center; gap: 8px; padding: 9px 16px; color: var(--ink); border-right: 1px solid var(--line); white-space: nowrap; min-width: 0; flex: 1 1 auto; }
+.hs:last-child { border-right: 0; }
+.hs:hover { background: var(--surface-2); text-decoration: none; }
+.hs:focus-visible { outline-offset: -2px; }
+.hs-l { color: var(--ink-2); font-size: 12px; }
+.hs-v { font-weight: 500; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+.qslist { list-style: none; margin: 0; padding: 0; display: grid; }
+.qs { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 11px 16px; border-bottom: 1px solid var(--line); }
+.qs:last-child { border-bottom: 0; }
+.qs-n { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; font-size: 12px; background: var(--surface-3); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.qs.done .qs-n { background: var(--ok-soft); color: var(--ok); }
+.qs-t { font-weight: 500; }
+.qs.done .qs-t { color: var(--ink-2); }
 
 /* ---------- overlays ---------- */
 .scrim { position: fixed; inset: 0; background: rgba(10,18,24,.45); z-index: 40; display: flex; }
@@ -257,6 +274,7 @@ table.t { width: 100%; border-collapse: collapse; }
 .mb-row.w3 { grid-template-columns: minmax(0, 1fr) 150px auto; }
 .mb-row.al { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
 .mb-row .inline > .in { flex: 1; }
+.mb-row.perm { grid-template-columns: minmax(0, 150px) 92px minmax(0, 1fr) auto; }
 .who-btn { all: unset; box-sizing: border-box; display: grid; gap: 1px; width: 100%; min-width: 0; cursor: pointer; border-radius: 4px; padding: 3px 5px; margin: -3px -5px; }
 .who-btn:hover { background: var(--side-active); }
 .who-btn:focus-visible { outline: 2px solid var(--side-mark); outline-offset: 1px; }
@@ -332,7 +350,9 @@ a.btn:hover { text-decoration: none; }
   .kv { grid-template-columns: minmax(0, 1fr); gap: 2px; } .kv dd { margin-bottom: 8px; }
   .top .hide-s { display: none; }
   .top-team .in { width: 130px; }
-  .mb-row.w3, .mb-row.al { grid-template-columns: minmax(0, 1fr) auto; }
+  .mb-row.w3, .mb-row.al, .mb-row.perm { grid-template-columns: minmax(0, 1fr) auto; }
+  .qs { grid-template-columns: 24px minmax(0, 1fr); }
+  .qs > .btn { grid-column: 2; justify-self: start; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -413,6 +433,7 @@ const ICONS = {
   routing: ['M2 4h3.500l5 8H14M2 12h3.500l1.300-2.100M9.200 6.100L10.500 4H14', 'M12 2l2 2-2 2M12 10l2 2-2 2'],
   credentials: ['M3 7h10v7H3z', 'M5.500 7V4.750a2.500 2.500 0 0 1 5 0V7', 'M8 10v1.500'],
   projects: ['M2 4.500h4l1.500 1.500H14v7.500H2z', 'M2 4.500V3h4'],
+  mcp: ['M5.500 1.500v3.500M10.500 1.500v3.500', 'M3.500 5h9v2.500a4.500 4.500 0 0 1-9 0z', 'M8 12v2.500'],
 };
 function icon(name) {
   return sv('svg', { class: 'ico', viewBox: '0 0 16 16', 'aria-hidden': 'true' }, (ICONS[name] || []).map(d => sv('path', { d })));
@@ -509,6 +530,8 @@ const ACTIONS = {
   'budget.new': '创建预算模板', 'budget.update': '修改预算模板', 'budget.delete': '删除预算模板',
   'model.new': '添加模型', 'model.update': '修改模型', 'model.delete': '删除模型', 'model.block': '禁用模型部署', 'model.unblock': '启用模型部署', 'config.reload': '重载配置',
   'settings.update': '修改系统设置', 'sso.login': '企业账号登录',
+  'mcp_server.create': '添加 MCP 服务', 'mcp_server.update': '修改 MCP 服务', 'mcp_server.delete': '删除 MCP 服务', 'mcp_server.probe': '探测 MCP 服务',
+  'mcp_toolset.create': '创建 MCP 工具集', 'mcp_toolset.update': '修改 MCP 工具集', 'mcp_toolset.delete': '删除 MCP 工具集',
 };
 function shortHash(s) { s = String(s || ''); return s.length > 14 ? s.slice(0, 12) + '…' : s; }
 function badge(text, cls) { return h('span', { class: 'badge ' + (cls || '') }, text); }
@@ -1029,10 +1052,11 @@ const PAGES = [
   { id: 'customers', title: '终端客户', icon: 'customers', render: pageCustomers },
   { id: 'budgets', title: '预算模板', icon: 'budgets', render: pageBudgets },
   { id: 'tags', title: '标签', icon: 'tags', render: pageTags },
-  { id: 'models', title: '模型', icon: 'models', render: pageModels, sec: '模型' },
+  { id: 'models', title: '模型', icon: 'models', render: pageModels, sec: '模型与工具' },
   { id: 'groups', title: '模型访问组', icon: 'groups', render: pageGroups },
   { id: 'credentials', title: '凭据', icon: 'credentials', render: pageCredentials },
   { id: 'routing', title: '路由与回退', icon: 'routing', render: pageRouting },
+  { id: 'mcp', title: 'MCP 服务', icon: 'mcp', render: pageMCP },
   { id: 'logs', title: '调用日志', icon: 'logs', render: pageLogs, sec: '观测', ta: true },
   { id: 'sessions', title: '会话', icon: 'sessions', render: pageSessions, ta: true },
   { id: 'audit', title: '审计日志', icon: 'audit', render: pageAudit },
@@ -1432,6 +1456,43 @@ function barList(rows, label, emptyText) {
       h('div', { class: 'bar-track' }, fill));
   }));
 }
+// Compact health strip from /admin/status: database, Redis (when configured), the billing recorder, upstream
+// deployments and MCP upstreams. Each state is carried by text and by the marker's shape, not by colour alone.
+function healthStrip(st) {
+  const rec = st.recorder || {}, deps = st.deployments || [], cooling = deps.filter(d => !d.Healthy).length;
+  const mcp = st.mcp || {}, ms = mcp.servers || [], mbad = ms.filter(s => s.status === 'unhealthy').length, mnew = ms.filter(s => s.status === 'unknown').length;
+  const LEVEL = { ok: '正常', warn: '需关注', bad: '异常' };
+  const item = (level, label, value, href, title) => h('a', { class: 'hs', href, title: title || null },
+    h('span', { class: 'dot' + (level === 'ok' ? '' : ' ' + level), 'aria-hidden': 'true' }), h('span', { class: 'hs-l' }, label), h('span', { class: 'hs-v' }, value), h('span', { class: 'sr' }, '（' + LEVEL[level] + '）'));
+  const items = [item(st.db_ok ? 'ok' : 'bad', '数据库', st.db_ok ? '连接正常' : '连接异常', '#/system')];
+  if (st.redis && st.redis.configured) items.push(item(st.redis.ok ? 'ok' : 'bad', 'Redis', st.redis.ok ? '连接正常' : '无法连接', '#/system', '限流与缓存的共享后端'));
+  const errAt = validTime(rec.last_error_at), recentErr = !!(rec.last_error && errAt && Date.now() - errAt.getTime() < 600e3);
+  const spool = rec.spool_files || 0;
+  items.push(item(rec.dropped ? 'bad' : spool || recentErr ? 'warn' : 'ok', '日志写入',
+    rec.dropped ? '已丢失 ' + fmtInt(rec.dropped) + ' 条' : spool ? '磁盘暂存 ' + fmtInt(spool) + ' 个文件' : recentErr ? '最近有写入错误' : rec.queued ? '队列 ' + fmtInt(rec.queued) + ' 条' : '无积压',
+    '#/system', '调用记录写入数据库的队列与磁盘缓冲'));
+  items.push(item(!deps.length ? 'warn' : cooling === deps.length ? 'bad' : cooling ? 'warn' : 'ok', '上游部署',
+    !deps.length ? '尚未配置' : cooling ? cooling + ' / ' + deps.length + ' 冷却中' : deps.length + ' 个全部健康', '#/models'));
+  if (mcp.enabled && ms.length) items.push(item(mbad === ms.length ? 'bad' : mbad ? 'warn' : 'ok', 'MCP 上游',
+    mbad ? mbad + ' / ' + ms.length + ' 异常' : ms.length + ' 个' + (mnew ? '，' + mnew + ' 个尚未连接' : '全部正常'), '#/mcp'));
+  return h('section', { class: 'health', 'aria-label': '系统健康' }, h('h2', { class: 'health-t', style: 'font-size:13px' }, '系统健康'), items);
+}
+// First-run guide, shown while the gateway has no model deployment or no API key.
+function quickStart(st, keys) {
+  const hasModel = (st.deployments || []).length > 0, hasKey = keys.length > 0;
+  const mcpN = ((st.mcp || {}).servers || []).length;
+  const step = (n, done, title, desc, href, text, primary) => h('li', { class: 'qs' + (done ? ' done' : '') },
+    h('span', { class: 'qs-n', 'aria-hidden': 'true' }, done ? '✓' : String(n)),
+    h('div', null, h('div', { class: 'qs-t' }, title, done ? h('span', { class: 'sr' }, '（已完成）') : null), h('div', { class: 'sub' }, desc)),
+    h('a', { class: 'btn' + (primary ? ' primary' : ''), href }, text));
+  return h('section', { class: 'panel', 'aria-label': '快速开始' },
+    h('div', { class: 'panel-h' }, h('h2', null, '快速开始'), h('span', { class: 'sub' }, '完成前两步后，应用即可通过网关调用模型；这个面板随后会自动隐藏')),
+    h('ol', { class: 'qslist' },
+      step(1, hasModel, '添加模型', hasModel ? '已配置 ' + st.deployments.length + ' 个上游部署' : '接入一个模型厂商或私有化部署：填写厂商、模型名称与密钥', '#/models', hasModel ? '管理模型' : '添加模型', !hasModel),
+      step(2, hasKey, '创建 API 密钥', hasKey ? '已有 ' + fmtInt(keys.length) + ' 把密钥' : '为应用签发虚拟密钥，可限定模型、预算与限流；厂商密钥只留在网关', '#/keys', hasKey ? '管理密钥' : '创建密钥', hasModel && !hasKey),
+      step(3, false, '发起第一次调用', '把 OpenAI SDK 或 Claude Code 的地址指向网关，用上一步的密钥调用', '#/system', '查看接入示例'),
+      (st.mcp || {}).enabled ? step(4, mcpN > 0, '接入 MCP 工具（可选）', mcpN ? '已接入 ' + mcpN + ' 个 MCP 服务' : '把内部 MCP 服务聚合到网关的 /mcp，按密钥授权并记录每次工具调用', '#/mcp', mcpN ? '管理 MCP 服务' : '添加 MCP 服务') : null));
+}
 async function pageOverview(root, params, alive) {
   const RANGES = [['today', '今天', 1], ['7d', '近 7 天', 7], ['30d', '近 30 天', 30]];
   let range = '7d';
@@ -1465,6 +1526,11 @@ async function pageOverview(root, params, alive) {
     if (val(5)) applyStatus(val(5));
     const teams = val(6) || [], keys = val(7) || [];
     clear(body);
+    // system health strip and, on a gateway that has no model or no key yet, the quick-start steps
+    if (val(5) && !S.ta) {
+      body.appendChild(healthStrip(val(5)));
+      if (!(val(5).deployments || []).length || (res[7].status === 'fulfilled' && !keys.length)) body.appendChild(quickStart(val(5), keys));
+    }
 
     // KPI tiles
     if (!val(0)) body.appendChild(h('div', { class: 'panel' }, stateBox('err', '统计数据加载失败', errOf(0), h('button', { class: 'btn', type: 'button', onclick: load }, '重试'))));
@@ -1628,6 +1694,9 @@ async function keyDetail(ref, row, teams) {
   const chips = (list, empty) => list && list.length ? list.map(x => h('span', { class: 'chip wide', title: x }, x)) : empty;
   const windows = Array.isArray(k.budget_limits) ? k.budget_limits : [], aliases = aliasCfg(k.aliases);
   const lb = k.litellm_budget_table;
+  // MCP permissions: shown as stored at once, then with server and toolset names once the catalog arrives
+  const mcpBox = h('div', null, mcpPermSummary(k.object_permission, null));
+  if (!S.ta && mcpPermCfg(k.object_permission)) mcpCatalog().then(cat => { if (cat && mcpBox.isConnected) mount(mcpBox, mcpPermSummary(k.object_permission, cat)); }).catch(() => {});
   mount(body,
     gone ? h('div', { class: 'callout bad', role: 'status', style: 'margin:0 0 14px' }, '这把密钥已被删除' + (validTime(k.deleted_at) ? '（' + fmtTime(k.deleted_at) + (k.deleted_by ? '，操作者 ' + (k.deleted_by === 'master' ? '主密钥' : k.deleted_by) : '') + '）' : '') + '，不能再用于调用。下面是删除前的最后状态，仅供追溯。') : null,
     kvList([
@@ -1651,6 +1720,7 @@ async function keyDetail(ref, row, teams) {
     windows.length ? windowsTable(windows) : h('p', { class: 'sub' }, '没有设置多窗口预算。'),
     h('div', { class: 'kv-sec' }, '模型别名'),
     aliases ? [aliasTable(aliases), h('p', { class: 'sub', style: 'margin-top:8px' }, ALIAS_HINT)] : h('p', { class: 'sub' }, '没有设置模型别名。'),
+    mcpPermCfg(k.object_permission) ? [h('div', { class: 'kv-sec' }, 'MCP 权限'), mcpBox] : null,
     h('p', { style: 'margin-top:14px' }, h('a', { href: '#/logs?api_key=' + encodeURIComponent(k.token || ref) }, '查看这把密钥的调用日志')));
 }
 async function keyForm(k, onDone) {
@@ -1669,6 +1739,9 @@ async function keyForm(k, onDone) {
   if (k.team_id && !teams.some(t => t.team_id === k.team_id)) { team.appendChild(h('option', { value: k.team_id }, k.team_id)); team.value = k.team_id; }
   if (ta) team.disabled = true;
   const projects = await allProjects().catch(() => []);
+  // MCP permissions (object_permission): global administrators only; absent when the MCP gateway is off
+  const mcpCat = ta ? null : await mcpCatalog().catch(() => null);
+  const mcpPerm = mcpCat ? mcpPermEditor(k.object_permission, mcpCat) : null;
   const project = sel([], '');
   const fillProjects = () => {
     const mine = projects.filter(p => p.team_id === team.value);
@@ -1738,6 +1811,8 @@ async function keyForm(k, onDone) {
       field('IP 白名单', ips, null, true),
       ta ? null : field('安全护栏', gbox, '默认启用的护栏始终生效；这里选择额外为这把密钥开启的护栏', true),
       S.isMaster ? field('角色', role, '管理员与只读角色的密钥可以登录本控制台', true) : null,
+      mcpPerm ? h('h3', null, 'MCP 权限') : null,
+      mcpPerm ? field('可用的 MCP 服务与工具', mcpPerm.el, '密钥与所属团队、组织的 MCP 权限同时生效（取交集）；都未设置时只能使用“所有密钥可用”的服务', true) : null,
       h('h3', null, '高级'),
       edit ? null : field('自定义密钥', custom, null, true),
       field('元数据（JSON）', meta, '附加到这把密钥的自定义信息', true),
@@ -1753,6 +1828,7 @@ async function keyForm(k, onDone) {
         soft_budget: numVal(soft), budget_id: tpl.value || null, budget_limits: windows.get(), aliases: aliases.get(),
       };
       if (S.isMaster) next.role = role.value;
+      if (mcpPerm) next.object_permission = mcpPerm.get();
       // fields a team administrator is not allowed to send (the gateway refuses them by name)
       if (ta) { delete next.cn_only; delete next.guardrails; delete next.model_max_budget; delete next.soft_budget; delete next.budget_id; delete next.budget_limits; delete next.aliases; }
       let body;
@@ -1760,7 +1836,9 @@ async function keyForm(k, onDone) {
         body = changed(next, { key_alias: k.key_alias || '', team_id: k.team_id || '', user_id: k.user_id || '', models: k.models || [], max_budget: k.max_budget == null ? null : k.max_budget,
           budget_duration: k.budget_duration || '', rpm_limit: k.rpm_limit || 0, tpm_limit: k.tpm_limit || 0, max_parallel_requests: k.max_parallel_requests || 0,
           allowed_ips: k.allowed_ips || [], cn_only: !!k.cn_only, guardrails: k.guardrails || [], metadata: k.metadata || {}, role: k.role || 'user', model_max_budget: normMB(k.model_max_budget),
-          soft_budget: k.soft_budget == null ? null : k.soft_budget, budget_id: k.budget_id || null, budget_limits: windowsCfg(k.budget_limits), aliases: aliasCfg(k.aliases) });
+          soft_budget: k.soft_budget == null ? null : k.soft_budget, budget_id: k.budget_id || null, budget_limits: windowsCfg(k.budget_limits), aliases: aliasCfg(k.aliases),
+          object_permission: k.object_permission || null });
+        if (body.object_permission !== undefined && JSON.stringify(mcpPermCfg(body.object_permission)) === JSON.stringify(mcpPermCfg(k.object_permission))) delete body.object_permission;
       } else {
         body = {};
         for (const f in next) { const v = next[f]; if (v === '' || v === 0 || v === null || v === false || (Array.isArray(v) && !v.length) || (f === 'metadata' && !metaV) || (f === 'role' && v === 'user') || (f === 'model_max_budget' && !Object.keys(v).length)) continue; body[f] = v; }
@@ -1824,6 +1902,8 @@ async function teamForm(t, onDone, oaOrg) {
   try { [groups, agroups, orgs] = await Promise.all([modelGroups(), accessGroups(), S.ta ? [] : allOrgs()]); } catch (e) { return fail(e); }
   const edit = !!t && !t._new; // _new: a new team with preset values
   t = t || {};
+  const mcpCat = S.ta ? null : await mcpCatalog().catch(() => null);
+  const mcpPerm = mcpCat ? mcpPermEditor(t.object_permission, mcpCat) : null;
   if (oaOrg && Array.isArray(oaOrg.models) && oaOrg.models.length) groups = oaOrg.models;
   // A team administrator edits only the settings a global administrator delegated (caller_edit_access); an
   // organization administrator creating a team may set the fields the gateway accepts from it.
@@ -1862,6 +1942,8 @@ async function teamForm(t, onDone, oaOrg) {
       can('budget_limits') ? field('多窗口预算', windows.el, '多个周期的预算同时生效，与上面的预算上限叠加；最多 8 个窗口，周期不能重复', true) : null,
       can('model_aliases') ? field('模型别名', aliases.el, ALIAS_HINT, true) : null,
       can('cn_only') ? field('数据驻留', cn, null, true) : null, can('blocked') ? field('状态', blocked, null, true) : null,
+      mcpPerm ? h('h3', null, 'MCP 权限') : null,
+      mcpPerm ? field('团队可用的 MCP 服务与工具', mcpPerm.el, '对团队下所有密钥生效；密钥自己的 MCP 权限只能在此范围内进一步收窄', true) : null,
       can('metadata') ? field('元数据（JSON）', meta, null, true) : null,
     ],
     onSubmit: async () => {
@@ -1871,10 +1953,13 @@ async function teamForm(t, onDone, oaOrg) {
         organization_id: org.value || null, soft_budget: numVal(soft), budget_limits: windows.get(), model_aliases: aliases.get() };
       const next = {};
       for (const f in all) if (can(f)) next[f] = all[f];
+      const perm = mcpPerm ? mcpPerm.get() : undefined;
+      const permChanged = mcpPerm && JSON.stringify(mcpPermCfg(perm)) !== JSON.stringify(mcpPermCfg(t.object_permission));
       if (edit) {
         const body = changed(next, { team_alias: t.team_alias || '', models: t.models || [], max_budget: t.max_budget == null ? null : t.max_budget, budget_duration: t.budget_duration || '',
           rpm_limit: t.rpm_limit || 0, tpm_limit: t.tpm_limit || 0, cn_only: !!t.cn_only, blocked: !!t.blocked, metadata: t.metadata || {},
           organization_id: t.organization_id || null, soft_budget: t.soft_budget == null ? null : t.soft_budget, budget_limits: windowsCfg(t.budget_limits), model_aliases: aliasCfg(t.model_aliases) });
+        if (permChanged) body.object_permission = perm;
         if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
         body.team_id = t.team_id;
         await POST('/team/update', body);
@@ -1884,6 +1969,7 @@ async function teamForm(t, onDone, oaOrg) {
         ['max_budget', 'organization_id', 'soft_budget', 'budget_limits', 'model_aliases'].forEach(f => { if (next[f] == null) delete next[f]; });
         if (oaOrg) { next.organization_id = oaOrg.organization_id; if (!metaV) delete next.metadata; ['rpm_limit', 'tpm_limit'].forEach(f => { if (!next[f]) delete next[f]; }); }
         if (id.value.trim()) next.team_id = id.value.trim();
+        if (perm) next.object_permission = perm;
         await POST('/team/new', next);
         toast('已创建团队');
       }
@@ -2078,6 +2164,8 @@ async function orgForm(o, onDone) {
   try { groups = await modelGroups(); } catch (e) { return fail(e); }
   const edit = !!o;
   o = o || {};
+  const mcpCat = await mcpCatalog().catch(() => null);
+  const mcpPerm = mcpCat ? mcpPermEditor(o.object_permission, mcpCat) : null;
   const id = inp({ value: o.organization_id || '', disabled: edit, placeholder: '留空自动生成，如 org-east', maxlength: '128' });
   const alias = inp({ value: o.organization_alias || '', maxlength: '128', placeholder: '例如：华东事业部' });
   const picker = modelPicker(groups, o.models, null);
@@ -2100,17 +2188,22 @@ async function orgForm(o, onDone) {
       field('软预算（¥）', soft, '仅用于告警：超过后不会拦截请求', true),
       field('每分钟请求数 RPM', rpm), field('每分钟 Token 数 TPM', tpm),
       field('多窗口预算', windows.el, '多个周期的预算同时生效，与上面的预算上限叠加；最多 8 个窗口，周期不能重复', true),
+      mcpPerm ? h('h3', null, 'MCP 权限') : null,
+      mcpPerm ? field('组织可用的 MCP 服务与工具', mcpPerm.el, '对组织下所有团队与密钥生效；团队和密钥只能在此范围内进一步收窄', true) : null,
       h('h3', null, '其他'),
       field('状态', blocked, null, true),
       field('元数据（JSON）', meta, null, true),
     ],
     onSubmit: async () => {
       const metaV = jsonVal(meta, '元数据');
+      const perm = mcpPerm ? mcpPerm.get() : undefined;
+      const permChanged = mcpPerm && JSON.stringify(mcpPermCfg(perm)) !== JSON.stringify(mcpPermCfg(o.object_permission));
       const next = { organization_alias: alias.value.trim(), models: picker.get(), max_budget: numVal(budget), budget_duration: bdur.value, soft_budget: numVal(soft),
         budget_limits: windows.get(), rpm_limit: numVal(rpm) || 0, tpm_limit: numVal(tpm) || 0, blocked: blocked.box.checked, metadata: metaV || {} };
       if (edit) {
         const body = changed(next, { organization_alias: o.organization_alias || '', models: o.models || [], max_budget: o.max_budget == null ? null : o.max_budget, budget_duration: o.budget_duration || '',
           soft_budget: o.soft_budget == null ? null : o.soft_budget, budget_limits: windowsCfg(o.budget_limits), rpm_limit: o.rpm_limit || 0, tpm_limit: o.tpm_limit || 0, blocked: !!o.blocked, metadata: o.metadata || {} });
+        if (permChanged) body.object_permission = perm;
         if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
         body.organization_id = o.organization_id;
         await POST('/organization/update', body);
@@ -2119,6 +2212,7 @@ async function orgForm(o, onDone) {
         const body = {};
         for (const f in next) { const v = next[f]; if (v === '' || v === 0 || v === null || v === false || (Array.isArray(v) && !v.length) || (f === 'metadata' && !metaV)) continue; body[f] = v; }
         if (id.value.trim()) body.organization_id = id.value.trim();
+        if (perm) body.object_permission = perm;
         await POST('/organization/new', body);
         toast('已创建组织');
       }
@@ -2966,6 +3060,9 @@ async function pageLogs(root, params, alive) {
   const key = sel(keyOpts, params.api_key || '');
   const team = sel([['', '全部团队']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), S.ta ? S.ta.team : (params.team_id || ''), { disabled: !!S.ta });
   const status = sel([['', '全部状态'], ['success', '成功'], ['failure', '失败'], ['blocked', '已拦截'], ['cancelled', '已取消']], params.status || '');
+  const KIND_OPTS = [['', '全部类型'], [MCP_ENDPOINTS, 'MCP（全部）'], ['mcp_tool_call', 'MCP 工具调用'], ['mcp_prompt_get', 'MCP 提示词'], ['mcp_resource_read', 'MCP 资源读取']];
+  if (params.endpoint && !KIND_OPTS.some(o => o[0] === params.endpoint)) KIND_OPTS.push([params.endpoint, params.endpoint]);
+  const kind = sel(KIND_OPTS, params.endpoint || '');
   const rid = inp({ type: 'search', placeholder: '请求 ID 或响应 ID', value: params.request_id || '' });
   const endUser = inp({ type: 'search', placeholder: '客户 ID（user 字段）', value: params.end_user || '' });
   const tagDl = h('datalist', { id: 'dl' + (++uid) });
@@ -2985,7 +3082,9 @@ async function pageLogs(root, params, alive) {
     pageSize: 50,
     columns: [
       { title: '时间', cell: l => validTime(l.start_time) ? h('div', { class: 'num nowrap' }, fmtTime(l.start_time).slice(11), h('div', { class: 'cell-sub' }, fmtTime(l.start_time).slice(0, 10))) : null },
-      { title: '模型', cell: l => [h('div', { class: 'cell-main mono' }, l.model_group || '—'), l.provider ? h('div', { class: 'cell-sub mono' }, l.provider + (l.upstream_model ? '/' + l.upstream_model : '')) : null] },
+      { title: '模型 / 工具', cell: l => MCP_LOG_KIND[l.endpoint]
+        ? [h('div', { class: 'cell-main mono' }, l.model_group || '—'), h('div', { class: 'cell-sub', title: l.upstream_model || '' }, h('span', { class: 'badge plain accent', style: 'margin-right:4px' }, MCP_LOG_KIND[l.endpoint]), h('span', { class: 'mono' }, l.upstream_model || ''))]
+        : [h('div', { class: 'cell-main mono' }, l.model_group || '—'), l.provider ? h('div', { class: 'cell-sub mono' }, l.provider + (l.upstream_model ? '/' + l.upstream_model : '')) : null] },
       { title: '调用方 / 团队', cell: l => [h('div', null, callerName(l)), l.team_id ? h('div', { class: 'cell-sub' }, teamName(teams, l.team_id)) : null] },
       { title: '终端客户', cls: 'clip', cell: l => l.end_user ? h('span', { title: l.end_user }, l.end_user) : null },
       { title: '状态', cell: l => [logStatus(l), l.status !== 'success' && l.http_status ? h('span', { class: 'cell-sub num' }, ' ' + l.http_status) : null] },
@@ -3002,7 +3101,7 @@ async function pageLogs(root, params, alive) {
           hit ? h('span', { class: 'badge plain accent', style: 'margin-right:4px' }, '缓存命中') : null, retries ? h('span', { class: 'badge plain warn' }, '重试 ' + retries + ' 次') : null, l.fallback_from ? h('div', { class: 'cell-sub', title: '原请求模型：' + l.fallback_from }, '回退自 ' + l.fallback_from) : null];
       } },
     ],
-    fetch: (limit, offset) => { const [s, e] = timeRange(); return GET('/spend/logs', { start_date: s, end_date: e, model: model.value, api_key: key.value, team_id: team.value, user_id: userId, status: status.value, request_id: rid.value.trim(), end_user: endUser.value.trim(), tag: tag.value.trim(), session_id: sessionId, project_id: projectId, limit, offset }); },
+    fetch: (limit, offset) => { const [s, e] = timeRange(); return GET('/spend/logs', { start_date: s, end_date: e, model: model.value, api_key: key.value, team_id: team.value, user_id: userId, status: status.value, request_id: rid.value.trim(), end_user: endUser.value.trim(), tag: tag.value.trim(), session_id: sessionId, project_id: projectId, endpoint: kind.value, limit, offset }); },
     onRow: logDetail,
     emptyTitle: '没有符合条件的调用记录', emptyDesc: '调整筛选条件，或等待应用通过网关发起请求。',
   });
@@ -3013,13 +3112,14 @@ async function pageLogs(root, params, alive) {
     if (c && !from.value) { from.value = localInputValue(new Date(Date.now() - 86400e3)); to.value = localInputValue(new Date()); }
     apply();
   });
-  [from, to, model, key, team, status].forEach(x => x.addEventListener('change', apply));
+  [from, to, model, key, team, status, kind].forEach(x => x.addEventListener('change', apply));
   [rid, endUser, tag].forEach(x => x.addEventListener('input', debounce(apply, 350)));
   const reset = h('button', { class: 'btn', type: 'button', onclick: () => { if (location.hash !== '#/logs') location.hash = '#/logs'; else route(); } }, '重置');
   root.appendChild(h('div', { class: 'toolbar' },
     h('label', { class: 'f' }, h('span', null, '时间范围'), rangeSel), fromF, toF,
     h('label', { class: 'f' }, h('span', null, '模型'), model), h('label', { class: 'f' }, h('span', null, '密钥'), key),
     h('label', { class: 'f' }, h('span', null, '团队'), team), h('label', { class: 'f' }, h('span', null, '状态'), status),
+    h('label', { class: 'f' }, h('span', null, '类型'), kind),
     h('label', { class: 'f' }, h('span', null, '终端客户'), endUser), h('label', { class: 'f' }, h('span', null, '标签'), tag, tagDl),
     h('label', { class: 'f w' }, h('span', null, '请求 ID'), rid),
     reset, h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: () => list.reload() }, icon('refresh'), '刷新')));
@@ -3652,6 +3752,639 @@ function credentialForm(c, onDone) {
       if (onDone) onDone();
     },
   });
+}
+
+// ---------- MCP 网关 ----------
+// 上游 MCP 服务、工具 / 提示词 / 资源、工具集，以及密钥 / 团队 / 组织的 MCP 权限（object_permission）。
+// 凭证只能写入：任何接口都不返回，编辑时留空表示保持不变。
+const MCP_STATUS = { healthy: ['正常', 'ok'], unhealthy: ['异常', 'bad'], unknown: ['未连接', ''] };
+const MCP_AUTH = { none: '无', bearer_token: 'Bearer 令牌', api_key: 'API Key 请求头', basic: 'Basic 认证', authorization: '自定义 Authorization', oauth2: 'OAuth 2.0（客户端凭证）' };
+const MCP_TRANSPORT = { http: 'Streamable HTTP', sse: 'HTTP+SSE（旧版）' };
+const MCP_ENDPOINTS = 'mcp_tool_call,mcp_prompt_get,mcp_resource_read';
+const MCP_LOG_KIND = { mcp_tool_call: 'MCP 工具', mcp_prompt_get: 'MCP 提示词', mcp_resource_read: 'MCP 资源' };
+const MCP_KIND = { mcp_tool_permissions: '工具', mcp_prompt_permissions: '提示词', mcp_resource_permissions: '资源' };
+const MCP_OFF = 'MCP 网关未启用（配置文件 mcp_settings.disabled 为 true），或当前身份无权查看。';
+function mcpStatusBadge(s) {
+  if (s.enabled === false) return badge('已停用', 'plain line');
+  const m = MCP_STATUS[s.status] || [s.status || '未知', ''];
+  return badge(m[0], m[1]);
+}
+function mcpServerLabel(s) { return s.alias + (s.server_name && s.server_name !== s.alias ? '（' + s.server_name + '）' : ''); }
+// Servers, access groups and toolsets for the permission editors; null when the MCP gateway is off.
+async function mcpCatalog() {
+  const safe = p => p.catch(e => { if (e.auth) throw e; return null; });
+  const [servers, groups, toolsets] = await Promise.all([safe(GET('/v1/mcp/server')), safe(GET('/v1/mcp/access_groups')), safe(GET('/v1/mcp/toolset'))]);
+  if (!Array.isArray(servers)) return null;
+  return { servers, groups: (groups && groups.access_groups) || [], toolsets: Array.isArray(toolsets) ? toolsets : [] };
+}
+// Generic checkbox list over [{ value, label, title }]; set holds the selected values.
+function pickList(items, set, emptyText) {
+  return h('div', { class: 'pick' }, items.length ? items.map(it => {
+    const c = checkbox(it.label, set.has(it.value), { onchange: e => { e.target.checked ? set.add(it.value) : set.delete(it.value); } });
+    if (it.title) c.title = it.title;
+    return c;
+  }) : h('div', { class: 'pick-empty' }, emptyText));
+}
+// Rows of "name → value". o: { rows: [[name, value]], namePh, valuePh, nameLabel, valueLabel, addText, emptyText, secret }.
+// With secret, the value of an existing row is never shown: an empty value keeps what is stored (get() reports
+// it as the mask the gateway understands as "unchanged").
+function pairEditor(o) {
+  const rows = [];
+  const list = h('div', { class: 'mb' });
+  const empty = h('div', { class: 'hint' }, o.emptyText);
+  function addRow(name, stored) {
+    const r = { stored: !!stored,
+      name: inp({ value: name || '', placeholder: o.namePh, 'aria-label': o.nameLabel, maxlength: '128' }),
+      value: inp({ value: !o.secret && stored ? stored : '', type: o.secret ? 'password' : 'text', autocomplete: o.secret ? 'new-password' : 'off',
+        placeholder: o.secret && stored ? '已保存，留空表示不修改' : o.valuePh, 'aria-label': o.valueLabel }) };
+    r.el = h('div', { class: 'mb-row al' }, r.name, h('span', { class: 'muted', 'aria-hidden': 'true' }, '→'), r.value,
+      h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': '移除这一行', title: '移除', onclick: () => { rows.splice(rows.indexOf(r), 1); r.el.remove(); empty.hidden = rows.length > 0; } }, icon('close')));
+    rows.push(r); list.appendChild(r.el); empty.hidden = true;
+    return r;
+  }
+  (o.rows || []).forEach(p => addRow(p[0], p[1]));
+  const el = h('div', { style: 'display:grid;gap:6px' }, list, empty, h('div', null, h('button', { class: 'btn sm', type: 'button', onclick: () => addRow().name.focus() }, icon('plus'), o.addText)));
+  return { el, get: () => {
+    const out = {};
+    for (const r of rows) {
+      const n = r.name.value.trim(), v = r.value.value;
+      if (!n && !v) continue;
+      if (!n) throw new Error(o.nameLabel + '不能为空');
+      if (Object.prototype.hasOwnProperty.call(out, n)) throw new Error(o.nameLabel + '“' + n + '”重复');
+      if (!v && !(o.secret && r.stored)) throw new Error('请为“' + n + '”填写' + o.valueLabel);
+      out[n] = v || '********';
+    }
+    return out;
+  } };
+}
+
+// object_permission editor (MCP servers / access groups / toolsets / per-tool, per-prompt and per-resource
+// permissions). get() returns the object, or null when nothing is granted (null clears the field).
+function mcpPermCfg(v) {
+  v = v || {};
+  const out = {};
+  ['mcp_servers', 'mcp_access_groups', 'mcp_toolsets'].forEach(f => { if (Array.isArray(v[f]) && v[f].length) out[f] = v[f].slice().sort(); });
+  Object.keys(MCP_KIND).forEach(f => {
+    const m = v[f];
+    if (!m || typeof m !== 'object' || !Object.keys(m).length) return;
+    out[f] = {};
+    Object.keys(m).sort().forEach(k => { out[f][k] = (m[k] || []).slice().sort(); });
+  });
+  return Object.keys(out).length ? out : null;
+}
+function mcpPermEditor(value, cat) {
+  value = value || {};
+  const eq = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+  const findServer = ref => cat.servers.find(s => s.server_id === ref || eq(s.alias, ref) || eq(s.server_name, ref));
+  // Stored entries may name a server by id, alias or name: the entry is kept as written; new picks use the id.
+  const refOf = {};
+  const srvSet = new Set();
+  const lost = [];
+  (value.mcp_servers || []).forEach(ref => { const s = findServer(ref); if (s) { refOf[s.server_id] = ref; srvSet.add(s.server_id); } else { lost.push(ref); srvSet.add(ref); } });
+  const srvPick = pickList(cat.servers.map(s => ({ value: s.server_id, label: mcpServerLabel(s), title: s.description || s.server_id }))
+    .concat(lost.map(ref => ({ value: ref, label: ref + '（服务已不存在）' }))), srvSet, '还没有 MCP 服务，可在“MCP 服务”页面添加');
+  const grpSet = new Set(value.mcp_access_groups || []);
+  const allGroups = [...new Set(cat.groups.concat(value.mcp_access_groups || []))];
+  const grpBox = h('div');
+  const paintGroups = () => mount(grpBox, pickList(allGroups.map(g => ({ value: g, label: g })), grpSet, '没有服务声明访问组，可在下方手动输入'));
+  const grpAdd = inp({ placeholder: '手动添加访问组', 'aria-label': '手动添加 MCP 访问组', maxlength: '128' });
+  const doAddGroup = () => { listVal(grpAdd).forEach(g => { if (!allGroups.includes(g)) allGroups.push(g); grpSet.add(g); }); grpAdd.value = ''; paintGroups(); };
+  grpAdd.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doAddGroup(); } });
+  paintGroups();
+  const tsSet = new Set(value.mcp_toolsets || []);
+  const tsLost = (value.mcp_toolsets || []).filter(id => !cat.toolsets.some(t => t.toolset_id === id));
+  const tsPick = pickList(cat.toolsets.map(t => ({ value: t.toolset_id, label: t.toolset_name, title: (t.tools || []).length + ' 个工具' }))
+    .concat(tsLost.map(id => ({ value: id, label: id + '（工具集已不存在）' }))), tsSet, '还没有工具集，可在“MCP 服务 → 工具集”中创建');
+
+  // fine-grained rows: server + kind + names
+  const rows = [];
+  const rowList = h('div', { class: 'mb' });
+  const rowEmpty = h('div', { class: 'hint' }, '未设置。授予整个服务时，它的全部工具、提示词和资源都可用；在这里可以收窄到指定的条目。');
+  const srvOpts = () => [['', '选择服务']].concat(cat.servers.map(s => [s.server_id, s.alias]));
+  const NAME_PH = { mcp_tool_permissions: '工具名，逗号分隔；* 表示全部', mcp_prompt_permissions: '提示词名，逗号分隔；* 表示全部', mcp_resource_permissions: '上游 URI，逗号分隔；末尾 * 按前缀匹配' };
+  function addRow(kind, ref, names) {
+    const s = ref ? findServer(ref) : null;
+    const opts = srvOpts();
+    if (ref && !s) opts.push([ref, ref + '（已不存在）']);
+    const r = { ref: ref || '', srv: sel(opts, s ? s.server_id : (ref || ''), { 'aria-label': 'MCP 服务' }),
+      kind: sel(Object.keys(MCP_KIND).map(k => [k, MCP_KIND[k]]), kind || 'mcp_tool_permissions', { 'aria-label': '授权对象' }),
+      names: inp({ value: (names || []).join(', '), 'aria-label': '名称列表' }) };
+    r.srv.classList.add('mono'); r.names.classList.add('mono');
+    const ph = () => { r.names.placeholder = NAME_PH[r.kind.value]; };
+    r.kind.addEventListener('change', ph); ph();
+    r.el = h('div', { class: 'mb-row perm' }, r.srv, r.kind, r.names,
+      h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': '移除这一行', title: '移除', onclick: () => { rows.splice(rows.indexOf(r), 1); r.el.remove(); rowEmpty.hidden = rows.length > 0; } }, icon('close')));
+    rows.push(r); rowList.appendChild(r.el); rowEmpty.hidden = true;
+    return r;
+  }
+  Object.keys(MCP_KIND).forEach(kind => { const m = value[kind]; if (m && typeof m === 'object') Object.keys(m).sort().forEach(ref => addRow(kind, ref, m[ref] || [])); });
+  const el = h('div', { style: 'display:grid;gap:12px' },
+    h('div', { class: 'field' }, h('div', { class: 'lbl' }, 'MCP 服务'), srvPick, h('div', { class: 'hint' }, '勾选后可使用该服务的全部工具、提示词和资源。标记为“所有密钥可用”的服务无需授权。')),
+    h('div', { class: 'field' }, h('div', { class: 'lbl' }, '访问组'), grpBox, h('div', { class: 'inline' }, grpAdd, h('button', { class: 'btn', type: 'button', onclick: doAddGroup }, '添加')),
+      h('div', { class: 'hint' }, '授予属于这些访问组的全部服务。')),
+    h('div', { class: 'field' }, h('div', { class: 'lbl' }, '工具集'), tsPick, h('div', { class: 'hint' }, '选择工具集后，只有工具集中的工具可用。')),
+    h('div', { class: 'field' }, h('div', { class: 'lbl' }, '按工具 / 提示词 / 资源授权'), rowList, rowEmpty,
+      h('div', null, h('button', { class: 'btn sm', type: 'button', onclick: () => addRow().srv.focus() }, icon('plus'), '添加一行'))));
+  return { el, get: () => {
+    doAddGroup();
+    const out = {};
+    const servers = [...srvSet].map(id => refOf[id] || id);
+    if (servers.length) out.mcp_servers = servers;
+    if (grpSet.size) out.mcp_access_groups = [...grpSet];
+    if (tsSet.size) out.mcp_toolsets = [...tsSet];
+    for (const r of rows) {
+      const names = listVal(r.names), id = r.srv.value;
+      if (!id && !names.length) continue;
+      if (!id) throw new Error('MCP 权限：请为“' + names.join(', ') + '”选择服务');
+      if (!names.length) throw new Error('MCP 权限：请填写' + MCP_KIND[r.kind.value] + '名称，或移除这一行');
+      // keep the reference as it was stored when the row still points at the same server
+      const s = cat.servers.find(x => x.server_id === id);
+      const key = r.ref && findServer(r.ref) === s ? r.ref : id;
+      const m = out[r.kind.value] || (out[r.kind.value] = {});
+      m[key] = [...new Set((m[key] || []).concat(names))];
+    }
+    return Object.keys(out).length ? out : null;
+  } };
+}
+// The read-only rendering of an object_permission for detail drawers.
+function mcpPermSummary(v, cat) {
+  v = mcpPermCfg(v);
+  if (!v) return h('span', { class: 'muted' }, '未设置（只能使用标记为“所有密钥可用”的 MCP 服务）');
+  const name = ref => { const s = cat && cat.servers.find(x => x.server_id === ref); return s ? s.alias : ref; };
+  const chips = list => list.map(x => h('span', { class: 'chip wide', title: x }, x));
+  const tsName = id => { const t = cat && cat.toolsets.find(x => x.toolset_id === id); return t ? t.toolset_name : id; };
+  return h('div', { style: 'display:grid;gap:4px' },
+    v.mcp_servers ? h('div', null, h('span', { class: 'sub' }, '服务 '), chips(v.mcp_servers.map(name))) : null,
+    v.mcp_access_groups ? h('div', null, h('span', { class: 'sub' }, '访问组 '), chips(v.mcp_access_groups)) : null,
+    v.mcp_toolsets ? h('div', null, h('span', { class: 'sub' }, '工具集 '), chips(v.mcp_toolsets.map(tsName))) : null,
+    Object.keys(MCP_KIND).map(k => v[k] ? Object.keys(v[k]).map(ref => h('div', null, h('span', { class: 'sub' }, MCP_KIND[k] + ' · ' + name(ref) + ' '), chips(v[k][ref]))) : null));
+}
+
+async function pageMCP(root, params, alive) {
+  const TABS = [['servers', '服务'], ['tools', '工具与能力'], ['toolsets', '工具集'], ['connect', '接入示例']];
+  let tab = TABS.some(t => t[0] === params.tab) ? params.tab : 'servers';
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'MCP 页面分区' });
+  const actions = h('div', { class: 'inline' });
+  const intro = h('span', { class: 'sub' });
+  const body = h('div', { class: 'grid' });
+  let seq = 0;
+  const INTRO = {
+    servers: '网关把多个上游 MCP 服务聚合到 /mcp 一个入口：工具名加上服务别名前缀，按密钥 / 团队 / 组织授权。',
+    tools: '各服务实际提供的工具、提示词与资源。未暴露的条目对调用方不可见。',
+    toolsets: '工具集是跨服务的一组工具；授予密钥或团队后，它们只能使用工具集中的工具。',
+    connect: '把 MCP 客户端指向网关的 /mcp，并使用虚拟密钥认证。',
+  };
+  async function paint() {
+    const my = ++seq;
+    mount(seg, TABS.map(t => h('button', { type: 'button', 'aria-pressed': String(t[0] === tab), onclick: () => {
+      if (tab === t[0]) return;
+      tab = t[0];
+      history.replaceState(null, '', '#/mcp' + (tab === 'servers' ? '' : '?tab=' + tab));
+      paint();
+    } }, t[1])));
+    intro.textContent = INTRO[tab];
+    clear(actions); clear(body);
+    const ctx = { body, actions, alive: () => alive() && my === seq, go: t => { tab = t; history.replaceState(null, '', '#/mcp' + (t === 'servers' ? '' : '?tab=' + t)); paint(); } };
+    try { await ({ servers: mcpServersTab, tools: mcpToolsTab, toolsets: mcpToolsetsTab, connect: mcpConnectTab })[tab](ctx); }
+    catch (e) { if (!e.auth && ctx.alive()) mount(body, h('div', { class: 'panel' }, stateBox('err', '加载失败', e.status === 404 ? MCP_OFF : e.message, h('button', { class: 'btn', type: 'button', onclick: paint }, '重试')))); }
+  }
+  root.appendChild(h('div', { class: 'toolbar' }, seg, h('span', { class: 'grow' }), actions));
+  root.appendChild(intro);
+  root.appendChild(body);
+  await paint();
+}
+
+async function mcpServersTab(ctx) {
+  let cache = null;
+  const fetchAll = async () => {
+    try { const l = await GET('/v1/mcp/server'); return Array.isArray(l) ? l : []; }
+    catch (e) { if (e.status === 404) throw new Error(MCP_OFF); throw e; }
+  };
+  const list = listView({
+    columns: [
+      { title: '服务', cell: s => [h('div', { class: 'cell-main' }, s.server_name || s.alias), h('div', { class: 'cell-sub mono', title: '工具名前缀：' + s.alias + '-<工具名>' }, s.alias)] },
+      { title: '地址', cls: 'addr', cell: s => [h('div', { class: 'mono ell', title: s.url }, s.url), h('div', { class: 'cell-sub' }, MCP_TRANSPORT[s.transport] || s.transport)] },
+      { title: '上游认证', cell: s => [h('div', { class: 'nowrap' }, MCP_AUTH[s.auth_type] || s.auth_type || '无'),
+        s.auth_type && s.auth_type !== 'none' ? h('div', { class: 'cell-sub' }, s.has_credential ? '凭证已保存' : '未保存凭证') : null] },
+      { title: '可见范围', cell: s => s.allow_all_keys ? badge('所有密钥可用', 'plain accent')
+        : (s.mcp_access_groups || []).length ? [s.mcp_access_groups.slice(0, 2).map(g => h('span', { class: 'chip', title: '访问组：' + g }, g)), s.mcp_access_groups.length > 2 ? h('span', { class: 'muted', title: s.mcp_access_groups.join('\n') }, '+' + (s.mcp_access_groups.length - 2)) : null]
+        : h('span', { class: 'muted nowrap' }, '需单独授权') },
+      { title: '状态', cell: s => { const hl = s.health || {}; return [mcpStatusBadge(s), s.enabled !== false && s.status === 'unhealthy' && hl.last_error ? h('div', { class: 'cell-sub', title: hl.last_error }, validTime(hl.cooldown_until) ? '冷却至 ' + fmtTime(hl.cooldown_until).slice(11) : '最近一次请求失败') : null]; } },
+      { title: '来源', cell: s => s.source === 'config' ? h('span', { class: 'badge plain line', title: '定义在配置文件中，不能在控制台修改' }, '配置文件') : badge('控制台 / 接口', 'plain') },
+      { title: '单次费用', cls: 'r num', cell: s => s.cost_per_call ? fmtCNY(s.cost_per_call, true) : null },
+      { title: '操作', cls: 'actions', cell: s => [
+        S.canWrite && s.enabled !== false ? h('button', { class: 'link', type: 'button', title: '立即连接上游并获取工具列表', onclick: e => probe(s, e.currentTarget) }, '探测') : null,
+        S.canWrite && s.source !== 'config' ? h('button', { class: 'link', type: 'button', onclick: () => mcpServerForm(s, reload) }, '编辑') : null,
+        S.canWrite && s.source !== 'config' ? h('button', { class: 'link danger', type: 'button', onclick: () => del(s) }, '删除') : null] },
+    ],
+    fetch: async (limit, offset) => { if (!cache) cache = await fetchAll(); return { data: cache.slice(offset, offset + limit), total: cache.length }; },
+    onRow: s => mcpServerDetail(s, ctx),
+    emptyTitle: '还没有 MCP 服务',
+    emptyDesc: '添加上游 MCP 服务后，持有虚拟密钥的客户端即可通过网关的 /mcp 使用它们的工具。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => mcpServerForm(null, reload) }, '添加 MCP 服务') : null,
+  });
+  const reload = () => { cache = null; return list.reload(); };
+  mount(ctx.actions, h('a', { class: 'btn', href: '#/logs?endpoint=' + encodeURIComponent(MCP_ENDPOINTS) }, icon('logs'), '调用日志'),
+    h('button', { class: 'btn', type: 'button', onclick: reload }, icon('refresh'), '刷新'),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => mcpServerForm(null, reload) }, icon('plus'), '添加 MCP 服务') : null);
+  ctx.body.appendChild(list.el);
+  async function probe(s, btn) {
+    btn.disabled = true;
+    try {
+      const r = await POST('/v1/mcp/server/' + encodeURIComponent(s.server_id) + '/probe');
+      if (r && r.ok) toast('“' + s.alias + '”连接正常，发现 ' + fmtInt(r.tools) + ' 个工具');
+      else toast('“' + s.alias + '”探测失败：' + ((r && r.error) || '未知错误'), true);
+    } catch (e) { fail(e); }
+    if (ctx.alive()) reload();
+  }
+  async function del(s) {
+    if (!(await confirmDlg({ title: '删除 MCP 服务', message: '确定删除 MCP 服务“' + (s.server_name || s.alias) + '”吗？', detail: '删除后，它的工具立即从所有客户端的工具列表中消失；引用它的权限与工具集条目不会自动清理。', confirmText: '删除', danger: true }))) return;
+    try { await api('DELETE', '/v1/mcp/server/' + encodeURIComponent(s.server_id)); toast('已删除 MCP 服务'); reload(); } catch (e) { fail(e); }
+  }
+  await list.reload();
+}
+function mcpServerDetail(s, ctx) {
+  const hl = s.health || {}, o = s.oauth2 || null;
+  const list = v => (v || []).length ? v.map(x => h('span', { class: 'chip wide', title: x }, x)) : null;
+  const overrides = Object.keys(s.tool_name_to_description || {});
+  openOverlay('drawer', { title: 'MCP 服务详情', wide: true, body: [
+    kvList([
+      ['名称', s.server_name], ['别名（工具名前缀）', h('span', { class: 'mono' }, s.alias)], ['服务 ID', h('span', { class: 'mono' }, s.server_id)],
+      ['描述', s.description], ['地址', h('span', { class: 'mono' }, s.url)], ['传输方式', MCP_TRANSPORT[s.transport] || s.transport],
+      ['来源', s.source === 'config' ? '配置文件（不能在控制台修改）' : '控制台 / 接口'], ['启用', s.enabled === false ? badge('已停用', 'plain line') : badge('已启用', 'ok')],
+      ['创建', validTime(s.created_at) ? fmtTime(s.created_at) + (s.created_by ? '，' + s.created_by : '') : null], ['最近修改', validTime(s.updated_at) ? fmtTime(s.updated_at) : null],
+    ]),
+    h('div', { class: 'kv-sec' }, '连接状态'),
+    kvList([
+      ['状态', mcpStatusBadge(s)], ['连续失败', fmtInt(hl.consecutive_failures) + ' 次'],
+      validTime(hl.cooldown_until) ? ['冷却至', fmtTime(hl.cooldown_until)] : null,
+      hl.last_error ? ['最近错误', h('span', { style: 'color:var(--bad)' }, hl.last_error)] : null,
+      ['最近成功', validTime(hl.last_ok) ? fmtTime(hl.last_ok) : null], ['最近失败', validTime(hl.last_failure) ? fmtTime(hl.last_failure) : null],
+      ['协商的传输 / 协议', hl.negotiated_transport ? h('span', { class: 'mono' }, hl.negotiated_transport + (hl.protocol_version ? ' · ' + hl.protocol_version : '')) : null],
+    ]),
+    h('div', { class: 'kv-sec' }, '上游认证'),
+    kvList([
+      ['认证方式', MCP_AUTH[s.auth_type] || s.auth_type], s.auth_type === 'api_key' ? ['请求头', h('span', { class: 'mono' }, s.auth_header_name || 'X-API-Key')] : null,
+      s.auth_type && s.auth_type !== 'none' ? ['凭证', s.has_credential ? badge('已保存（不可查看）', 'plain') : badge('未保存', 'bad')] : null,
+      o ? ['令牌端点', h('span', { class: 'mono' }, o.token_url)] : null, o ? ['客户端 ID', h('span', { class: 'mono' }, o.client_id)] : null,
+      o ? ['Scope', list(o.scopes)] : null, o && o.audience ? ['Audience', h('span', { class: 'mono' }, o.audience)] : null,
+      o ? ['Resource', o.omit_resource ? '不发送' : h('span', { class: 'mono' }, o.resource || s.url)] : null, o ? ['令牌端点认证', h('span', { class: 'mono' }, o.token_auth_method)] : null,
+      ['静态请求头', Object.keys(s.static_headers || {}).length ? Object.keys(s.static_headers).map(k => h('span', { class: 'chip wide', title: '值已加密保存，不可查看' }, k)) : null],
+      ['调用方可自带的请求头', list(s.extra_headers)],
+    ]),
+    h('div', { class: 'kv-sec' }, '暴露与授权'),
+    kvList([
+      ['可见范围', s.allow_all_keys ? '所有已认证的调用方' : '仅被授权的密钥 / 团队 / 组织'], ['访问组', list(s.mcp_access_groups)],
+      ['只暴露这些工具', list(s.allowed_tools)], ['隐藏这些工具', list(s.disallowed_tools)],
+      ['提示词 / 资源', (s.expose_prompts === false ? '不代理提示词' : '代理提示词') + '，' + (s.expose_resources === false ? '不代理资源' : '代理资源')],
+      ['工具描述覆盖', overrides.length ? overrides.map(k => h('div', null, h('span', { class: 'mono' }, k), '：', s.tool_name_to_description[k])) : null],
+    ]),
+    h('div', { class: 'kv-sec' }, '计费与限制'),
+    kvList([
+      ['单次调用费用', s.cost_per_call ? fmtCNY(s.cost_per_call, true) : '不计费'],
+      ['调用超时', s.timeout ? s.timeout + ' 秒' : '使用全局设置'], ['返回内容上限', s.max_result_kb ? s.max_result_kb + ' KB' : '使用全局设置'],
+    ]),
+    h('p', { class: 'sub', style: 'margin-top:16px' }, h('a', { href: '#/logs?model=' + encodeURIComponent('mcp/' + s.alias) }, '查看这个服务的调用日志')),
+  ] });
+}
+async function mcpServerForm(s, onDone) {
+  const edit = !!s;
+  s = s || { transport: 'http', auth_type: 'none', enabled: true, expose_prompts: true, expose_resources: true };
+  const o = s.oauth2 || {};
+  let groups = [];
+  try { groups = ((await GET('/v1/mcp/access_groups')) || {}).access_groups || []; } catch (e) { if (e.auth) return; }
+  const name = inp({ value: s.server_name || '', maxlength: '128', placeholder: '例如：内部知识库' });
+  const alias = inp({ value: s.alias || '', maxlength: '64', placeholder: '如 kb；留空时取名称' });
+  alias.classList.add('mono');
+  const desc = h('textarea', { class: 'in', rows: '2', maxlength: '4000', placeholder: '可留空' });
+  desc.value = s.description || '';
+  const url = inp({ value: s.url || '', maxlength: '2048', placeholder: 'https://mcp.example.com/mcp' });
+  url.classList.add('mono');
+  const transport = sel([['http', 'Streamable HTTP（自动回退旧版 SSE）'], ['sse', 'HTTP+SSE（旧版）']], s.transport || 'http');
+  const enabled = checkbox('启用这个服务', s.enabled !== false);
+  const authOpts = Object.keys(MCP_AUTH).map(k => [k, MCP_AUTH[k]]);
+  const auth = sel(authOpts, s.auth_type || 'none');
+  const savedHint = edit && s.has_credential ? '已保存，留空表示不修改' : '';
+  const cred = inp({ type: 'password', autocomplete: 'new-password', placeholder: savedHint || '令牌或密钥' });
+  const hdrName = inp({ value: s.auth_header_name || '', maxlength: '128', placeholder: 'X-API-Key' });
+  hdrName.classList.add('mono');
+  const tokenURL = inp({ value: o.token_url || '', maxlength: '2048', placeholder: 'https://auth.example.com/oauth/token' });
+  tokenURL.classList.add('mono');
+  const clientID = inp({ value: o.client_id || '', maxlength: '512' });
+  const clientSecret = inp({ type: 'password', autocomplete: 'new-password', placeholder: edit && o.has_client_secret ? '已保存，留空表示不修改' : '客户端密钥' });
+  const scopes = inp({ value: (o.scopes || []).join(' '), placeholder: '空格分隔，可留空' });
+  const audience = inp({ value: o.audience || '', maxlength: '2048', placeholder: '可留空' });
+  const resource = inp({ value: o.resource || '', maxlength: '2048', placeholder: '留空时使用服务地址' });
+  const omitResource = checkbox('不发送 resource 参数', !!o.omit_resource);
+  const tokenAuth = sel([['client_secret_post', '表单参数（client_secret_post）'], ['client_secret_basic', 'HTTP Basic（client_secret_basic）']], o.token_auth_method || 'client_secret_post');
+  const headers = pairEditor({ rows: Object.keys(s.static_headers || {}).sort().map(k => [k, '********']), secret: true, namePh: '请求头名称', valuePh: '请求头的值',
+    nameLabel: '请求头名称', valueLabel: '请求头的值', addText: '添加请求头', emptyText: '未设置。每次请求上游时附带，值加密保存。' });
+  const extra = inp({ value: (s.extra_headers || []).join(', '), placeholder: '如 x-user-token，逗号分隔' });
+  const allowed = h('textarea', { class: 'in mono', rows: '2', spellcheck: 'false', placeholder: '留空表示暴露全部工具；每行或逗号分隔一个工具名' });
+  allowed.value = (s.allowed_tools || []).join('\n');
+  const disallowed = h('textarea', { class: 'in mono', rows: '2', spellcheck: 'false', placeholder: '这些工具始终不暴露' });
+  disallowed.value = (s.disallowed_tools || []).join('\n');
+  const overrides = pairEditor({ rows: Object.keys(s.tool_name_to_description || {}).sort().map(k => [k, s.tool_name_to_description[k]]), namePh: '工具名', valuePh: '向客户端展示的描述',
+    nameLabel: '工具名', valueLabel: '描述', addText: '添加描述覆盖', emptyText: '未设置。默认原样转发上游的工具描述。' });
+  const prompts = checkbox('代理提示词（prompts）', s.expose_prompts !== false);
+  const resources = checkbox('代理资源（resources）', s.expose_resources !== false);
+  const allKeys = checkbox('所有已认证的调用方都可使用（无需单独授权）', !!s.allow_all_keys);
+  const dl = h('datalist', { id: 'dl' + (++uid) }, groups.map(g => h('option', { value: g })));
+  const agroups = inp({ value: (s.mcp_access_groups || []).join(', '), list: dl.id, placeholder: '如 rd，逗号分隔' });
+  const cost = num({ value: s.cost_per_call || '', step: 'any', placeholder: '不计费' });
+  const timeout = num({ value: s.timeout || '', step: 'any', max: '3600', placeholder: '使用全局设置' });
+  const maxKB = num({ value: s.max_result_kb || '', step: '1', placeholder: '使用全局设置' });
+
+  const fCred = field('凭证', cred, null, true), fHdr = field('请求头名称', hdrName, '默认 X-API-Key', true);
+  const fOAuth = [field('令牌端点（token_url）', tokenURL, '网关用客户端凭证在这里换取访问令牌，并在过期前自动刷新', true), field('客户端 ID', clientID), field('客户端密钥', clientSecret, '加密保存，保存后不再显示'),
+    field('Scope', scopes), field('Audience', audience), field('Resource', resource, '按 MCP 规范默认发送服务地址；个别授权服务器不接受该参数'), field('令牌端点认证方式', tokenAuth),
+    field('兼容性', omitResource, null, true)];
+  const CRED_HINT = { bearer_token: '以 Authorization: Bearer <令牌> 发送', api_key: '作为下面这个请求头的值发送', basic: '填写 用户名:密码，网关负责 Base64 编码', authorization: '作为 Authorization 请求头的完整值发送' };
+  const syncAuth = () => {
+    const t = auth.value;
+    fCred.hidden = t === 'none' || t === 'oauth2';
+    fHdr.hidden = t !== 'api_key';
+    fOAuth.forEach(f => { f.hidden = t !== 'oauth2'; });
+    const hint = fCred.querySelector('.hint') || fCred.appendChild(h('div', { class: 'hint' }));
+    hint.textContent = (CRED_HINT[t] || '') + '。加密保存，保存后不再显示；也可填 os.environ/变量名 引用环境变量';
+  };
+  auth.addEventListener('change', syncAuth); syncAuth();
+
+  formDrawer({
+    title: edit ? '编辑 MCP 服务' : '添加 MCP 服务', saveText: edit ? '保存修改' : '添加服务', wide: true,
+    fields: [
+      h('h3', null, '基本信息'),
+      field('名称', name, '显示用的名称'), field('别名', alias, '工具名前缀：<别名>-<工具名>。只能包含字母、数字和下划线'),
+      field('描述', desc, null, true),
+      field('地址', url, edit ? '查询参数的值以 ******** 显示；不改动地址即保持原值' : '上游 MCP 服务的 URL。保存时与每次连接时都会校验地址，默认拒绝回环与云元数据地址', true),
+      field('传输方式', transport), field('状态', enabled),
+      h('h3', null, '上游认证'),
+      field('认证方式', auth, '网关用这里的凭证访问上游；调用方的虚拟密钥永远不会转发给上游', true),
+      fCred, fHdr, fOAuth,
+      field('静态请求头', headers.el, null, true),
+      field('调用方可自带的请求头', extra, '调用方以 x-mcp-<别名>-<请求头> 传入；authorization 始终允许', true),
+      h('h3', null, '暴露的内容'),
+      field('只暴露这些工具', allowed), field('隐藏这些工具', disallowed),
+      field('提示词与资源', h('div', { style: 'display:grid;gap:6px' }, prompts, resources), '关闭后，该服务的提示词 / 资源对所有调用方（包括管理员）不可见', true),
+      field('工具描述覆盖', overrides.el, '工具描述会进入模型上下文，属于不可信内容；可在这里替换为自己审核过的描述', true),
+      h('h3', null, '授权'),
+      field('可见范围', allKeys, '不勾选时，需要在密钥、团队或组织的“MCP 权限”中授予', true),
+      field('访问组', h('div', null, agroups, dl), '密钥 / 团队通过访问组获得授权', true),
+      h('h3', null, '计费与限制'),
+      field('单次调用费用（¥）', cost, '每次成功的工具调用计入密钥 / 团队预算'), field('调用超时（秒）', timeout),
+      field('返回内容上限（KB）', maxKB, '超过上限的工具返回会被丢弃并替换为错误结果'),
+    ],
+    onSubmit: async () => {
+      const t = auth.value;
+      const body = {
+        server_name: name.value.trim(), alias: alias.value.trim(), description: desc.value.trim() || null, url: url.value.trim(), transport: transport.value,
+        enabled: enabled.box.checked, auth_type: t, extra_headers: listVal(extra), allowed_tools: listVal(allowed), disallowed_tools: listVal(disallowed),
+        mcp_access_groups: listVal(agroups), allow_all_keys: allKeys.box.checked, tool_name_to_description: overrides.get(), static_headers: headers.get(),
+        expose_prompts: prompts.box.checked, expose_resources: resources.box.checked,
+        cost_per_call: numVal(cost) || 0, timeout: numVal(timeout) || 0, max_result_kb: numVal(maxKB) || 0,
+      };
+      if (!body.server_name && !body.alias) throw new Error('请填写名称或别名');
+      if (!body.url) throw new Error('请填写服务地址');
+      if (t === 'api_key') body.auth_header_name = hdrName.value.trim();
+      if (t !== 'none' && t !== 'oauth2') {
+        if (cred.value) body.credentials = { auth_value: cred.value };
+        else if (!(edit && s.has_credential && s.auth_type !== 'oauth2')) throw new Error('请填写凭证');
+      }
+      if (t === 'oauth2') {
+        const oa = { token_url: tokenURL.value.trim(), client_id: clientID.value.trim(), scopes: listVal(scopes), audience: audience.value.trim(),
+          resource: resource.value.trim(), omit_resource: omitResource.box.checked, token_auth_method: tokenAuth.value };
+        if (!oa.token_url || !oa.client_id) throw new Error('OAuth 2.0 需要令牌端点与客户端 ID');
+        if (clientSecret.value) oa.client_secret = clientSecret.value;
+        else if (!(edit && o.has_client_secret)) throw new Error('请填写客户端密钥');
+        body.oauth2 = oa;
+      }
+      if (edit) {
+        body.server_id = s.server_id;
+        await api('PUT', '/v1/mcp/server', body);
+        toast('已保存 MCP 服务');
+      } else {
+        if (!body.alias) delete body.alias;
+        const r = await POST('/v1/mcp/server', body);
+        toast('已添加 MCP 服务“' + ((r && r.alias) || body.alias || body.server_name) + '”');
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+
+async function mcpToolsTab(ctx) {
+  const KINDS = [['tools', '工具'], ['prompts', '提示词'], ['resources', '资源']];
+  let kind = 'tools';
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': '内容类型' });
+  const srvSel = sel([['', '全部服务']], '', { 'aria-label': '按服务筛选' });
+  const search = inp({ type: 'search', placeholder: '按名称或描述筛选', 'aria-label': '按名称或描述筛选' });
+  const out = h('div', { class: 'grid' });
+  let servers = null;
+  const load = async () => {
+    mount(out, h('div', { class: 'panel' }, stateBox('loading', '正在从各 MCP 服务获取列表…')));
+    let data;
+    try { data = await GET('/v1/mcp/tools'); }
+    catch (e) {
+      if (e.auth || !ctx.alive()) return;
+      mount(out, h('div', { class: 'panel' }, stateBox('err', '加载失败', e.status === 404 ? MCP_OFF : e.message, h('button', { class: 'btn', type: 'button', onclick: load }, '重试'))));
+      return;
+    }
+    if (!ctx.alive()) return;
+    servers = (data && data.servers) || [];
+    const cur = srvSel.value;
+    mount(srvSel, [['', '全部服务']].concat(servers.map(s => [s.server_id, s.alias])).map(o => h('option', { value: o[0] }, o[1])));
+    srvSel.value = servers.some(s => s.server_id === cur) ? cur : '';
+    paint();
+  };
+  const exposedCell = (r, what) => r.exposed === false ? h('span', { class: 'badge plain line', title: what }, '未暴露') : badge('已暴露', 'ok');
+  const descCell = r => r.description ? h('span', { title: r.description }, r.description) : null;
+  const COLS = {
+    tools: [
+      { title: '工具', cell: t => [h('div', { class: 'cell-main mono' }, t.tool_name), h('div', { class: 'cell-sub mono', title: '客户端看到的名称' }, t.name)] },
+      { title: '描述', cls: 'clip', cell: descCell },
+      { title: '参数', cell: t => { const p = Object.keys((t.inputSchema && t.inputSchema.properties) || {}); return p.length ? [p.slice(0, 3).map(x => h('span', { class: 'chip', title: x }, x)), p.length > 3 ? h('span', { class: 'muted', title: p.join('\n') }, '+' + (p.length - 3)) : null] : h('span', { class: 'muted' }, '无'); } },
+      { title: '状态', cell: t => exposedCell(t, '被该服务的“只暴露 / 隐藏这些工具”设置排除，对调用方不可见') },
+    ],
+    prompts: [
+      { title: '提示词', cell: p => [h('div', { class: 'cell-main mono' }, p.prompt_name), h('div', { class: 'cell-sub mono', title: '客户端看到的名称' }, p.name)] },
+      { title: '描述', cls: 'clip', cell: descCell },
+      { title: '参数', cell: p => (p.arguments || []).length ? p.arguments.slice(0, 4).map(a => h('span', { class: 'chip', title: (a.description || a.name) + (a.required ? '（必填）' : '') }, a.name + (a.required ? ' *' : ''))) : h('span', { class: 'muted' }, '无') },
+      { title: '状态', cell: p => exposedCell(p, '该服务已关闭提示词代理') },
+    ],
+    resources: [
+      { title: '资源', cell: r => [h('div', { class: 'cell-main' }, r.name || '—'), h('div', { class: 'cell-sub mono', title: '上游的 URI' }, r.upstream_uri || r.upstream_uri_template)] },
+      { title: '网关 URI', cls: 'clip', cell: r => { const u = r.uri || r.uriTemplate; return h('span', { class: 'mono', title: u }, u); } },
+      { title: '类型', cell: r => [r.upstream_uri_template ? h('span', { class: 'badge plain accent', style: 'margin-right:4px' }, '模板') : null, r.mimeType ? h('span', { class: 'mono' }, r.mimeType) : null] },
+      { title: '描述', cls: 'clip', cell: descCell },
+      { title: '状态', cell: r => exposedCell(r, '该服务已关闭资源代理') },
+    ],
+  };
+  function detail(s, r) {
+    const title = { tools: '工具详情', prompts: '提示词详情', resources: '资源详情' }[kind];
+    const schema = kind === 'tools' && r.inputSchema ? JSON.stringify(r.inputSchema, null, 2) : '';
+    openOverlay('drawer', { title, wide: true, body: [
+      kvList([
+        ['服务', h('span', { class: 'mono' }, s.alias)],
+        kind === 'resources' ? ['上游 URI', h('span', { class: 'mono' }, r.upstream_uri || r.upstream_uri_template)] : ['上游名称', h('span', { class: 'mono' }, r.tool_name || r.prompt_name)],
+        [kind === 'resources' ? '网关 URI' : '客户端看到的名称', h('span', { class: 'mono' }, r.uri || r.uriTemplate || r.name)],
+        r.title ? ['标题', r.title] : null, ['描述', r.description], r.upstream_description != null ? ['上游原始描述', [h('div', null, r.upstream_description || '（空）'), h('div', { class: 'cell-sub' }, '已被该服务的“工具描述覆盖”替换，客户端看到的是上面的描述')]] : null, kind === 'resources' ? ['媒体类型', r.mimeType ? h('span', { class: 'mono' }, r.mimeType) : null] : null,
+        kind === 'resources' && r.size != null ? ['大小', fmtBytes(r.size)] : null,
+        ['状态', r.exposed === false ? '未暴露：调用方看不到，也无法使用' : '已暴露给被授权的调用方'],
+      ]),
+      kind === 'prompts' && (r.arguments || []).length ? [h('div', { class: 'kv-sec' }, '参数'), h('div', { class: 'panel' }, buildTable([
+        { title: '名称', cell: a => h('span', { class: 'mono' }, a.name) }, { title: '必填', cell: a => a.required ? '是' : '否' }, { title: '说明', cell: a => a.description }], r.arguments))] : null,
+      schema ? [h('div', { class: 'kv-sec', style: 'display:flex;align-items:center;gap:10px' }, h('span', { style: 'flex:1' }, '参数结构（inputSchema）'), copyBtn(() => schema)), h('pre', { class: 'code', tabindex: '0' }, schema)] : null,
+      r.annotations ? [h('div', { class: 'kv-sec' }, '注解（annotations）'), h('pre', { class: 'code', tabindex: '0' }, JSON.stringify(r.annotations, null, 2))] : null,
+      h('p', { class: 'sub', style: 'margin-top:16px' }, '名称与描述由上游提供，属于不可信内容；这里按原文显示。'),
+    ] });
+  }
+  function paint() {
+    mount(seg, KINDS.map(k => h('button', { type: 'button', 'aria-pressed': String(k[0] === kind), onclick: () => { kind = k[0]; paint(); } }, k[1])));
+    if (!servers) return;
+    if (!servers.length) {
+      mount(out, h('div', { class: 'panel' }, stateBox('empty', '还没有启用的 MCP 服务', '添加并启用上游 MCP 服务后，这里会列出它们提供的工具、提示词与资源。', h('button', { class: 'btn', type: 'button', onclick: () => ctx.go('servers') }, '前往服务列表'))));
+      return;
+    }
+    const q = search.value.trim().toLowerCase();
+    const match = r => !q || [r.tool_name, r.prompt_name, r.name, r.description, r.upstream_uri, r.upstream_uri_template].some(x => x && String(x).toLowerCase().includes(q));
+    const noun = KINDS.find(k => k[0] === kind)[1];
+    const shown = servers.filter(s => !srvSel.value || s.server_id === srvSel.value);
+    mount(out, shown.map(s => {
+      const all = kind === 'tools' ? (s.tools || []) : kind === 'prompts' ? (s.prompts || []) : (s.resources || []).concat(s.resource_templates || []);
+      const rows = all.filter(match);
+      const caps = s.capabilities || {};
+      const has = kind === 'tools' ? true : kind === 'prompts' ? caps.prompts : caps.resources;
+      const content = s.error && !all.length ? stateBox('err', '无法获取列表', s.error)
+        : !has ? stateBox('empty', '该服务没有声明' + noun + '能力')
+        : !all.length ? stateBox('empty', '该服务没有提供' + noun)
+        : !rows.length ? stateBox('empty', '没有符合筛选条件的' + noun)
+        : buildTable(COLS[kind], rows, r => detail(s, r));
+      return h('section', { class: 'panel' },
+        h('div', { class: 'panel-h' }, h('h2', { class: 'mono' }, s.alias), mcpStatusBadge(s), h('span', { class: 'sub' }, all.length + ' 个' + noun + (rows.length !== all.length ? '，显示 ' + rows.length + ' 个' : '')),
+          s.error && all.length ? h('span', { class: 'sub', style: 'color:var(--warn)', title: s.error }, '上游当前不可用，显示的是最近一次获取的列表') : null),
+        content);
+    }));
+  }
+  srvSel.addEventListener('change', paint);
+  search.addEventListener('input', debounce(paint, 200));
+  mount(ctx.actions, h('button', { class: 'btn', type: 'button', onclick: load }, icon('refresh'), '刷新'));
+  ctx.body.appendChild(h('div', { class: 'toolbar' }, seg, h('label', { class: 'f' }, h('span', null, '服务'), srvSel), h('label', { class: 'f w' }, h('span', null, '筛选'), search)));
+  ctx.body.appendChild(out);
+  paint();
+  await load();
+}
+
+async function mcpToolsetsTab(ctx) {
+  let cache = null, cat = null;
+  const srvAlias = id => { const s = cat && cat.servers.find(x => x.server_id === id); return s ? s.alias : id; };
+  const list = listView({
+    columns: [
+      { title: '工具集', cell: t => [h('div', { class: 'cell-main' }, t.toolset_name), h('div', { class: 'cell-sub mono' }, t.toolset_id)] },
+      { title: '描述', cls: 'clip', cell: t => t.description ? h('span', { title: t.description }, t.description) : null },
+      { title: '工具', cell: t => { const tools = t.tools || []; return tools.length ? [tools.slice(0, 3).map(x => { const n = srvAlias(x.server_id) + '-' + x.tool_name; return h('span', { class: 'chip wide', title: n }, n); }),
+        tools.length > 3 ? h('span', { class: 'muted nowrap', title: tools.map(x => srvAlias(x.server_id) + '-' + x.tool_name).join('\n') }, '+' + (tools.length - 3)) : null] : h('span', { class: 'muted' }, '空'); } },
+      { title: '更新时间', cell: t => [h('span', { class: 'num nowrap' }, fmtTime(t.updated_at)), t.created_by ? h('div', { class: 'cell-sub' }, t.created_by) : null] },
+      { title: '操作', cls: 'actions', cell: t => S.canWrite ? [
+        h('button', { class: 'link', type: 'button', onclick: () => mcpToolsetForm(t, cat, reload) }, '编辑'),
+        h('button', { class: 'link danger', type: 'button', onclick: () => del(t) }, '删除')] : null },
+    ],
+    fetch: async (limit, offset) => {
+      if (!cache) {
+        cat = await mcpCatalog();
+        if (!cat) throw new Error(MCP_OFF);
+        cache = cat.toolsets;
+      }
+      return { data: cache.slice(offset, offset + limit), total: cache.length };
+    },
+    emptyTitle: '还没有工具集',
+    emptyDesc: '工具集把若干服务的若干工具组合成一个可授权的单位，例如“只读查询”。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => mcpToolsetForm(null, cat, reload) }, '创建工具集') : null,
+  });
+  const reload = () => { cache = null; return list.reload(); };
+  mount(ctx.actions, h('button', { class: 'btn', type: 'button', onclick: reload }, icon('refresh'), '刷新'),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => mcpToolsetForm(null, cat, reload) }, icon('plus'), '创建工具集') : null);
+  ctx.body.appendChild(list.el);
+  async function del(t) {
+    if (!(await confirmDlg({ title: '删除工具集', message: '确定删除工具集“' + t.toolset_name + '”吗？', detail: '仍引用它的密钥、团队或组织将不再从这个工具集获得任何工具。', confirmText: '删除', danger: true }))) return;
+    try { await api('DELETE', '/v1/mcp/toolset/' + encodeURIComponent(t.toolset_id)); toast('已删除工具集'); reload(); } catch (e) { fail(e); }
+  }
+  await list.reload();
+}
+async function mcpToolsetForm(t, cat, onDone) {
+  const edit = !!t;
+  t = t || {};
+  let servers = [];
+  try { servers = ((await GET('/v1/mcp/tools')) || {}).servers || []; } catch (e) { if (e.auth) return; }
+  const key = (sid, tool) => sid + '\n' + tool;
+  const set = new Set();
+  const known = new Set();
+  servers.forEach(s => (s.tools || []).forEach(x => known.add(key(s.server_id, x.tool_name))));
+  // stored entries may reference a server by alias or name
+  const sidOf = ref => { const s = ((cat && cat.servers) || []).find(x => x.server_id === ref || x.alias === ref || x.server_name === ref); return s ? s.server_id : ref; };
+  const lost = [];
+  (t.tools || []).forEach(x => { const k = key(sidOf(x.server_id), x.tool_name); set.add(k); if (!known.has(k)) lost.push({ k, label: x.server_id + ' / ' + x.tool_name }); });
+  const name = inp({ value: t.toolset_name || '', maxlength: '128', placeholder: '例如：只读查询' });
+  const desc = inp({ value: t.description || '', maxlength: '4000', placeholder: '可留空' });
+  const pick = h('div', { class: 'pick', style: 'max-height:320px' });
+  const box = (k, label, title) => { const c = checkbox(label, set.has(k), { onchange: e => { e.target.checked ? set.add(k) : set.delete(k); } }); if (title) c.title = title; return c; };
+  mount(pick, servers.length || lost.length ? [
+    servers.map(s => [h('div', { class: 'pick-h' }, s.alias + (s.error ? '（上游当前不可用）' : '')),
+      (s.tools || []).length ? s.tools.map(x => box(key(s.server_id, x.tool_name), x.tool_name, x.description || x.tool_name)) : h('div', { class: 'pick-empty' }, '没有可选的工具')]),
+    lost.length ? [h('div', { class: 'pick-h' }, '不在当前工具列表中（保存时保留）'), lost.map(x => box(x.k, x.label))] : null,
+  ] : h('div', { class: 'pick-empty' }, '还没有可选的工具：请先添加并启用 MCP 服务'));
+  formDrawer({
+    title: edit ? '编辑工具集' : '创建工具集', saveText: edit ? '保存修改' : '创建工具集', wide: true,
+    fields: [
+      field('名称', name, null, true), field('描述', desc, null, true),
+      field('工具', pick, '按服务分组；工具名是上游的名称（不含服务前缀）', true),
+    ],
+    onSubmit: async () => {
+      const n = name.value.trim();
+      if (!n) throw new Error('请填写工具集名称');
+      const tools = [...set].map(k => { const i = k.indexOf('\n'); return { server_id: k.slice(0, i), tool_name: k.slice(i + 1) }; });
+      const body = { toolset_name: n, description: desc.value.trim() || null, tools };
+      if (edit) { body.toolset_id = t.toolset_id; await api('PUT', '/v1/mcp/toolset', body); toast('已保存工具集'); }
+      else { await POST('/v1/mcp/toolset', body); toast('已创建工具集'); }
+      if (onDone) onDone();
+    },
+  });
+}
+
+async function mcpConnectTab(ctx) {
+  const origin = location.origin + BASE;
+  const url = origin + '/mcp';
+  let alias = '';
+  try { const l = await GET('/v1/mcp/server'); if (Array.isArray(l) && l.length) alias = (l.find(s => s.enabled !== false) || l[0]).alias; } catch (e) { if (e.auth) return; }
+  if (!ctx.alive()) return;
+  const tool = (alias || '服务别名') + '-工具名';
+  const SNIPPETS = [
+    ['Claude Code', '# 把网关注册为一个远程 MCP 服务（Streamable HTTP）\nclaude mcp add --transport http stllm ' + url + ' \\\n  --header "Authorization: Bearer sk-你的密钥"\n\n# 查看连接状态与工具\nclaude mcp list'],
+    ['Cursor', '// ~/.cursor/mcp.json（或项目内 .cursor/mcp.json）\n{\n  "mcpServers": {\n    "stllm": {\n      "url": "' + url + '",\n      "headers": {\n        "Authorization": "Bearer sk-你的密钥"\n      }\n    }\n  }\n}'],
+    ['MCP Inspector', '# 官方调试工具的命令行模式：列出工具并调用其中一个\nnpx @modelcontextprotocol/inspector --cli ' + url + ' --transport http \\\n  --header "Authorization: Bearer sk-你的密钥" --method tools/list\n\nnpx @modelcontextprotocol/inspector --cli ' + url + ' --transport http \\\n  --header "Authorization: Bearer sk-你的密钥" \\\n  --method tools/call --tool-name ' + tool + ' --tool-arg 参数名=值'],
+    ['curl', '# JSON-RPC over Streamable HTTP：握手后列出工具\ncurl -s ' + url + ' \\\n  -H "Authorization: Bearer sk-你的密钥" \\\n  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \\\n  -d \'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}\'\n\ncurl -s ' + url + ' \\\n  -H "Authorization: Bearer sk-你的密钥" \\\n  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \\\n  -d \'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\''],
+    ['在对话中使用', '# 让网关在 /v1/chat/completions 或 /v1/responses 中代为执行 MCP 工具\ncurl ' + origin + '/v1/chat/completions \\\n  -H "Authorization: Bearer sk-你的密钥" \\\n  -H "Content-Type: application/json" \\\n  -d \'{\n    "model": "模型名称",\n    "messages": [{"role": "user", "content": "帮我查一下……"}],\n    "tools": [{"type": "mcp", "server_url": "litellm_proxy", "require_approval": "never"}]\n  }\''],
+  ];
+  let cur = 0;
+  const pre = h('pre', { class: 'code nowrap', tabindex: '0' });
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': '客户端类型' });
+  const paint = () => {
+    mount(seg, SNIPPETS.map((s, i) => h('button', { type: 'button', 'aria-pressed': String(i === cur), onclick: () => { cur = i; paint(); } }, s[0])));
+    pre.textContent = SNIPPETS[cur][1];
+  };
+  paint();
+  ctx.body.appendChild(h('section', { class: 'panel' },
+    h('div', { class: 'panel-h' }, h('h2', null, '接入示例'), h('span', { class: 'sub' }, '把 sk-你的密钥 替换为在“API 密钥”页面创建的虚拟密钥'), h('span', { class: 'grow' }), seg, copyBtn(() => SNIPPETS[cur][1])),
+    h('div', { class: 'panel-b' }, pre)));
+  ctx.body.appendChild(h('section', { class: 'panel' },
+    h('div', { class: 'panel-h' }, h('h2', null, '接入须知')),
+    h('div', { class: 'panel-b' }, kvList([
+      ['入口地址', [h('span', { class: 'mono' }, url), ' ', copyBtn(() => url, '复制地址')]],
+      ['认证', ['与模型接口相同的虚拟密钥：', h('span', { class: 'mono' }, 'Authorization: Bearer sk-…'), '（也接受 ', h('span', { class: 'mono' }, 'x-litellm-api-key'), ' 请求头）。密钥只能看到被授权的服务，或标记为“所有密钥可用”的服务。']],
+      ['只连接部分服务', [h('span', { class: 'mono' }, origin + '/mcp/' + (alias || '<别名>')), '，多个别名用逗号分隔；或发送请求头 ', h('span', { class: 'mono' }, 'x-mcp-servers'), '。']],
+      ['名称规则', ['工具与提示词：', h('span', { class: 'mono' }, '<别名>-<名称>'), '；资源：', h('span', { class: 'mono' }, 'mcpgw://<别名>/<上游 URI>'), '。']],
+      ['自带上游凭证', ['调用方可用 ', h('span', { class: 'mono' }, 'x-mcp-<别名>-authorization'), ' 请求头为某个服务提供自己的上游凭证；网关的虚拟密钥不会转发给上游。']],
+      ['传输方式', '网关对客户端只提供 Streamable HTTP（单次 JSON 响应），不提供旧版 SSE 入口与 stdio。'],
+    ]))));
 }
 
 // ---------- boot ----------
