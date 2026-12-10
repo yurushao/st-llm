@@ -13,6 +13,11 @@ server:
   # admin_allowed_ips: [10.0.0.0/8]      # 仅允许这些网段访问管理接口与控制台
   # trusted_proxies: [10.0.0.0/8]        # 信任这些反向代理传入的 X-Forwarded-For
   # cors_origins: ["https://chat.example.com"]
+  # 数据面防撞库: 同一来源地址 5 分钟内出示的无效凭证 (无效虚拟密钥 / 无效 JWT) 达到该次数后,
+  # 该地址在 auth_fail_lockout 内直接得到 429 + Retry-After。默认值偏宽松, 避免同一出口 NAT 后的办公室
+  # 因个别配置错误的客户端被整体锁定; 负数关闭。缺少密钥、已禁用/已过期的密钥不计入。IPv6 按 /64 统计。
+  # auth_fail_limit: 100
+  # auth_fail_lockout: 60s
 
 general:
   master_key: os.environ/STLLM_MASTER_KEY     # 主密钥, 至少 16 位
@@ -28,6 +33,19 @@ general:
   usd_to_cny: 7.2                 # 以美元计价的模型按此汇率折算为人民币
   # data_residency: cn_only       # 全局数据不出境: 禁止路由到境外(region: global)的部署
   allow_requests_on_db_unavailable: true   # 数据库短暂不可用时, 已缓存的密钥继续可用
+  # 用户个人预算 (user.max_budget) 的覆盖范围。false (默认, 与 LiteLLM 一致): 只约束该用户的个人密钥;
+  # 归属团队的密钥只受团队预算和成员在团队内的预算 (max_budget_in_team) 约束, 其消费不计入个人消费。
+  # true: 用户名下所有密钥 (含团队密钥) 都计入并受个人预算约束。经 JWT/SSO 认证的身份始终受个人预算约束。
+  # user_budget_applies_to_team_keys: false
+  # 客户 (请求中的 user 字段 / x-litellm-customer-id 头) 首次产生消费时自动建档, 使 /customer/info 能查到其消费。
+  # user 的取值由调用方决定, 因此有上限: 客户总数达到 auto_create_customers_max 后不再自动建档;
+  # 单个密钥每小时最多促成 auto_create_customers_per_key_hourly 个新客户。超出上限的请求照常服务并记入调用日志,
+  # 只是不建客户档案。多副本时总量上限按各副本 30 秒刷新一次的计数执行, 可能略有超出。
+  # auto_create_customers: true
+  # auto_create_customers_max: 100000
+  # auto_create_customers_per_key_hourly: 1000
+  # 每日用量汇总 (日活动/标签/客户报表的数据来源) 的保留天数, 与 log_retention_days 相互独立; 负数 = 永久保留
+  # rollup_retention_days: 400
 
 # 模型列表: 同一个 model_name 配多条即为一个负载均衡组
 # model 格式为 "厂商/上游模型名"。内置厂商: deepseek dashscope(通义) zhipu moonshot volcengine(豆包)
@@ -58,6 +76,14 @@ model_list:
       api_key: os.environ/DASHSCOPE_API_KEY_B
       weight: 1
     model_info: { input_cost_per_mtok: 0.8, output_cost_per_mtok: 2 }
+  # 更多按部署生效的路由参数 (均可选):
+  #   weight: 0                        仅作备份: 只要同组还有权重 > 0 的部署可用就不会被选中
+  #   cooldown_time: 60s               覆盖 router.cooldown_time; 0 = 该部署永不因失败被熔断
+  #   default_api_key_rpm_limit: 60    每个密钥对该模型组的每分钟请求上限 (default_api_key_tpm_limit 同理),
+  #                                    经模型别名的调用计入同一额度
+  #   model_info.allowed_fails: 0      覆盖 router.allowed_fails (0 = 首次失败即熔断)
+  #   model_info.allowed_fails_policy: { TimeoutErrorAllowedFails: 0, RateLimitErrorAllowedFails: 2,
+  #                                      InternalServerErrorAllowedFails: 1, AuthenticationErrorAllowedFails: 0 }
 
   - model_name: glm-4-plus
     params:
@@ -123,6 +149,9 @@ router:
   model_aliases:                     # 让存量应用无需改代码
     gpt-3.5-turbo: deepseek-chat
   # health_check_interval: 5m        # 后台主动探活 (会产生极少量 token 消耗)
+  # timeout_status: 504              # 上游超时返回给客户端的状态码: 504 (默认) 或 408 (LiteLLM 的做法); 主流 SDK 对两者都会自动重试
+  # 单次请求可覆盖的路由参数 (请求体): num_retries (上限 10)、fallbacks、context_window_fallbacks、
+  # content_policy_fallbacks, 也可写在 router_settings_override 对象内。调用方指定的回退模型必须在其密钥的可用模型范围内。
 
 cache:
   enabled: false
@@ -173,3 +202,96 @@ logging:
   #  - { type: file, path: ./data/logs/requests.jsonl, max_size_mb: 100 }     # 供 Filebeat / SLS / ELK 采集
   #  - { type: webhook, url: "http://billing.internal/ingest" }
   #  - { type: langfuse, host: "http://langfuse.internal", public_key: os.environ/LANGFUSE_PK, secret_key: os.environ/LANGFUSE_SK }
+
+# ---------------------------------------------------------------------------------------------------------
+# 企业单点登录 (JWT / OIDC)  —— 默认关闭；配置了 issuers 即启用
+#
+# 1) JWT 令牌直连：业务或员工拿企业身份源 (IdP) 签发的访问令牌 (Authorization: Bearer <JWT>) 直接调用模型接口
+#    和管理接口，无需分发虚拟密钥。令牌映射成的身份与虚拟密钥走同一套管控：团队预算 / 模型 / 限流 / 数据不出境、
+#    用户预算、护栏、调用日志（日志中 user_id = 令牌主体，key_hash = jwt:<签发方哈希>:<用户ID>）。
+# 2) 控制台单点登录：浏览器访问 /sso/login，经 IdP 登录后回到控制台（授权码 + PKCE）。
+#
+# 校验规则（不可关闭）：仅接受 RS256/RS384/RS512、ES256/ES384、PS256、EdDSA 签名的紧凑 JWS；永不接受 alg=none、
+# HS*、JWE、嵌套 JWT、带 jku/x5u/jwk/x5c/crit 头的令牌；iss 必须与配置完全一致；aud 必须命中 audience；
+# 必须有 exp；公钥只从配置的 jwks_uri（或 issuer 的 OIDC 发现文档）获取。虚拟密钥与主密钥不受影响。
+#
+# 身份源说明：任何标准 OIDC 身份源均可（Keycloak、Microsoft Entra ID / Azure AD、Authing、Casdoor、Okta ...）。
+# 钉钉 / 飞书 / 企业微信：本网关不直接对接它们的私有 OAuth 接口，请通过 Keycloak / Authing / Casdoor 等
+# 支持 OIDC 的身份源桥接（这些产品都内置了钉钉、飞书、企业微信的登录连接器），再按下面的方式接入。
+# ---------------------------------------------------------------------------------------------------------
+# jwt_auth:
+#   token_cache_size: 10000              # 已验签令牌的缓存条数上限（按令牌哈希），<0 关闭
+#   token_cache_ttl: 5m                  # 缓存的最长信任时间（且不超过令牌自身的 exp）
+#   issuers:
+#     # ---- 示例一：Keycloak（也适用于 Authing / Casdoor 等标准 OIDC 身份源）----
+#     - name: keycloak
+#       issuer: https://sso.example.com/realms/corp          # 必须与令牌的 iss 完全一致
+#       # jwks_uri: https://sso.example.com/realms/corp/protocol/openid-connect/certs   # 留空则通过 OIDC 发现
+#       audience: [stllm]                                    # 必填。Keycloak 需为客户端添加 Audience Mapper
+#       algorithms: [RS256]                                  # 留空 = RS256 RS384 RS512 ES256 ES384 PS256 EdDSA
+#       leeway: 60s                                          # exp / nbf / iat 的时钟偏差容忍，最大 5m
+#       max_token_lifetime: 24h                              # exp - iat 超过此值的令牌被拒绝
+#       max_token_bytes: 8192
+#       # require_kid: true                                  # 令牌必须带 kid 头
+#       # jwks_cache_ttl: 1h                                 # 公钥缓存时间；过期后后台刷新
+#       # jwks_max_stale: 24h                                # IdP 故障时继续使用上次公钥的最长时间
+#       # jwks_min_refresh_interval: 30s                     # 两次拉取公钥的最小间隔（防未知 kid 洪泛）
+#       # required_scopes: [llm.invoke]
+#       # allowed_clients: [my-app]                          # 限定 azp / client_id
+#       # required_claims:
+#       #   - { claim: email_verified, values: "true" }
+#       # user_id_prefix: "kc:"                              # 多个 issuer 时必须各不相同
+#       claims:
+#         user_id: sub                                       # 也可用 preferred_username / email（仅当用户不可自行修改时）
+#         email: email
+#         teams: groups                                      # 字符串或字符串数组；支持点号路径，如 resource_access.stllm.roles
+#         role: realm_access.roles
+#         # models: llm_models                               # 可选：令牌自带的模型白名单（只能在 defaults.models 内收窄）
+#         # end_user: customer_id                            # 可选：记为每次调用的终端用户（请求体无法覆盖）
+#       teams:
+#         claim_prefix: "/llm/"                              # 只把以此开头的组当作团队并去掉前缀（Keycloak 组路径以 / 开头）
+#         # map: { "/研发中心/平台组": team-platform }        # 显式映射；只配 map 不配 claim_prefix 时，未映射的组一律忽略
+#         # id_prefix: "kc-"
+#         unknown: reject                                    # 团队在网关中不存在时：reject(默认) | ignore | auto_create
+#         # require: true                                    # 默认：配置了 claims.teams 就要求令牌必须落到某个团队
+#         # header: X-Stllm-Team                             # 属于多个团队时由调用方选择（值为团队 ID 或别名）
+#         # auto_create: { models: [deepseek-chat], max_budget: 1000, budget_duration: 1mo }   # 仅 unknown: auto_create
+#       roles:                                               # 只能映射到 admin / viewer；主密钥权限无法通过令牌获得
+#         admin: [stllm-admin]
+#         viewer: [stllm-viewer]
+#         # admin_scopes: [stllm.admin]
+#         default: user                                      # user | viewer
+#       defaults:                                            # 该身份源所有身份的基础限制（没有密钥记录可承载）
+#         models: []                                         # 空 = 不额外限制（仍受团队模型限制）
+#         rpm: 60
+#         # tpm: 200000
+#         # cn_only: true
+#       users:
+#         auto_create: false                                 # 首次出现的用户自动建档（写审计日志），默认关闭
+#         # require: true                                    # 仅允许已在网关建档的用户
+#         # max_budget: 200
+#         # budget_duration: 1mo
+#
+#     # ---- 示例二：Microsoft Entra ID（Azure AD，v2.0 端点，单租户）----
+#     # - name: entra
+#     #   issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
+#     #   audience: ["api://<应用(客户端) ID>"]             # v2 令牌的 aud 可能是 GUID，按实际令牌填写
+#     #   user_id_prefix: "aad:"
+#     #   claims: { user_id: oid, email: preferred_username, teams: groups, role: roles }
+#     #   teams: { map: { "<安全组 Object ID>": team-rd }, unknown: reject }
+#     #   roles: { admin: [Stllm.Admin], viewer: [Stllm.Viewer] }   # 应用角色 (App Roles)
+#     #   required_scopes: [access_as_user]                         # 对应 scp 声明
+#
+#   # ---- 控制台单点登录（授权码 + PKCE）。登录入口：<网关地址>/sso/login ----
+#   sso:
+#     enabled: true
+#     issuer: keycloak                                       # issuers 中的 name；只有一个 issuer 时可省略
+#     client_id: stllm-console
+#     client_secret: os.environ/STLLM_OIDC_CLIENT_SECRET     # 公开客户端可留空（仅 PKCE）
+#     redirect_url: https://llm.example.com/sso/callback     # 必填，须与 IdP 中登记的回调地址一致
+#     scopes: [openid, profile, email]
+#     # token_auth_method: client_secret_basic               # client_secret_basic | client_secret_post | none
+#     session_ttl: 1h                                        # 控制台会话有效期，最长 12h
+#     # session_epoch: "1"                                   # 修改此值可立即吊销所有已签发的控制台会话
+#   # 只有映射为 admin / viewer 的账号可以登录控制台；ID 令牌须包含与上面 claims 相同的声明
+#   # （Keycloak 的 Mapper 请勾选 “Add to ID token”）。
