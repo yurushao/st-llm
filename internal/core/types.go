@@ -39,6 +39,9 @@ const (
 	EndpointSpeech        = "speech"         // POST /audio/speech (binary response)
 	EndpointTranscription = "transcriptions" // POST /audio/transcriptions (multipart request)
 	EndpointMessages      = "messages"       // POST /v1/messages (Anthropic)
+	EndpointResponses     = "responses"      // /responses (OpenAI Responses API; sub-resources via provider.Call.Path)
+	EndpointFiles         = "files"          // /files (multipart upload, list, retrieve, delete, content)
+	EndpointBatches       = "batches"        // /batches (create, list, retrieve, cancel)
 )
 
 // Pricing is expressed per one million tokens, in Currency ("CNY" default, or "USD").
@@ -66,7 +69,7 @@ type Deployment struct {
 	Region        string // RegionCN | RegionGlobal | RegionPrivate
 	Mode          string // Mode*
 
-	Weight        int           // weighted shuffle weight (>=1)
+	Weight        int           // weighted shuffle weight; 0 = backup-only (never picked while a weighted deployment is available)
 	Order         int           // lower is tried first; 0 = unset
 	RPM           int64         // deployment-level requests/minute cap, 0 = unlimited
 	TPM           int64         // deployment-level tokens/minute cap, 0 = unlimited
@@ -82,11 +85,27 @@ type Deployment struct {
 	MaxInputTok   int
 	MaxOutputTok  int
 	Tags          []string
-	Source        string // "config" | "db"
-	SkipTLSVerify bool   // private deployments with self-signed certs
+	AccessGroups  []string // model access groups this deployment belongs to
+	Source        string   // "config" | "db"
+	SkipTLSVerify bool     // private deployments with self-signed certs
 	// Guarded marks deployments whose address came from the admin API: every outbound connection is re-checked
 	// against the SSRF address policy at dial time (defeats DNS rebinding).
 	Guarded bool
+	// ResponsesAPI marks deployments whose upstream natively serves the OpenAI Responses API (/responses).
+	// When false, /v1/responses requests are bridged to Chat Completions / Anthropic Messages.
+	ResponsesAPI bool
+	// KeyRPM / KeyTPM are default per-key limits for this model group: every key (or JWT subject) may send at
+	// most this much per minute to the group, whatever its own limits (LiteLLM: default_api_key_rpm_limit).
+	// The group's limit is the smallest non-zero value among its deployments. 0 = none.
+	KeyRPM, KeyTPM int64
+	// CooldownTime overrides the router-wide cooldown when HasCooldownTime is set; 0 then means "never
+	// cooled down for failures".
+	CooldownTime    time.Duration
+	HasCooldownTime bool
+	// AllowedFails overrides the router-wide allowed_fails: key "" for every failure class, or per class
+	// ("timeout", "server", "rate_limit", "auth", ...). A class present here cools the deployment down
+	// once its failures in the window exceed the value (0 = on the first failure). nil = router defaults.
+	AllowedFails map[string]int
 }
 
 // Usage is the normalized token usage of one request.
@@ -154,6 +173,16 @@ type KeyRecord struct {
 	CreatedAt      time.Time      `json:"created_at"`
 	CreatedBy      string         `json:"created_by"`
 	LastUsedAt     *time.Time     `json:"last_used_at"`
+	// ModelMaxBudget limits what the key may spend per model group (LiteLLM: model_max_budget), in addition
+	// to every other budget. nil = no per-model limits.
+	ModelMaxBudget map[string]ModelBudget `json:"model_max_budget"`
+}
+
+// ModelBudget is one per-model limit of a key: at most BudgetLimit (CNY) per TimePeriod ("1d", "30d", ...;
+// empty = no window, the limit covers the key's whole lifetime).
+type ModelBudget struct {
+	BudgetLimit float64 `json:"budget_limit" yaml:"budget_limit"`
+	TimePeriod  string  `json:"time_period" yaml:"time_period"`
 }
 
 // TeamRecord groups keys under a shared budget/limits (部门/项目).
@@ -203,7 +232,11 @@ type ModelRecord struct {
 
 // SpendLog is one request record (success or failure).
 type SpendLog struct {
-	RequestID        string    `json:"request_id"`
+	RequestID string `json:"request_id"`
+	// ResponseID is the id the client saw in the response body (chatcmpl-…, msg_…, resp_…); "" when the
+	// response carried none. Cache hits get a distinct "<id>_cache_hit<nanos>" value. Indexed for lookups;
+	// exactly-once accounting stays keyed on RequestID.
+	ResponseID       string    `json:"response_id"`
 	StartTime        time.Time `json:"start_time"`
 	EndTime          time.Time `json:"end_time"`
 	Day              string    `json:"day"` // YYYY-MM-DD in the configured timezone (default Asia/Shanghai)
@@ -237,6 +270,13 @@ type SpendLog struct {
 	Tags             []string  `json:"tags"`
 	RequestBody      string    `json:"request_body,omitempty"`  // only when store_prompts is enabled (already redacted)
 	ResponseBody     string    `json:"response_body,omitempty"` // only when store_prompts is enabled
+	// AutoCreateEndUser asks the store to create the customer record named by EndUser when this row's spend
+	// is applied and no such customer exists yet (set by the gateway only while its creation caps allow it).
+	AutoCreateEndUser bool `json:"auto_create_end_user,omitempty"`
+	// SkipUserSpend keeps this row's cost out of the user's personal spend counter: set for team keys when
+	// the personal budget does not cover them (general.user_budget_applies_to_team_keys off). The row is
+	// still attributed to the user in logs and reports, and charged to the team and the membership.
+	SkipUserSpend bool `json:"skip_user_spend,omitempty"`
 }
 
 // AuditLog records a management-plane action (等保审计).
@@ -273,7 +313,9 @@ type LogFilter struct {
 	UserID     string
 	ModelGroup string
 	Status     string
-	RequestID  string
+	RequestID  string // matches the gateway request id or the response id the client saw
+	EndUser    string
+	Tag        string // only rows carrying this request tag
 	Page
 }
 
@@ -305,8 +347,16 @@ type SpendDelta struct {
 	KeyHash   string
 	TeamID    string
 	UserID    string
-	Cost      float64
-	At        time.Time
+	// EndUser is the request's `user` field; when a customer record with that id exists its spend is counted too.
+	EndUser string
+	// CreateEndUser creates the customer record named by EndUser (no budget, not blocked) when it does not
+	// exist, in the same transaction, so the spend is not lost for a customer nobody declared.
+	CreateEndUser bool
+	// SkipUserSpend leaves the user's personal spend counter alone (the team and membership counters still
+	// follow TeamID / UserID): used for team keys when the personal budget does not cover them.
+	SkipUserSpend bool
+	Cost          float64
+	At            time.Time
 }
 
 // Store is the persistence layer (SQLite / PostgreSQL / MySQL).

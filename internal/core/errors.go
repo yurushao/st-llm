@@ -16,6 +16,7 @@ const (
 	CodeInvalidAPIKey    = "invalid_api_key"
 	CodeKeyBlocked       = "key_blocked"
 	CodeKeyExpired       = "key_expired"
+	CodeTokenExpired     = "token_expired" // an authentic JWT / console session past its expiry (not a guessing attempt)
 	CodePermissionDenied = "permission_denied"
 	CodeModelNotFound    = "model_not_found"
 	CodeModelNotAllowed  = "model_not_allowed"
@@ -45,6 +46,17 @@ type Error struct {
 	RetryAfter time.Duration // optional hint (rate limits, cooldowns)
 	Upstream   bool          // true when produced by an upstream response/transport failure
 	Cause      error         // wrapped cause, never shown to clients
+	// Limit describes the rate limit that was hit (set by the rate limiter on its 429s, nil otherwise).
+	Limit *LimitInfo
+}
+
+// LimitInfo identifies a rate limit that rejected a request. It never carries the scope's id (a key hash,
+// a team id): only its kind.
+type LimitInfo struct {
+	Scope     string // "api_key" | "team" | "user" | "organization" | "model" | "global" | "caller"
+	Type      string // "requests" | "tokens" | "parallel_requests"
+	Limit     int64  // the configured limit
+	Remaining int64  // what is left in the current window (0 when the limit is exhausted)
 }
 
 func (e *Error) Error() string {
