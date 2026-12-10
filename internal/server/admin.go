@@ -1,0 +1,1453 @@
+package server
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"stllm/internal/auth"
+	"stllm/internal/config"
+	"stllm/internal/core"
+	"stllm/internal/preset"
+	"stllm/internal/secure"
+)
+
+//go:embed web
+var webFS embed.FS
+
+func (a *App) registerUI(mux *http.ServeMux) {
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		if !a.adminIPs.Empty() && !a.adminIPs.Contains(clientIP(r)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		b, err := webFS.ReadFile("web/index.html")
+		if err != nil {
+			http.Error(w, "ui not built", http.StatusNotFound)
+			return
+		}
+		h := w.Header()
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("Cache-Control", "no-cache")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		_, _ = w.Write(b)
+	}
+	mux.HandleFunc("GET /ui", serve)
+	mux.HandleFunc("GET /ui/", serve)
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/ui/", http.StatusFound) })
+}
+
+func (a *App) registerAdmin(mux *http.ServeMux) {
+	rd := func(pattern string, h adminHandler) { mux.HandleFunc(pattern, a.admin(false, h)) }
+	wr := func(pattern string, h adminHandler) { mux.HandleFunc(pattern, a.admin(true, h)) }
+
+	wr("POST /key/generate", a.keyGenerate)
+	wr("POST /key/update", a.keyUpdate)
+	wr("POST /key/delete", a.keyDelete)
+	wr("POST /key/regenerate", a.keyRegenerate)
+	wr("POST /key/reset_spend", a.resetSpend("key"))
+	wr("POST /key/{key}/reset_spend", a.resetSpend("key"))
+	wr("POST /team/reset_spend", a.resetSpend("team"))
+	wr("POST /user/reset_spend", a.resetSpend("user"))
+	wr("POST /key/block", a.keyBlock(true))
+	wr("POST /key/unblock", a.keyBlock(false))
+	wr("POST /key/bulk_update", a.keyBulkUpdate)
+	mux.HandleFunc("POST /key/health", a.keyHealth)
+	rd("GET /key/list", a.keyList)
+	mux.HandleFunc("GET /key/info", a.keyInfo) // self-service for ordinary keys
+
+	wr("POST /team/new", a.teamNew)
+	wr("POST /team/update", a.teamUpdate)
+	wr("POST /team/delete", a.teamDelete)
+	wr("POST /team/block", a.teamBlock(true))
+	wr("POST /team/unblock", a.teamBlock(false))
+	rd("GET /team/info", a.teamInfo)
+	rd("GET /team/list", a.teamList)
+
+	wr("POST /user/new", a.userNew)
+	wr("POST /user/update", a.userUpdate)
+	wr("POST /user/delete", a.userDelete)
+	rd("GET /user/info", a.userInfo)
+	rd("GET /user/list", a.userList)
+
+	wr("POST /model/new", a.modelNew)
+	wr("POST /model/update", a.modelUpdate)
+	wr("POST /model/delete", a.modelDelete)
+	rd("GET /model/info", a.modelInfo)
+	rd("GET /v1/model/info", a.modelInfo)
+
+	rd("GET /spend/logs", a.spendLogs)
+	rd("GET /spend/logs/v2", a.spendLogsPage)
+	rd("GET /spend/logs/ui", a.spendLogsPage)
+	rd("GET /spend/summary", a.spendSummary)
+	a.registerLiteLLMReports(rd)
+	rd("GET /audit/logs", a.auditLogs)
+
+	rd("GET /admin/status", a.adminStatus)
+	rd("GET /providers", a.providers)
+	wr("POST /config/reload", a.configReload)
+	rd("GET /health", a.healthProbe)
+	mux.HandleFunc("GET /metrics", a.admin(false, func(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+		a.metrics.Handler().ServeHTTP(w, r)
+		return nil
+	}))
+}
+
+type adminHandler func(w http.ResponseWriter, r *http.Request, id *auth.Identity) error
+
+// adminAuth enforces the management-plane controls: IP allow-list, brute-force throttle, role.
+func (a *App) adminAuth(w http.ResponseWriter, r *http.Request, write bool) (*auth.Identity, bool) {
+	ip := clientIP(r)
+	if !a.adminIPs.Empty() && !a.adminIPs.Contains(ip) {
+		writeErr(w, r, core.ErrForbidden(core.CodePermissionDenied, "来源 IP 不允许访问管理接口"), core.FormatOpenAI)
+		return nil, false
+	}
+	if !a.throttle.Allow(ip) {
+		writeErr(w, r, core.ErrRateLimited("认证失败次数过多, 请稍后再试", 15*time.Minute), core.FormatOpenAI)
+		return nil, false
+	}
+	id, err := a.auth.Authenticate(r.Context(), bearer(r), ip)
+	if err != nil {
+		e := core.AsError(err)
+		if e.Status == http.StatusUnauthorized {
+			a.throttle.Fail(ip)
+		}
+		writeErr(w, r, e, core.FormatOpenAI)
+		return nil, false
+	}
+	a.throttle.Success(ip)
+	allowed := id.IsMaster || id.Role == core.RoleAdmin || (!write && id.Role == core.RoleViewer)
+	if !allowed {
+		// The English half mirrors LiteLLM's wording, which clients migrating from it match on.
+		writeErr(w, r, core.ErrForbidden(core.CodePermissionDenied,
+			"当前密钥没有管理权限 (Virtual key is not allowed to call this route: "+r.URL.Path+")"), core.FormatOpenAI)
+		return nil, false
+	}
+	return id, true
+}
+
+func (a *App) admin(write bool, h adminHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := a.adminAuth(w, r, write)
+		if !ok {
+			return
+		}
+		if err := h(w, r, id); err != nil {
+			e := core.AsError(translateStoreErr(err))
+			if e.Status >= 500 {
+				a.log.Error("admin request failed", "path", r.URL.Path, "request_id", reqID(r), "err", err.Error())
+			}
+			writeErr(w, r, e, core.FormatOpenAI)
+		}
+	}
+}
+
+func translateStoreErr(err error) error {
+	if errors.Is(err, core.ErrStoreNotFound) {
+		return core.ErrNotFound("对象不存在")
+	}
+	return err
+}
+
+func actor(id *auth.Identity) string {
+	if id.IsMaster {
+		return "master"
+	}
+	if id.KeyAlias != "" {
+		return id.KeyAlias
+	}
+	if len(id.KeyHash) >= 12 {
+		return "key:" + id.KeyHash[:12]
+	}
+	return "key"
+}
+
+func (a *App) audit(r *http.Request, id *auth.Identity, action, targetType, targetID string, detail map[string]any) {
+	entry := &core.AuditLog{
+		ID: newID("aud-"), Time: time.Now(), Actor: actor(id), Action: action, TargetType: targetType, TargetID: targetID,
+		Detail: detail, ClientIP: clientIP(r), Success: true,
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+	defer cancel()
+	if err := a.store.InsertAudit(ctx, entry); err != nil {
+		a.log.Error("写入审计日志失败", "action", action, "target", targetID, "err", err)
+	}
+}
+
+// ---------- request patch helpers ----------
+
+type patch map[string]json.RawMessage
+
+func readPatch(w http.ResponseWriter, r *http.Request) (patch, error) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		return nil, core.ErrBadRequest("读取请求体失败")
+	}
+	p := patch{}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return p, nil
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, core.ErrBadRequest("请求体不是合法的 JSON 对象")
+	}
+	return p, nil
+}
+
+func (p patch) has(k string) bool { _, ok := p[k]; return ok }
+
+func (p patch) isNull(k string) bool { return string(p[k]) == "null" }
+
+func pget[T any](p patch, k string, dst *T) error {
+	raw, ok := p[k]
+	if !ok {
+		return nil
+	}
+	if string(raw) == "null" {
+		var zero T
+		*dst = zero
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		e := core.ErrBadRequest(fmt.Sprintf("参数 %s 类型不正确", k))
+		e.Param = k
+		return e
+	}
+	return nil
+}
+
+func (p patch) optFloat(k string, dst **float64) error {
+	raw, ok := p[k]
+	if !ok {
+		return nil
+	}
+	if string(raw) == "null" {
+		*dst = nil
+		return nil
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil || f < 0 {
+		e := core.ErrBadRequest(fmt.Sprintf("参数 %s 必须是非负数字或 null", k))
+		e.Param = k
+		return e
+	}
+	*dst = &f
+	return nil
+}
+
+var idPattern = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,128}$`)
+
+func validID(kind, id string) error {
+	if !idPattern.MatchString(id) {
+		return core.ErrBadRequest(kind + " 只能包含字母、数字和 _ . : @ - , 且长度不超过 128")
+	}
+	return nil
+}
+
+// budgetWindow applies budget_duration: validates it and (re)starts the reset schedule.
+func (a *App) budgetWindow(p patch, duration *string, resetAt **time.Time) error {
+	if !p.has("budget_duration") {
+		return nil
+	}
+	if err := pget(p, "budget_duration", duration); err != nil {
+		return err
+	}
+	if *duration == "" {
+		*resetAt = nil
+		return nil
+	}
+	next, err := auth.NextReset(time.Now(), *duration, a.loc)
+	if err != nil {
+		return core.ErrBadRequest(err.Error())
+	}
+	*resetAt = &next
+	return nil
+}
+
+func nonNeg(name string, vals ...int64) error {
+	for _, v := range vals {
+		if v < 0 {
+			return core.ErrBadRequest(name + " 不能为负数")
+		}
+	}
+	return nil
+}
+
+// ---------- keys ----------
+
+func (a *App) applyKeyPatch(ctx context.Context, p patch, k *core.KeyRecord, id *auth.Identity) error {
+	for _, e := range []error{
+		pget(p, "key_alias", &k.Alias), pget(p, "team_id", &k.TeamID), pget(p, "user_id", &k.UserID),
+		pget(p, "models", &k.Models), pget(p, "rpm_limit", &k.RPM), pget(p, "tpm_limit", &k.TPM),
+		pget(p, "max_parallel_requests", &k.MaxParallel), pget(p, "blocked", &k.Blocked), pget(p, "cn_only", &k.CNOnly),
+		pget(p, "allowed_ips", &k.AllowedIPs), pget(p, "guardrails", &k.Guardrails), pget(p, "metadata", &k.Metadata),
+		p.optFloat("max_budget", &k.MaxBudget), a.budgetWindow(p, &k.BudgetDuration, &k.BudgetResetAt),
+	} {
+		if e != nil {
+			return e
+		}
+	}
+	if err := nonNeg("限流参数", k.RPM, k.TPM, int64(k.MaxParallel)); err != nil {
+		return err
+	}
+	if len(k.Alias) > 128 {
+		return core.ErrBadRequest("key_alias 长度不能超过 128")
+	}
+	if p.has("role") {
+		var role string
+		if err := pget(p, "role", &role); err != nil {
+			return err
+		}
+		switch role {
+		case "", core.RoleUser:
+			k.Role = core.RoleUser
+		case core.RoleAdmin, core.RoleViewer:
+			if !id.IsMaster {
+				return core.ErrForbidden(core.CodePermissionDenied, "只有主密钥可以创建或修改管理角色的密钥")
+			}
+			k.Role = role
+		default:
+			return core.ErrBadRequest("role 仅支持 user / viewer / admin")
+		}
+	}
+	if len(k.AllowedIPs) > 0 {
+		if _, err := secure.ParseCIDRs(k.AllowedIPs); err != nil {
+			return core.ErrBadRequest("allowed_ips 含有无效的 IP 或 CIDR")
+		}
+	}
+	if p.has("duration") {
+		var d string
+		if err := pget(p, "duration", &d); err != nil {
+			return err
+		}
+		if d == "" {
+			k.ExpiresAt = nil
+		} else {
+			t, err := auth.AddSpan(time.Now(), d)
+			if err != nil {
+				return core.ErrBadRequest(err.Error())
+			}
+			k.ExpiresAt = &t
+		}
+	}
+	if p.has("expires") {
+		if p.isNull("expires") {
+			k.ExpiresAt = nil
+		} else {
+			var t time.Time
+			if err := pget(p, "expires", &t); err != nil {
+				return core.ErrBadRequest("expires 必须是 RFC3339 时间")
+			}
+			k.ExpiresAt = &t
+		}
+	}
+	if p.has("team_id") && k.TeamID != "" {
+		if _, err := a.store.GetTeam(ctx, k.TeamID); err != nil {
+			if errors.Is(err, core.ErrStoreNotFound) {
+				return core.ErrBadRequest("team_id 不存在: " + k.TeamID)
+			}
+			return err
+		}
+	}
+	if p.has("user_id") && k.UserID != "" {
+		if err := validID("user_id", k.UserID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *App) keyGenerate(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	k := &core.KeyRecord{Role: core.RoleUser, CreatedAt: time.Now(), CreatedBy: actor(id)}
+	if err := a.applyKeyPatch(r.Context(), p, k, id); err != nil {
+		return err
+	}
+	var plain string
+	if err := pget(p, "key", &plain); err != nil {
+		return err
+	}
+	if plain == "" {
+		plain = secure.GenerateKey()
+	} else if !strings.HasPrefix(plain, "sk-") || len(plain) < 20 || len(plain) > 200 {
+		return core.ErrBadRequest("自定义 key 必须以 sk- 开头且长度在 20~200 之间")
+	}
+	if a.auth.IsMaster(plain) {
+		return core.ErrBadRequest("自定义 key 不能与主密钥相同")
+	}
+	k.Hash, k.Prefix = a.suite.HashKey(plain), secure.MaskKey(plain)
+	if err := a.store.CreateKey(r.Context(), k); err != nil {
+		return err
+	}
+	a.auth.Invalidate("key", k.Hash)
+	a.audit(r, id, "key.generate", "key", k.Hash, map[string]any{"alias": k.Alias, "team_id": k.TeamID, "user_id": k.UserID, "role": k.Role})
+	out := keyView(k)
+	out["key"] = plain
+	writeJSON(w, 200, out)
+	return nil
+}
+
+var hexHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// keyHashOf accepts either the plaintext key or its stored hash.
+func (a *App) keyHashOf(s string) string {
+	s = strings.TrimSpace(s)
+	if hexHash.MatchString(s) {
+		return s
+	}
+	return a.suite.HashKey(s)
+}
+
+// updateKey applies one /key/update-style patch (shared by /key/update and /key/bulk_update).
+func (a *App) updateKey(r *http.Request, id *auth.Identity, p patch) (*core.KeyRecord, error) {
+	var ref string
+	if err := pget(p, "key", &ref); err != nil || ref == "" {
+		return nil, core.ErrBadRequest("缺少参数 key")
+	}
+	hash := a.keyHashOf(ref)
+	k, err := a.store.GetKey(r.Context(), hash)
+	if err != nil {
+		return nil, err
+	}
+	if k.Role != core.RoleUser && k.Role != "" && !id.IsMaster {
+		return nil, core.ErrForbidden(core.CodePermissionDenied, "只有主密钥可以修改管理角色的密钥")
+	}
+	if err := a.applyKeyPatch(r.Context(), p, k, id); err != nil {
+		return nil, err
+	}
+	if err := a.store.UpdateKey(r.Context(), k); err != nil {
+		return nil, err
+	}
+	a.auth.Invalidate("key", hash)
+	fields := patch{}
+	for f, v := range p {
+		if f != "key" {
+			fields[f] = v
+		}
+	}
+	a.audit(r, id, "key.update", "key", hash, map[string]any{"fields": patchKeys(fields)})
+	return k, nil
+}
+
+func (a *App) keyUpdate(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	k, err := a.updateKey(r, id, p)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, keyView(k))
+	return nil
+}
+
+func patchKeys(p patch) []string {
+	out := make([]string, 0, len(p))
+	for k := range p {
+		out = append(out, k)
+	}
+	return out
+}
+
+func (a *App) keyDelete(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	var keys []string
+	if err := pget(p, "keys", &keys); err != nil {
+		return err
+	}
+	var single string
+	_ = pget(p, "key", &single)
+	if single != "" {
+		keys = append(keys, single)
+	}
+	var aliases []string
+	if err := pget(p, "key_aliases", &aliases); err != nil { // LiteLLM: delete by alias
+		return err
+	}
+	for _, alias := range aliases {
+		if alias == "" {
+			continue
+		}
+		cand, _, lerr := a.store.ListKeys(r.Context(), core.KeyFilter{Search: alias, Page: core.Page{Limit: 1000}})
+		if lerr != nil {
+			return lerr
+		}
+		for i := range cand {
+			if cand[i].Alias == alias {
+				keys = append(keys, cand[i].Hash)
+			}
+		}
+	}
+	if len(keys) == 0 && len(aliases) == 0 {
+		return core.ErrBadRequest("缺少参数 keys (或 key_aliases)")
+	}
+	deleted := []string{}
+	for _, ref := range keys {
+		hash := a.keyHashOf(ref)
+		k, gerr := a.store.GetKey(r.Context(), hash)
+		if gerr != nil {
+			if errors.Is(gerr, core.ErrStoreNotFound) {
+				continue
+			}
+			return gerr
+		}
+		if k.Role != core.RoleUser && k.Role != "" && !id.IsMaster {
+			return core.ErrForbidden(core.CodePermissionDenied, "只有主密钥可以删除管理角色的密钥")
+		}
+		if derr := a.store.DeleteKey(r.Context(), hash); derr != nil && !errors.Is(derr, core.ErrStoreNotFound) {
+			return derr
+		}
+		a.auth.Invalidate("key", hash)
+		a.audit(r, id, "key.delete", "key", hash, map[string]any{"alias": k.Alias})
+		deleted = append(deleted, hash)
+	}
+	writeJSON(w, 200, map[string]any{"deleted_keys": deleted})
+	return nil
+}
+
+// keyRegenerate rotates the secret of a key while keeping its settings and spend history.
+func (a *App) keyRegenerate(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	var ref string
+	if err := pget(p, "key", &ref); err != nil || ref == "" {
+		return core.ErrBadRequest("缺少参数 key")
+	}
+	oldHash := a.keyHashOf(ref)
+	k, err := a.store.GetKey(r.Context(), oldHash)
+	if err != nil {
+		return err
+	}
+	if k.Role != core.RoleUser && k.Role != "" && !id.IsMaster {
+		return core.ErrForbidden(core.CodePermissionDenied, "只有主密钥可以轮换管理角色的密钥")
+	}
+	// grace_period (LiteLLM): keep the old secret valid for a while so clients can roll over without downtime.
+	var grace string
+	if err := pget(p, "grace_period", &grace); err != nil {
+		return err
+	}
+	var graceUntil time.Time
+	if grace != "" {
+		if graceUntil, err = auth.AddSpan(time.Now(), grace); err != nil {
+			return core.ErrBadRequest("grace_period: " + err.Error())
+		}
+		if graceUntil.Sub(time.Now()) > 30*24*time.Hour {
+			return core.ErrBadRequest("grace_period 不能超过 30 天")
+		}
+	}
+	plain := secure.GenerateKey()
+	nk := *k
+	nk.Hash, nk.Prefix, nk.CreatedAt, nk.CreatedBy, nk.LastUsedAt = a.suite.HashKey(plain), secure.MaskKey(plain), time.Now(), actor(id), nil
+	if err := a.store.CreateKey(r.Context(), &nk); err != nil {
+		return err
+	}
+	if graceUntil.IsZero() {
+		if err := a.store.DeleteKey(r.Context(), oldHash); err != nil {
+			return err
+		}
+	} else {
+		// the old key lives on as its own record that expires at the end of the grace period (never later than it already would)
+		if k.ExpiresAt == nil || graceUntil.Before(*k.ExpiresAt) {
+			k.ExpiresAt = &graceUntil
+		}
+		if err := a.store.UpdateKey(r.Context(), k); err != nil {
+			return err
+		}
+	}
+	a.auth.Invalidate("key", oldHash)
+	a.audit(r, id, "key.regenerate", "key", nk.Hash, map[string]any{"old": oldHash, "alias": nk.Alias, "grace_period": grace})
+	out := keyView(&nk)
+	out["key"] = plain
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (a *App) keyBlock(block bool) adminHandler {
+	return func(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+		p, err := readPatch(w, r)
+		if err != nil {
+			return err
+		}
+		var ref string
+		if err := pget(p, "key", &ref); err != nil || ref == "" {
+			return core.ErrBadRequest("缺少参数 key")
+		}
+		hash := a.keyHashOf(ref)
+		k, err := a.store.GetKey(r.Context(), hash)
+		if err != nil {
+			return err
+		}
+		k.Blocked = block
+		if err := a.store.UpdateKey(r.Context(), k); err != nil {
+			return err
+		}
+		a.auth.Invalidate("key", hash)
+		action := "key.unblock"
+		if block {
+			action = "key.block"
+		}
+		a.audit(r, id, action, "key", hash, nil)
+		writeJSON(w, 200, keyView(k))
+		return nil
+	}
+}
+
+func page(r *http.Request) core.Page {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit == 0 {
+		limit, _ = strconv.Atoi(q.Get("page_size"))
+	}
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	if pg, _ := strconv.Atoi(q.Get("page")); pg > 1 && offset == 0 && limit > 0 {
+		offset = (pg - 1) * limit
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return core.Page{Limit: limit, Offset: offset}
+}
+
+// keyList answers with the native page ({"data", "total"}) plus LiteLLM's fields ("keys", "total_count",
+// "current_page", "total_pages"). key_alias filters on the exact alias (LiteLLM); search is a substring match.
+func (a *App) keyList(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	q := r.URL.Query()
+	f := core.KeyFilter{TeamID: q.Get("team_id"), UserID: q.Get("user_id"), Search: q.Get("search"), Page: page(r)}
+	alias := q.Get("key_alias")
+	var keys []core.KeyRecord
+	var total int
+	var err error
+	if alias == "" {
+		keys, total, err = a.store.ListKeys(r.Context(), f)
+	} else {
+		// the store only offers substring search; narrow with it, then keep exact matches
+		f.Search, f.Page = alias, core.Page{Limit: 1000}
+		var cand []core.KeyRecord
+		cand, _, err = a.store.ListKeys(r.Context(), f)
+		for i := range cand {
+			if cand[i].Alias == alias {
+				keys = append(keys, cand[i])
+			}
+		}
+		total = len(keys)
+		f.Page = core.Page{Limit: max(total, 1)}
+	}
+	if err != nil {
+		return err
+	}
+	data := keyViews(keys)
+	pg, pages := pageMeta(f.Page, total)
+	writeJSON(w, 200, map[string]any{
+		"data": data, "total": total,
+		"keys": data, "total_count": total, "current_page": pg, "total_pages": pages,
+	})
+	return nil
+}
+
+// keyInfo: admins may query any key; an ordinary key may only inspect itself.
+func (a *App) keyInfo(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	id, err := a.auth.Authenticate(r.Context(), bearer(r), ip)
+	if err != nil {
+		writeErr(w, r, core.AsError(err), core.FormatOpenAI)
+		return
+	}
+	isAdmin := id.IsMaster || id.Role == core.RoleAdmin || id.Role == core.RoleViewer
+	if isAdmin && !a.adminIPs.Empty() && !a.adminIPs.Contains(ip) {
+		isAdmin = false
+	}
+	hash := id.KeyHash
+	if ref := r.URL.Query().Get("key"); ref != "" {
+		h := a.keyHashOf(ref)
+		if h != id.KeyHash && !isAdmin {
+			writeErr(w, r, core.ErrForbidden(core.CodePermissionDenied, "只能查询当前密钥自身的信息"), core.FormatOpenAI)
+			return
+		}
+		hash = h
+	}
+	if hash == "" {
+		writeErr(w, r, core.ErrBadRequest("缺少参数 key"), core.FormatOpenAI)
+		return
+	}
+	k, err := a.store.GetKey(r.Context(), hash)
+	if err == nil && a.rollBudget(r.Context(), "key", hash, k.BudgetDuration, k.BudgetResetAt) {
+		k, err = a.store.GetKey(r.Context(), hash)
+	}
+	if err != nil {
+		writeErr(w, r, core.AsError(translateStoreErr(err)), core.FormatOpenAI)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"key": hash, "info": keyView(k)})
+}
+
+// ---------- teams ----------
+
+func (a *App) applyTeamPatch(p patch, t *core.TeamRecord) error {
+	for _, e := range []error{
+		pget(p, "team_alias", &t.Alias), pget(p, "models", &t.Models), pget(p, "rpm_limit", &t.RPM), pget(p, "tpm_limit", &t.TPM),
+		pget(p, "blocked", &t.Blocked), pget(p, "cn_only", &t.CNOnly), pget(p, "metadata", &t.Metadata),
+		p.optFloat("max_budget", &t.MaxBudget), a.budgetWindow(p, &t.BudgetDuration, &t.BudgetResetAt),
+	} {
+		if e != nil {
+			return e
+		}
+	}
+	return nonNeg("限流参数", t.RPM, t.TPM)
+}
+
+func (a *App) teamNew(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	t := &core.TeamRecord{CreatedAt: time.Now()}
+	if err := pget(p, "team_id", &t.ID); err != nil {
+		return err
+	}
+	if t.ID == "" {
+		t.ID = newID("team-")
+	}
+	if err := validID("team_id", t.ID); err != nil {
+		return err
+	}
+	if err := a.applyTeamPatch(p, t); err != nil {
+		return err
+	}
+	if err := a.store.CreateTeam(r.Context(), t); err != nil {
+		return err
+	}
+	a.audit(r, id, "team.new", "team", t.ID, map[string]any{"alias": t.Alias})
+	writeJSON(w, 200, teamView(t))
+	return nil
+}
+
+func (a *App) teamUpdate(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	var tid string
+	if err := pget(p, "team_id", &tid); err != nil || tid == "" {
+		return core.ErrBadRequest("缺少参数 team_id")
+	}
+	t, err := a.store.GetTeam(r.Context(), tid)
+	if err != nil {
+		return err
+	}
+	if err := a.applyTeamPatch(p, t); err != nil {
+		return err
+	}
+	if err := a.store.UpdateTeam(r.Context(), t); err != nil {
+		return err
+	}
+	a.auth.Invalidate("team", tid)
+	a.audit(r, id, "team.update", "team", tid, map[string]any{"fields": patchKeys(p)})
+	tv := teamView(t)
+	tv["data"] = teamView(t) // LiteLLM nests the updated team under "data"
+	writeJSON(w, 200, tv)
+	return nil
+}
+
+func (a *App) teamDelete(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	if err := pget(p, "team_ids", &ids); err != nil {
+		return err
+	}
+	var single string
+	_ = pget(p, "team_id", &single)
+	if single != "" {
+		ids = append(ids, single)
+	}
+	if len(ids) == 0 {
+		return core.ErrBadRequest("缺少参数 team_ids")
+	}
+	deleted := []string{}
+	for _, tid := range ids {
+		if derr := a.store.DeleteTeam(r.Context(), tid); derr != nil {
+			if errors.Is(derr, core.ErrStoreNotFound) {
+				continue
+			}
+			return derr
+		}
+		a.auth.Invalidate("team", tid)
+		a.audit(r, id, "team.delete", "team", tid, nil)
+		deleted = append(deleted, tid)
+	}
+	writeJSON(w, 200, map[string]any{"deleted_teams": deleted})
+	return nil
+}
+
+func (a *App) teamInfo(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	tid := r.URL.Query().Get("team_id")
+	t, err := a.store.GetTeam(r.Context(), tid)
+	if err == nil && a.rollBudget(r.Context(), "team", tid, t.BudgetDuration, t.BudgetResetAt) {
+		t, err = a.store.GetTeam(r.Context(), tid)
+	}
+	if err != nil {
+		return err
+	}
+	keys, _, err := a.store.ListKeys(r.Context(), core.KeyFilter{TeamID: tid, Page: core.Page{Limit: 1000}})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"team_id": tid, "team_info": teamView(t), "keys": keyViews(keys)})
+	return nil
+}
+
+// teamList answers {"data", "total"} when paged with limit/offset (the console) and a bare JSON array of teams
+// otherwise, which is LiteLLM's /team/list shape.
+func (a *App) teamList(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	q := r.URL.Query()
+	paged := q.Has("limit") || q.Has("offset")
+	pg := page(r)
+	if !paged {
+		pg = core.Page{Limit: 1000}
+	}
+	teams, total, err := a.store.ListTeams(r.Context(), pg)
+	if err != nil {
+		return err
+	}
+	data := make([]any, len(teams))
+	for i := range teams {
+		data[i] = teamView(&teams[i])
+	}
+	if paged {
+		writeJSON(w, 200, map[string]any{"data": data, "total": total})
+		return nil
+	}
+	writeJSON(w, 200, data)
+	return nil
+}
+
+// ---------- users ----------
+
+func (a *App) applyUserPatch(p patch, u *core.UserRecord) error {
+	for _, e := range []error{
+		pget(p, "user_alias", &u.Alias), pget(p, "user_email", &u.Email), pget(p, "team_id", &u.TeamID),
+		pget(p, "blocked", &u.Blocked), pget(p, "metadata", &u.Metadata),
+		p.optFloat("max_budget", &u.MaxBudget), a.budgetWindow(p, &u.BudgetDuration, &u.BudgetResetAt),
+	} {
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// applyUserFields applies a create/update patch while keeping the gateway-owned metadata slot out of client reach.
+func (a *App) applyUserFields(p patch, u *core.UserRecord, id *auth.Identity) error {
+	reserved := u.Metadata[auth.ReservedMetadataKey]
+	if err := a.applyUserPatch(p, u); err != nil {
+		return err
+	}
+	if p.has("metadata") {
+		delete(u.Metadata, auth.ReservedMetadataKey)
+		if reserved != nil {
+			if u.Metadata == nil {
+				u.Metadata = map[string]any{}
+			}
+			u.Metadata[auth.ReservedMetadataKey] = reserved
+		}
+	}
+	return applyUserRole(p, u, id)
+}
+
+func (a *App) userNew(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	u := &core.UserRecord{CreatedAt: time.Now()}
+	if err := pget(p, "user_id", &u.ID); err != nil {
+		return err
+	}
+	if u.ID == "" {
+		u.ID = newID("user-")
+	}
+	if err := validID("user_id", u.ID); err != nil {
+		return err
+	}
+	if err := a.applyUserFields(p, u, id); err != nil {
+		return err
+	}
+	if err := a.store.CreateUser(r.Context(), u); err != nil {
+		return err
+	}
+	a.audit(r, id, "user.new", "user", u.ID, map[string]any{"alias": u.Alias, "user_role": auth.UserRoleOf(u)})
+	writeJSON(w, 200, userView(u))
+	return nil
+}
+
+func (a *App) userUpdate(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	var uid string
+	if err := pget(p, "user_id", &uid); err != nil || uid == "" {
+		return core.ErrBadRequest("缺少参数 user_id")
+	}
+	u, err := a.store.GetUser(r.Context(), uid)
+	if err != nil {
+		return err
+	}
+	if err := a.applyUserFields(p, u, id); err != nil {
+		return err
+	}
+	if err := a.store.UpdateUser(r.Context(), u); err != nil {
+		return err
+	}
+	a.auth.Invalidate("user", uid)
+	a.audit(r, id, "user.update", "user", uid, map[string]any{"fields": patchKeys(p)})
+	uv := userView(u)
+	uv["data"] = userView(u) // LiteLLM nests the updated user under "data"
+	writeJSON(w, 200, uv)
+	return nil
+}
+
+func (a *App) userDelete(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	if err := pget(p, "user_ids", &ids); err != nil {
+		return err
+	}
+	var single string
+	_ = pget(p, "user_id", &single)
+	if single != "" {
+		ids = append(ids, single)
+	}
+	if len(ids) == 0 {
+		return core.ErrBadRequest("缺少参数 user_ids")
+	}
+	deleted := []string{}
+	for _, uid := range ids {
+		if derr := a.store.DeleteUser(r.Context(), uid); derr != nil {
+			if errors.Is(derr, core.ErrStoreNotFound) {
+				continue
+			}
+			return derr
+		}
+		a.auth.Invalidate("user", uid)
+		a.audit(r, id, "user.delete", "user", uid, nil)
+		deleted = append(deleted, uid)
+	}
+	// LiteLLM answers /user/delete with the number of deleted users (a bare JSON integer).
+	writeJSON(w, 200, len(deleted))
+	return nil
+}
+
+func (a *App) userInfo(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	uid := r.URL.Query().Get("user_id")
+	u, err := a.store.GetUser(r.Context(), uid)
+	if err == nil && a.rollBudget(r.Context(), "user", uid, u.BudgetDuration, u.BudgetResetAt) {
+		u, err = a.store.GetUser(r.Context(), uid)
+	}
+	if err != nil {
+		return err
+	}
+	keys, _, err := a.store.ListKeys(r.Context(), core.KeyFilter{UserID: uid, Page: core.Page{Limit: 1000}})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"user_id": uid, "user_info": userView(u), "keys": keyViews(keys)})
+	return nil
+}
+
+// userList answers the native page ({"data", "total"}) plus LiteLLM's fields ("users", "page", "page_size",
+// "total_pages"). user_ids (comma separated) selects specific users, like LiteLLM.
+func (a *App) userList(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	pg := page(r)
+	var data []any
+	var total int
+	if ids := strings.TrimSpace(r.URL.Query().Get("user_ids")); ids != "" {
+		for _, uid := range strings.Split(ids, ",") {
+			u, err := a.store.GetUser(r.Context(), strings.TrimSpace(uid))
+			if errors.Is(err, core.ErrStoreNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			data = append(data, userView(u))
+		}
+		total = len(data)
+	} else {
+		users, n, err := a.store.ListUsers(r.Context(), pg)
+		if err != nil {
+			return err
+		}
+		for i := range users {
+			data = append(data, userView(&users[i]))
+		}
+		total = n
+	}
+	if data == nil {
+		data = []any{}
+	}
+	cur, pages := pageMeta(pg, total)
+	writeJSON(w, 200, map[string]any{"data": data, "total": total, "users": data, "page": cur, "page_size": pg.Limit, "total_pages": pages})
+	return nil
+}
+
+// ---------- models ----------
+
+type modelReq struct {
+	ID            string         `json:"id"`
+	ModelName     string         `json:"model_name"`
+	Params        map[string]any `json:"params"`
+	LitellmParams map[string]any `json:"litellm_params"`
+	ModelInfo     map[string]any `json:"model_info"`
+}
+
+// normalize folds the LiteLLM request shape (litellm_params, model_info.id) into the native one.
+func (m *modelReq) normalize() {
+	if m.Params == nil {
+		m.Params = m.LitellmParams
+	}
+	if m.ID == "" {
+		m.ID, _ = m.ModelInfo["id"].(string)
+	}
+}
+
+// saveModel validates a runtime-defined model, encrypts its credential and stores it.
+func (a *App) saveModel(ctx context.Context, rec *core.ModelRecord, id *auth.Identity) error {
+	cfg := a.cfg.Load()
+	p, info, _, err := modelSpec(rec.Params, rec.Info)
+	if err != nil {
+		return core.ErrBadRequest(err.Error())
+	}
+	plainKey, err := a.suite.Decrypt(p.APIKey)
+	if err != nil {
+		return core.ErrBadRequest("api_key 无法解密")
+	}
+	// Environment references let the caller make the gateway send one of ITS secrets to an endpoint of the caller's
+	// choosing, so only the master key may use them, and the gateway's own secrets are never eligible.
+	rawBase, _ := rec.Params["api_base"].(string)
+	for _, ref := range []string{plainKey, rawBase} {
+		if name, isRef := strings.CutPrefix(ref, "os.environ/"); isRef {
+			if !id.IsMaster {
+				return core.ErrForbidden(core.CodePermissionDenied, "只有主密钥可以在模型配置中引用环境变量 (os.environ/...)")
+			}
+			if !envRefAllowed(name) {
+				return core.ErrBadRequest("不允许引用该环境变量: " + name)
+			}
+		}
+	}
+	p.APIKey = envRefValue(plainKey)
+	d, err := config.BuildDeployment(rec.ModelName, p, info, &cfg.Router, cfg.General.USDToCNY)
+	if err != nil {
+		return core.ErrBadRequest(err.Error())
+	}
+	// Admin-supplied URLs are an SSRF vector: loopback/link-local/metadata targets must come from the config file.
+	if !cfg.General.AllowLoopbackModelEndpoints {
+		if err := secure.SafeUpstreamURL(d.APIBase, true); err != nil {
+			return core.ErrBadRequest("api_base 不被允许: " + err.Error())
+		}
+		if d.Proxy != "" && !strings.HasPrefix(d.Proxy, "socks5") {
+			if err := secure.SafeUpstreamURL(d.Proxy, true); err != nil {
+				return core.ErrBadRequest("proxy 不被允许: " + err.Error())
+			}
+		}
+	}
+	if plainKey != "" {
+		// "os.environ/NAME" references are stored as references (encrypted like any other value), never resolved.
+		enc, eerr := a.suite.Encrypt(plainKey)
+		if eerr != nil {
+			return eerr
+		}
+		rec.Params["api_key"] = enc
+	}
+	rec.UpdatedAt = time.Now()
+	if err := a.store.UpsertModel(ctx, rec); err != nil {
+		return err
+	}
+	a.dbModelsMu.Lock()
+	a.dbModelSig = ""
+	a.dbModelsMu.Unlock()
+	return a.syncDBModels(ctx)
+}
+
+// modelView is the response of /model/new and /model/update: native fields plus the LiteLLM ones
+// (model_id, litellm_params, model_info.id). Credentials are never echoed.
+func modelView(rec *core.ModelRecord) map[string]any {
+	lp := map[string]any{}
+	for k, v := range rec.Params {
+		if k != "api_key" {
+			lp[k] = v
+		}
+	}
+	info := shallowCopy(rec.Info)
+	info["id"], info["db_model"] = rec.ID, true
+	return map[string]any{"id": rec.ID, "model_id": rec.ID, "model_name": rec.ModelName, "litellm_params": lp, "model_info": info}
+}
+
+func (a *App) modelNew(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	var req modelReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		return core.ErrBadRequest("请求体不是合法的 JSON 对象")
+	}
+	req.normalize()
+	if req.Params == nil {
+		return core.ErrBadRequest("缺少参数 params (或 litellm_params)")
+	}
+	if req.ID == "" {
+		req.ID = newID("m-")
+	} else {
+		if err := validID("model id", req.ID); err != nil {
+			return err
+		}
+		if _, err := a.findDBModel(r.Context(), req.ID); err == nil {
+			return core.NewError(http.StatusConflict, core.CodeConflict, "模型 id 已存在: "+req.ID)
+		}
+	}
+	rec := &core.ModelRecord{ID: req.ID, ModelName: req.ModelName, Params: req.Params, Info: req.ModelInfo, CreatedAt: time.Now()}
+	if err := a.saveModel(r.Context(), rec, id); err != nil {
+		return err
+	}
+	a.audit(r, id, "model.new", "model", rec.ID, map[string]any{"model_name": rec.ModelName, "model": rec.Params["model"]})
+	writeJSON(w, 200, modelView(rec))
+	return nil
+}
+
+func (a *App) findDBModel(ctx context.Context, id string) (*core.ModelRecord, error) {
+	recs, err := a.store.ListModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range recs {
+		if recs[i].ID == id {
+			return &recs[i], nil
+		}
+	}
+	return nil, core.ErrNotFound("模型不存在, 或该模型由配置文件定义 (配置文件中的模型请修改文件后重载)")
+}
+
+func (a *App) modelUpdate(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	var req modelReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		return core.ErrBadRequest("请求体不是合法的 JSON 对象")
+	}
+	req.normalize()
+	rec, err := a.findDBModel(r.Context(), req.ID)
+	if err != nil {
+		return err
+	}
+	if req.ModelName != "" {
+		rec.ModelName = req.ModelName
+	}
+	if rec.Params == nil {
+		rec.Params = map[string]any{}
+	}
+	for k, v := range req.Params { // merge: omitted/null fields (notably api_key) keep their stored value
+		if v == nil || (k == "api_key" && v == "") {
+			continue
+		}
+		rec.Params[k] = v
+	}
+	if req.ModelInfo != nil {
+		if rec.Info == nil {
+			rec.Info = map[string]any{}
+		}
+		for k, v := range req.ModelInfo {
+			if k == "id" || v == nil {
+				continue
+			}
+			rec.Info[k] = v
+		}
+	}
+	if err := a.saveModel(r.Context(), rec, id); err != nil {
+		return err
+	}
+	a.audit(r, id, "model.update", "model", rec.ID, map[string]any{"model_name": rec.ModelName})
+	writeJSON(w, 200, modelView(rec))
+	return nil
+}
+
+func (a *App) modelDelete(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	p, err := readPatch(w, r)
+	if err != nil {
+		return err
+	}
+	var mid string
+	if err := pget(p, "id", &mid); err != nil || mid == "" {
+		return core.ErrBadRequest("缺少参数 id")
+	}
+	if _, err := a.findDBModel(r.Context(), mid); err != nil {
+		return err
+	}
+	if err := a.store.DeleteModel(r.Context(), mid); err != nil {
+		return err
+	}
+	a.dbModelsMu.Lock()
+	a.dbModelSig = ""
+	a.dbModelsMu.Unlock()
+	if err := a.syncDBModels(r.Context()); err != nil {
+		return err
+	}
+	a.audit(r, id, "model.delete", "model", mid, nil)
+	writeJSON(w, 200, map[string]any{"deleted": mid, "message": "Model: " + mid + " deleted successfully"})
+	return nil
+}
+
+func (a *App) modelInfo(w http.ResponseWriter, _ *http.Request, _ *auth.Identity) error {
+	status := map[string]any{}
+	for _, s := range a.router.Status() {
+		status[s.ID] = s
+	}
+	usd := a.cfg.Load().General.USDToCNY
+	data := []any{}
+	for _, g := range a.router.Groups() {
+		for _, d := range a.router.GroupDeployments(g) {
+			var stored map[string]any
+			if m := a.dbModel(d.ID); m != nil {
+				stored = m.rec.Params
+			}
+			info := map[string]any{
+				"id": d.ID, "mode": d.Mode, "provider": d.Provider, "format": d.Format, "region": d.Region, "source": d.Source,
+				"input_cost_per_mtok": d.Pricing.InputPerMTok, "output_cost_per_mtok": d.Pricing.OutputPerMTok,
+				"cache_read_cost_per_mtok": d.Pricing.CacheReadPerMTok, "currency": d.Pricing.Currency,
+				"max_input_tokens": d.MaxInputTok, "max_output_tokens": d.MaxOutputTok, "tags": d.Tags,
+				// LiteLLM names: prices per token in USD, provider as litellm_provider
+				"db_model": d.Source == "db", "litellm_provider": d.Provider,
+				"input_cost_per_token": perTokenUSD(d.Pricing, d.Pricing.InputPerMTok, usd), "output_cost_per_token": perTokenUSD(d.Pricing, d.Pricing.OutputPerMTok, usd),
+			}
+			data = append(data, map[string]any{
+				"model_name": d.ModelName,
+				"params": map[string]any{
+					"model": d.Provider + "/" + d.UpstreamModel, "api_base": d.APIBase, "api_key": secure.MaskKey(d.APIKey),
+					"api_version": d.APIVersion, "rpm": d.RPM, "tpm": d.TPM, "weight": d.Weight, "order": d.Order,
+					"max_parallel_requests": d.MaxParallel, "timeout": d.Timeout.String(), "proxy": secure.Redact(d.Proxy),
+				},
+				"litellm_params": litellmParamsView(d, stored),
+				"model_info":     info,
+				"status":         status[d.ID],
+			})
+		}
+	}
+	writeJSON(w, 200, map[string]any{"data": data})
+	return nil
+}
+
+// perTokenUSD converts a per-million-token price into LiteLLM's per-token USD figure.
+func perTokenUSD(p core.Pricing, perMTok, usdToCNY float64) float64 {
+	v := perMTok / 1e6
+	if !strings.EqualFold(p.Currency, "USD") && usdToCNY > 0 {
+		v /= usdToCNY
+	}
+	return v
+}
+
+// ---------- spend / audit ----------
+
+func (a *App) parseTime(s string, endOfDay bool) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.UTC); err == nil { // LiteLLM's /spend/logs/v2 form (UTC)
+		return t, nil
+	}
+	t, err := time.ParseInLocation("2006-01-02", s, a.loc)
+	if err != nil {
+		return time.Time{}, core.ErrBadRequest("时间格式应为 YYYY-MM-DD 或 RFC3339: " + s)
+	}
+	if endOfDay {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t, nil
+}
+
+func (a *App) logFilter(r *http.Request) (core.LogFilter, error) {
+	q := r.URL.Query()
+	f := core.LogFilter{
+		TeamID: q.Get("team_id"), UserID: q.Get("user_id"), ModelGroup: q.Get("model"),
+		Status: q.Get("status"), RequestID: q.Get("request_id"), Page: page(r),
+	}
+	if k := q.Get("api_key"); k != "" {
+		f.KeyHash = a.keyHashOf(k)
+	}
+	if f.ModelGroup == "" {
+		f.ModelGroup = q.Get("model_group")
+	}
+	var err error
+	if f.Start, err = a.parseTime(q.Get("start_date"), false); err != nil {
+		return f, err
+	}
+	if f.End, err = a.parseTime(q.Get("end_date"), true); err != nil {
+		return f, err
+	}
+	return f, nil
+}
+
+func (a *App) spendSummary(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	f, err := a.logFilter(r)
+	if err != nil {
+		return err
+	}
+	groupBy := r.URL.Query().Get("group_by")
+	switch groupBy {
+	case "", "day", "model", "key", "team", "user", "provider":
+	default:
+		return core.ErrBadRequest("group_by 仅支持 day / model / key / team / user / provider")
+	}
+	rows, err := a.store.Summary(r.Context(), f, groupBy)
+	if err != nil {
+		return err
+	}
+	if rows == nil {
+		rows = []core.SummaryRow{}
+	}
+	writeJSON(w, 200, map[string]any{"group_by": groupBy, "currency": "CNY", "data": rows})
+	return nil
+}
+
+func (a *App) auditLogs(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	q := r.URL.Query()
+	f := core.AuditFilter{Actor: q.Get("actor"), Action: q.Get("action"), Page: page(r)}
+	var err error
+	if f.Start, err = a.parseTime(q.Get("start_date"), false); err != nil {
+		return err
+	}
+	if f.End, err = a.parseTime(q.Get("end_date"), true); err != nil {
+		return err
+	}
+	logs, total, err := a.store.QueryAudit(r.Context(), f)
+	if err != nil {
+		return err
+	}
+	if logs == nil {
+		logs = []core.AuditLog{}
+	}
+	writeJSON(w, 200, map[string]any{"data": logs, "total": total})
+	return nil
+}
+
+// ---------- system ----------
+
+func (a *App) adminStatus(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	cfg := a.cfg.Load()
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	out := map[string]any{
+		"version": Version, "uptime_seconds": int(time.Since(a.started).Seconds()),
+		"role":        map[bool]string{true: "master", false: id.Role}[id.IsMaster],
+		"db_ok":       a.store.Ping(ctx) == nil,
+		"deployments": a.router.Status(),
+		"recorder":    a.recorder.Stats(),
+		"guardrails":  a.guard.Load().Names(),
+		"settings": map[string]any{
+			"routing_strategy": cfg.Router.Strategy, "num_retries": cfg.Router.NumRetries,
+			"cache_enabled": cfg.Cache.Enabled, "cache_backend": cfg.Cache.Backend, "cache_scope": cfg.Cache.Scope,
+			"rate_limit_backend": cfg.RateLimit.Backend, "data_residency": cfg.General.DataResidency,
+			"store_prompts": cfg.General.StorePrompts, "crypto": cfg.General.Crypto, "timezone": cfg.Server.Timezone,
+			"log_retention_days": cfg.General.LogRetentionDays, "alert_channels": len(cfg.Alerting.Channels),
+			"fallbacks": cfg.Router.Fallbacks, "model_aliases": cfg.Router.ModelAliases,
+		},
+	}
+	if a.cache != nil {
+		out["cache"] = a.cache.Stats()
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (a *App) providers(w http.ResponseWriter, _ *http.Request, _ *auth.Identity) error {
+	data := []any{}
+	for _, p := range preset.All() {
+		data = append(data, map[string]any{"name": p.Name, "label": p.Label, "api_base": p.APIBase, "format": p.Format, "region": p.Region})
+	}
+	writeJSON(w, 200, map[string]any{"data": data})
+	return nil
+}
+
+func (a *App) configReload(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+	if err := a.Reload(r.Context()); err != nil {
+		return core.ErrBadRequest("重载失败: " + err.Error())
+	}
+	a.audit(r, id, "config.reload", "config", "", nil)
+	writeJSON(w, 200, map[string]any{"status": "ok", "models": len(a.router.Groups())})
+	return nil
+}
+
+func (a *App) healthProbe(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	results := a.runHealthChecks(ctx, false)
+	healthy, unhealthy := 0, 0
+	for _, res := range results {
+		switch {
+		case res.Skipped:
+		case res.Healthy:
+			healthy++
+		default:
+			unhealthy++
+		}
+	}
+	writeJSON(w, 200, map[string]any{"healthy_count": healthy, "unhealthy_count": unhealthy, "results": results})
+	return nil
+}
+
+// resetSpend zeroes the current budget-window spend of a key, team or user (lifetime totals are kept).
+func (a *App) resetSpend(entity string) adminHandler {
+	return func(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+		p, err := readPatch(w, r)
+		if err != nil {
+			return err
+		}
+		var ref string
+		_ = pget(p, entity, &ref)
+		if ref == "" {
+			_ = pget(p, entity+"_id", &ref)
+		}
+		if ref == "" {
+			ref = r.PathValue("key")
+		}
+		if ref == "" {
+			return core.ErrBadRequest("缺少参数 " + entity)
+		}
+		target := ref
+		if entity == "key" {
+			target = a.keyHashOf(ref)
+		}
+		if err := a.store.SetSpend(r.Context(), entity, target, 0); err != nil {
+			return err
+		}
+		a.auth.Invalidate(entity, target)
+		a.audit(r, id, entity+".reset_spend", entity, target, nil)
+		writeJSON(w, 200, map[string]any{"status": "ok", entity: target, "spend": 0})
+		return nil
+	}
+}
