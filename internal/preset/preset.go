@@ -41,14 +41,18 @@ var presets = map[string]Preset{
 	"spark":       {Label: "讯飞星火", APIBase: "https://spark-api-open.xf-yun.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"sensenova":   {Label: "商汤日日新", APIBase: "https://api.sensenova.cn/compatible-mode/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	// ---- 境外 ----
-	"openai":     {Label: "OpenAI", APIBase: "https://api.openai.com/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal, ResponsesAPI: true},
-	"anthropic":  {Label: "Anthropic Claude", APIBase: "https://api.anthropic.com", Format: core.FormatAnthropic, Region: core.RegionGlobal},
-	"azure":      {Label: "Azure OpenAI", APIBase: "", Format: core.FormatAzure, Region: core.RegionGlobal, ResponsesAPI: true},
-	"gemini":     {Label: "Google Gemini (OpenAI 兼容)", APIBase: "https://generativelanguage.googleapis.com/v1beta/openai", Format: core.FormatOpenAI, Region: core.RegionGlobal},
-	"openrouter": {Label: "OpenRouter", APIBase: "https://openrouter.ai/api/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
-	"xai":        {Label: "xAI Grok", APIBase: "https://api.x.ai/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
-	"mistral":    {Label: "Mistral", APIBase: "https://api.mistral.ai/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
-	"groq":       {Label: "Groq", APIBase: "https://api.groq.com/openai/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
+	"openai":    {Label: "OpenAI", APIBase: "https://api.openai.com/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal, ResponsesAPI: true},
+	"anthropic": {Label: "Anthropic Claude", APIBase: "https://api.anthropic.com", Format: core.FormatAnthropic, Region: core.RegionGlobal},
+	"azure":     {Label: "Azure OpenAI", APIBase: "", Format: core.FormatAzure, Region: core.RegionGlobal, ResponsesAPI: true},
+	"gemini":    {Label: "Google Gemini (OpenAI 兼容)", APIBase: "https://generativelanguage.googleapis.com/v1beta/openai", Format: core.FormatOpenAI, Region: core.RegionGlobal},
+	// Native Google / AWS wire formats (the "gemini" preset above stays on Google's OpenAI-compatible endpoint).
+	"gemini_native": {Label: "Google Gemini (原生 generateContent)", APIBase: "https://generativelanguage.googleapis.com/v1beta", Format: core.FormatGemini, Region: core.RegionGlobal},
+	"vertex_ai":     {Label: "Google Vertex AI (Gemini / Claude)", APIBase: "", Format: core.FormatGemini, Region: core.RegionGlobal},
+	"bedrock":       {Label: "AWS Bedrock (Converse / InvokeModel)", APIBase: "", Format: core.FormatBedrock, Region: core.RegionGlobal},
+	"openrouter":    {Label: "OpenRouter", APIBase: "https://openrouter.ai/api/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
+	"xai":           {Label: "xAI Grok", APIBase: "https://api.x.ai/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
+	"mistral":       {Label: "Mistral", APIBase: "https://api.mistral.ai/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
+	"groq":          {Label: "Groq", APIBase: "https://api.groq.com/openai/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
 	// ---- 私有化 ----
 	"ollama":           {Label: "Ollama", APIBase: "http://127.0.0.1:11434/v1", Format: core.FormatOpenAI, Region: core.RegionPrivate},
 	"vllm":             {Label: "vLLM", APIBase: "", Format: core.FormatOpenAI, Region: core.RegionPrivate},
@@ -64,6 +68,8 @@ var aliases = map[string]string{
 	"baidu": "qianfan", "ernie": "qianfan", "wenxin": "qianfan",
 	"tencent": "hunyuan", "yi": "lingyi", "lingyiwanwu": "lingyi", "xfyun": "spark", "xunfei": "spark",
 	"claude": "anthropic", "google": "gemini", "grok": "xai",
+	"google_ai_studio": "gemini_native", "gemini-native": "gemini_native", "vertex": "vertex_ai", "vertex-ai": "vertex_ai",
+	"vertex_ai_beta": "vertex_ai", "aws": "bedrock", "aws_bedrock": "bedrock", "bedrock_converse": "bedrock",
 	"openai_compatible": "custom", "openai-compatible": "custom", "hosted_vllm": "vllm",
 }
 

@@ -15,6 +15,7 @@ import (
 	"stllm/internal/autoroute"
 	"stllm/internal/core"
 	"stllm/internal/preset"
+	"stllm/internal/secretmgr"
 )
 
 // Duration accepts "30s"/"5m"/"1h" strings or a bare number of seconds.
@@ -67,6 +68,11 @@ type Config struct {
 	MCPServers  []MCPServer        `yaml:"mcp_servers"`  // upstream MCP servers behind the MCP gateway (see mcp.go)
 	MCP         MCPSettings        `yaml:"mcp_settings"` // MCP gateway tuning (see mcp.go)
 	AutoRouters []*autoroute.Spec  `yaml:"-"`            // model_list entries whose model is "auto_router/..." (see autoroute.go)
+	OTel        OTel               `yaml:"otel"`         // OpenTelemetry OTLP/HTTP export (see otel.go)
+	// Secrets resolves secret manager references (secret_managers:, see secrets.go); nil when none is declared.
+	// SecretsVersion is its version when this config was resolved (a later change triggers a reload).
+	Secrets        *secretmgr.Registry `yaml:"-"`
+	SecretsVersion uint64              `yaml:"-"`
 }
 
 type Server struct {
@@ -79,9 +85,12 @@ type Server struct {
 	ShutdownTimeout Duration `yaml:"shutdown_timeout"`  // graceful drain, default 30s
 	AdminAllowedIPs []string `yaml:"admin_allowed_ips"` // CIDRs/IPs allowed to call management API + UI; empty = all
 	TrustedProxies  []string `yaml:"trusted_proxies"`   // CIDRs whose X-Forwarded-For is trusted
-	CORSOrigins     []string `yaml:"cors_origins"`
-	Timezone        string   `yaml:"timezone"` // default Asia/Shanghai
-	DisableUI       bool     `yaml:"disable_ui"`
+	// RequireHTTPS refuses requests a trusted proxy reports as having reached it over plain http
+	// (X-Forwarded-Proto / Cf-Visitor / Forwarded) and adds HSTS to https responses; see internal/server/https.go.
+	RequireHTTPS bool     `yaml:"require_https"`
+	CORSOrigins  []string `yaml:"cors_origins"`
+	Timezone     string   `yaml:"timezone"` // default Asia/Shanghai
+	DisableUI    bool     `yaml:"disable_ui"`
 	// AuthFailLimit throttles repeated invalid credentials on the data plane: after this many failed
 	// authentications from one client IP within 5 minutes the IP gets 429 + Retry-After for AuthFailLockout.
 	// Default 100 (high enough that a whole office behind one NAT address is not locked out by a few
@@ -180,6 +189,8 @@ type ModelParams struct {
 	LitellmCredentialName string `yaml:"litellm_credential_name" json:"litellm_credential_name"`
 	// Settings of an auto-router entry (model: auto_router/...); see autoroute.go.
 	AutoRouterParams `yaml:",inline"`
+	// Settings of the native cloud adapters (vertex_ai/..., bedrock/...); see cloud.go.
+	CloudModelParams `yaml:",inline"`
 }
 
 type ModelInfo struct {
@@ -257,6 +268,8 @@ type Cache struct {
 	MaxEntryKB  int      `yaml:"max_entry_kb"`  // skip caching larger responses, default 512
 	MaxMemoryMB int      `yaml:"max_memory_mb"` // memory backend byte cap, default 256
 	Scope       string   `yaml:"scope"`         // global | team | key (default key: no cross-tenant leakage)
+	// Semantic is the opt-in semantic (embedding similarity) cache; see cache_semantic.go.
+	Semantic CacheSemantic `yaml:"semantic"`
 }
 
 type RateLimit struct {
@@ -283,6 +296,12 @@ type Guardrail struct {
 	KeywordFiles []string           `yaml:"keyword_files"` // one keyword per line, '#' comments
 	Patterns     []GuardrailPattern `yaml:"patterns"`
 	Webhook      GuardrailWebhook   `yaml:"webhook"`
+	// Third-party providers (type: aliyun_text_moderation | tencent_text_moderation | presidio |
+	// openai_moderation); see guardrail_providers.go.
+	Aliyun           GuardrailAliyun           `yaml:"aliyun"`
+	Tencent          GuardrailTencent          `yaml:"tencent"`
+	Presidio         GuardrailPresidio         `yaml:"presidio"`
+	OpenAIModeration GuardrailOpenAIModeration `yaml:"openai_moderation"`
 }
 
 type GuardrailPattern struct {
@@ -330,7 +349,7 @@ const (
 )
 
 type Callback struct {
-	Type          string            `yaml:"type"` // webhook | file | langfuse
+	Type          string            `yaml:"type"` // webhook | file | langfuse | s3 | aliyun_sls | datadog | elasticsearch | opensearch
 	URL           string            `yaml:"url"`  // webhook
 	Headers       map[string]string `yaml:"headers"`
 	Path          string            `yaml:"path"` // file (JSONL, rotated by size)
@@ -340,6 +359,37 @@ type Callback struct {
 	SecretKey     string            `yaml:"secret_key"`
 	BatchSize     int               `yaml:"batch_size"`
 	FlushInterval Duration          `yaml:"flush_interval"`
+	// langfuse_otel (Langfuse through its OTLP endpoint): host + public_key / secret_key (HTTP Basic), or
+	// secret_key + project_id (Bearer). CaptureContent sends prompts and completions (already masked).
+	ProjectID      string `yaml:"project_id"`
+	CaptureContent bool   `yaml:"capture_content"`
+
+	// Object storage / log service / search sinks (s3 | aliyun_sls | datadog | elasticsearch | opensearch).
+	// SecretKey above doubles as the S3 / SLS secret access key. See internal/observe/sink_*.go.
+	Endpoint      string   `yaml:"endpoint"`       // s3: custom endpoint (OSS / COS / MinIO); aliyun_sls: region endpoint; elasticsearch: base URL
+	Region        string   `yaml:"region"`         // s3 signing region (default us-east-1)
+	Bucket        string   `yaml:"bucket"`         // s3
+	Prefix        string   `yaml:"prefix"`         // s3 object key prefix
+	AccessKey     string   `yaml:"access_key"`     // s3 / aliyun_sls access key id
+	SessionToken  string   `yaml:"session_token"`  // s3 / aliyun_sls STS token (optional)
+	PathStyle     *bool    `yaml:"path_style"`     // s3: true = endpoint/bucket/key, false = bucket.endpoint/key
+	SSE           string   `yaml:"sse"`            // s3: x-amz-server-side-encryption value (AES256 | aws:kms)
+	SSEKMSKeyID   string   `yaml:"sse_kms_key_id"` // s3: KMS key for sse: aws:kms
+	MaxBufferMB   int      `yaml:"max_buffer_mb"`  // s3: cap on not-yet-uploaded compressed data, default 64
+	Project       string   `yaml:"project"`        // aliyun_sls
+	Logstore      string   `yaml:"logstore"`       // aliyun_sls
+	Topic         string   `yaml:"topic"`          // aliyun_sls
+	Source        string   `yaml:"source"`         // aliyun_sls / datadog (ddsource)
+	APIKey        string   `yaml:"api_key"`        // datadog DD-API-KEY; elasticsearch API key ("Authorization: ApiKey ...")
+	Site          string   `yaml:"site"`           // datadog site, e.g. datadoghq.com, datadoghq.eu, us5.datadoghq.com
+	Service       string   `yaml:"service"`        // datadog service
+	Tags          []string `yaml:"tags"`           // datadog ddtags
+	Index         string   `yaml:"index"`          // elasticsearch index pattern, strftime %Y %m %d %H (default stllm-logs-%Y.%m.%d)
+	Username      string   `yaml:"username"`       // elasticsearch basic auth
+	Password      string   `yaml:"password"`       // elasticsearch basic auth
+	SkipTLSVerify bool     `yaml:"skip_tls_verify"`
+	CAFile        string   `yaml:"ca_file"`  // PEM bundle trusted in addition to the system roots
+	Compress      *bool    `yaml:"compress"` // gzip request bodies where optional (default true)
 }
 
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -394,7 +444,11 @@ func Parse(raw []byte) (*Config, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("配置引用了未设置的环境变量: %s", strings.Join(missing, ", "))
 	}
-	cfg := &Config{}
+	secrets, secretsVersion, err := resolveSecretRefs(&root) // vault/... , aliyun_kms/... references; see secrets.go
+	if err != nil {
+		return nil, err
+	}
+	cfg := &Config{Secrets: secrets, SecretsVersion: secretsVersion}
 	if len(root.Content) > 0 {
 		dec := root.Content[0]
 		if err := dec.Decode(cfg); err != nil {
@@ -406,6 +460,9 @@ func Parse(raw []byte) (*Config, error) {
 	cfg.applyMCPDefaults()
 	if err := cfg.build(); err != nil {
 		return nil, err
+	}
+	if cfg.Server.RequireHTTPS && len(cfg.Server.TrustedProxies) == 0 && cfg.Server.TLSCertFile == "" {
+		return nil, fmt.Errorf("server.require_https 需要 server.trusted_proxies (其 X-Forwarded-Proto 可信的反向代理 / 隧道地址) 或 server.tls_cert_file: 否则网关无从得知客户端使用的协议")
 	}
 	if err := cfg.validateMCP(); err != nil {
 		return nil, err
@@ -614,6 +671,7 @@ func (c *Config) applyDefaults() {
 		c.Logging.MetricsMaxSeries = DefaultMetricsMaxSeries
 	}
 	c.JWTAuth.applyDefaults()
+	c.applyExtDefaults() // otel, cache.semantic
 }
 
 func (c *Config) build() error {
@@ -633,11 +691,17 @@ func (c *Config) build() error {
 			c.AutoRouters = append(c.AutoRouters, spec)
 			continue
 		}
+		if err := loadCredentialFile(&e.Params); err != nil { // vertex_credentials may name a key file here
+			return fmt.Errorf("model_list[%d] (%s): %w", i, e.ModelName, err)
+		}
 		d, err := BuildDeployment(e.ModelName, e.Params, e.ModelInfo, &c.Router, c.General.USDToCNY)
 		if err != nil {
 			return fmt.Errorf("model_list[%d] (%s): %w", i, e.ModelName, err)
 		}
 		d.Source = "config"
+		if d.Cloud != nil {
+			d.Cloud.Ambient = true // only config-file deployments may use the gateway process's own cloud identity
+		}
 		if n := seen[d.ID]; n > 0 { // identical duplicates still need distinct ids
 			d.ID = fmt.Sprintf("%s-%d", d.ID, n)
 		}
@@ -685,6 +749,9 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 	if p.StreamUsage != nil {
 		d.StreamUsage = *p.StreamUsage
 	}
+	if err := applyCloud(d, p, d.Mode); err != nil { // vertex_ai / bedrock: format, endpoint, credentials (cloud.go)
+		return nil, err
+	}
 	d.ResponsesAPI = ps.ResponsesAPI && d.Format != core.FormatAnthropic
 	if p.ResponsesAPI != nil {
 		d.ResponsesAPI = *p.ResponsesAPI && d.Format != core.FormatAnthropic
@@ -702,7 +769,7 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 		return nil, fmt.Errorf("api_base 必须以 http:// 或 https:// 开头: %s", d.APIBase)
 	}
 	switch d.Format {
-	case core.FormatOpenAI, core.FormatAzure, core.FormatAnthropic:
+	case core.FormatOpenAI, core.FormatAzure, core.FormatAnthropic, core.FormatGemini, core.FormatBedrock:
 	default:
 		return nil, fmt.Errorf("不支持的 format %q", d.Format)
 	}
@@ -769,7 +836,8 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 		return nil, fmt.Errorf("不支持的计价货币 %q (可选: CNY, USD)", pr.Currency)
 	}
 	idParts := []string{modelName, d.Provider, upstream, d.APIBase, d.APIVersion, d.APIKey}
-	if d.CredentialName != "" { // only then, so ids of deployments without a credential are unchanged
+	idParts = append(idParts, cloudIDParts(d)...) // nil unless a cloud adapter is configured
+	if d.CredentialName != "" {                   // only then, so ids of deployments without a credential are unchanged
 		idParts = append(idParts, "credential:"+d.CredentialName)
 	}
 	sum := sha256.Sum256([]byte(strings.Join(idParts, "\x00")))
@@ -842,6 +910,7 @@ func (c *Config) validate() error {
 	for _, g := range c.Guardrails {
 		switch g.Type {
 		case "pii", "keyword", "regex", "webhook":
+		case "aliyun_text_moderation", "tencent_text_moderation", "presidio", "openai_moderation":
 		default:
 			return fmt.Errorf("guardrail %s: 不支持的 type %q", g.Name, g.Type)
 		}
@@ -855,6 +924,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("logging.metrics_max_series 必须在 1 到 %d 之间 (0 或留空 = 默认 %d)", MaxMetricsMaxSeries, DefaultMetricsMaxSeries)
 	}
 	if err := c.validateAutoRouters(); err != nil {
+		return err
+	}
+	if err := c.validateExt(); err != nil { // otel, cache.semantic
 		return err
 	}
 	return c.JWTAuth.validate()

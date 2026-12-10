@@ -54,12 +54,18 @@ type MCPServer struct {
 	Description string `yaml:"description"`
 	URL         string `yaml:"url"`
 	Transport   string `yaml:"transport"` // http (Streamable HTTP, default) | sse (legacy HTTP+SSE)
-	// AuthType: none (default) | bearer_token | api_key | authorization. AuthValue is the secret
+	// AuthType: none (default) | bearer_token | api_key | authorization | oauth2. AuthValue is the secret
 	// (os.environ/NAME or ${NAME} are resolved); AuthHeader names the header for api_key (default X-API-Key).
+	// oauth2 = the client-credentials grant configured under OAuth2.
 	AuthType   string            `yaml:"auth_type"`
 	AuthValue  string            `yaml:"auth_value"`
 	AuthHeader string            `yaml:"auth_header_name"`
+	OAuth2     *MCPOAuth2        `yaml:"oauth2"`
 	Headers    map[string]string `yaml:"headers"` // static headers sent upstream
+	// Prompts / Resources: proxy the server's prompts / resources (default true). false keeps the server
+	// tools-only: its prompts and resources are neither listed nor readable through the gateway.
+	Prompts   *bool `yaml:"prompts"`
+	Resources *bool `yaml:"resources"`
 	// ExtraHeaders names the request headers a caller may supply for this server as x-mcp-{alias}-{header}
 	// (authorization is always accepted).
 	ExtraHeaders    []string `yaml:"extra_headers"`
@@ -71,6 +77,22 @@ type MCPServer struct {
 	Enabled         *bool    `yaml:"enabled"`
 	Timeout         Duration `yaml:"timeout"`       // overrides mcp_settings.call_timeout
 	MaxResultKB     int      `yaml:"max_result_kb"` // overrides mcp_settings.max_result_kb
+}
+
+// MCPOAuth2 configures the OAuth 2.0 client-credentials grant towards an upstream MCP server: the gateway
+// exchanges client_id + client_secret at token_url for a bearer token, caches it and refreshes it early.
+type MCPOAuth2 struct {
+	TokenURL     string   `yaml:"token_url"`
+	ClientID     string   `yaml:"client_id"`
+	ClientSecret string   `yaml:"client_secret"` // os.environ/NAME or ${NAME}
+	Scopes       []string `yaml:"scopes"`
+	Audience     string   `yaml:"audience"` // optional "audience" parameter (Auth0-style authorization servers)
+	// Resource is the RFC 8707 resource indicator; default: the server's url. OmitResource leaves it out
+	// (some authorization servers reject the parameter).
+	Resource     string `yaml:"resource"`
+	OmitResource bool   `yaml:"omit_resource"`
+	// TokenAuthMethod: client_secret_post (default: credentials in the form body) | client_secret_basic.
+	TokenAuthMethod string `yaml:"token_auth_method"`
 }
 
 // MCPAliasPattern is the shape of an MCP server alias: it prefixes tool names ("<alias>-<tool>") and appears
@@ -151,8 +173,25 @@ func (c *Config) validateMCP() error {
 			if s.AuthValue == "" {
 				return fmt.Errorf("%s: auth_type=%s 需要 auth_value", where, s.AuthType)
 			}
+		case "oauth2":
+			o := s.OAuth2
+			if o == nil || o.TokenURL == "" || o.ClientID == "" || o.ClientSecret == "" {
+				return fmt.Errorf("%s: auth_type=oauth2 需要 oauth2.token_url / client_id / client_secret (仅支持 client_credentials 授权)", where)
+			}
+			tu, terr := url.Parse(o.TokenURL)
+			if terr != nil || (tu.Scheme != "http" && tu.Scheme != "https") || tu.Host == "" || tu.User != nil {
+				return fmt.Errorf("%s: oauth2.token_url 必须是不含用户名密码的 http(s) 地址", where)
+			}
+			switch o.TokenAuthMethod {
+			case "", "client_secret_post", "client_secret_basic":
+			default:
+				return fmt.Errorf("%s: oauth2.token_auth_method 仅支持 client_secret_post / client_secret_basic", where)
+			}
 		default:
-			return fmt.Errorf("%s: auth_type 仅支持 none / bearer_token / api_key / authorization", where)
+			return fmt.Errorf("%s: auth_type 仅支持 none / bearer_token / api_key / authorization / oauth2", where)
+		}
+		if s.AuthType != "oauth2" && s.OAuth2 != nil {
+			return fmt.Errorf("%s: 配置了 oauth2 但 auth_type 不是 oauth2", where)
 		}
 		if s.CostPerCall < 0 {
 			return fmt.Errorf("%s: cost_per_call 不能为负数", where)
