@@ -1,0 +1,6 @@
+# Cases that are NOT run in Redis mode only (CONF_REDIS=1), same format as deselected.txt:
+#   <pytest node id relative to $LITELLM_SRC/tests/e2e> | <category> | <reason>
+# In the default run these cases are left to upstream's own handling (they skip themselves when no Redis is
+# reachable). With a reachable Redis they run, so anything that asserts LiteLLM's own Redis key layout rather than
+# proxy behaviour is listed here.
+quota_management/budgets/test_spend_counter_reseed_e2e.py::test_cold_counter_reseed_keeps_counter_equal_to_db_spend | litellm-internal:redis-spend-counter | reads LiteLLM's cross-pod spend counter straight from Redis (key spend:key:{sha256 of the raw virtual key}, expiring after default_redis_ttl) and compares it with the database spend after a concurrent re-seed; stllm has no such counter (spend is accounted per replica in memory and synchronised through the database, Redis holds only rate-limit windows and cached responses), so with a reachable Redis the case waits 80 s and then fails on "the burst did not reseed the cold counter". Without Redis upstream skips it.

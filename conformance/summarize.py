@@ -14,7 +14,10 @@ def suite_of(classname: str, file: str | None) -> str:
 
 
 def main() -> int:
+    # deselected: the deselection file that was in effect for the run (run.sh writes it per mode).
     junit, deselected = sys.argv[1], sys.argv[2]
+    if len(sys.argv) > 3 and sys.argv[3]:
+        print(f"Mode: {sys.argv[3]}\n")
     counts: dict[str, Counter[str]] = defaultdict(Counter)
     failures: list[tuple[str, str]] = []
     for case in ET.parse(junit).getroot().iter("testcase"):
