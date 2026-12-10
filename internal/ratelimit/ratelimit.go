@@ -181,18 +181,45 @@ func scopeKind(scope string) string {
 	}
 }
 
+// scopeName is the LiteLLM vocabulary for a scope kind ("api_key", "team", ...). The scope id is dropped.
+func scopeName(scope string) string {
+	kind, _, _ := strings.Cut(scope, ":")
+	switch kind {
+	case "key":
+		return "api_key"
+	case "team", "user", "model", "global":
+		return kind
+	case "org", "organization":
+		return "organization"
+	default:
+		return "caller"
+	}
+}
+
+// limitError builds the 429. The message has a Chinese sentence for people and, after it, the sentence
+// LiteLLM clients and dashboards match on ("Rate limit exceeded for api_key. Limit type: requests.
+// Current limit: 3, Remaining: 0."); unlike LiteLLM's it names the scope kind only, never the key hash.
+// The same facts are on Error.Limit for programmatic use.
+//
+// Remaining is always 0 here: a request is only rejected when the window estimate has reached the limit
+// (RPM: no whole request left; TPM: no headroom; concurrency: every slot taken).
 func limitError(scope string, kind int, limit int64, retryAfter time.Duration) *core.Error {
 	who := scopeKind(scope)
-	var msg string
+	var msg, typ string
 	switch kind {
 	case kindRPM:
-		msg = fmt.Sprintf("%s的请求速率已达上限（RPM %d），请稍后重试", who, limit)
+		msg, typ = fmt.Sprintf("%s的请求速率已达上限（RPM %d），请稍后重试", who, limit), "requests"
 	case kindTPM:
-		msg = fmt.Sprintf("%s的 Token 速率已达上限（TPM %d），请稍后重试", who, limit)
+		msg, typ = fmt.Sprintf("%s的 Token 速率已达上限（TPM %d），请稍后重试", who, limit), "tokens"
 	default:
-		msg = fmt.Sprintf("%s的并发请求数已达上限（并发 %d），请稍后重试", who, limit)
+		msg, typ = fmt.Sprintf("%s的并发请求数已达上限（并发 %d），请稍后重试", who, limit), "parallel_requests"
 	}
-	return core.ErrRateLimited(msg, retryAfter)
+	info := &core.LimitInfo{Scope: scopeName(scope), Type: typ, Limit: limit}
+	msg += fmt.Sprintf(" (Rate limit exceeded for %s. Limit type: %s. Current limit: %d, Remaining: %d.)",
+		info.Scope, info.Type, info.Limit, info.Remaining)
+	e := core.ErrRateLimited(msg, retryAfter)
+	e.Limit = info
+	return e
 }
 
 func limitOf(l *Limit, kind int) int64 {

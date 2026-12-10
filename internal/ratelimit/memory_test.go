@@ -1,6 +1,12 @@
 package ratelimit
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"stllm/internal/core"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -208,4 +214,43 @@ func BenchmarkMemoryAcquireParallelNoGlobal(b *testing.B) {
 			tk.Release(450)
 		}
 	})
+}
+
+// The 429 names the limit that was hit in LiteLLM's terms and on Error.Limit, never the scope id.
+func TestLimitErrorDetails(t *testing.T) {
+	m := newMemory(Window, time.Hour)
+	defer m.Close()
+	ctx := context.Background()
+	secret := "key:0123456789abcdef0123456789abcdef"
+	cases := []struct {
+		limit Limit
+		typ   string
+		scope string
+		n     int64
+	}{
+		{Limit{Scope: secret, RPM: 1}, "requests", "api_key", 1},
+		{Limit{Scope: "team:research", TPM: 10}, "tokens", "team", 10},
+		{Limit{Scope: "global", MaxParallel: 1}, "parallel_requests", "global", 1},
+		{Limit{Scope: "weird", RPM: 1}, "requests", "caller", 1},
+	}
+	for _, c := range cases {
+		if _, err := m.Acquire(ctx, []Limit{c.limit}, 50); err != nil {
+			t.Fatalf("%s first: %v", c.scope, err)
+		}
+		_, err := m.Acquire(ctx, []Limit{c.limit}, 50)
+		var e *core.Error
+		if !errors.As(err, &e) || e.Status != 429 || e.Limit == nil {
+			t.Fatalf("%s second: %v", c.scope, err)
+		}
+		if *e.Limit != (core.LimitInfo{Scope: c.scope, Type: c.typ, Limit: c.n, Remaining: 0}) {
+			t.Fatalf("%s limit info: %+v", c.scope, *e.Limit)
+		}
+		want := fmt.Sprintf("Rate limit exceeded for %s. Limit type: %s. Current limit: %d, Remaining: 0.", c.scope, c.typ, c.n)
+		if !strings.Contains(e.Message, want) || strings.Contains(e.Message, "0123456789abcdef") || strings.Contains(e.Message, "research") {
+			t.Fatalf("%s message: %s", c.scope, e.Message)
+		}
+		if e.RetryAfter <= 0 {
+			t.Fatalf("%s: no RetryAfter", c.scope)
+		}
+	}
 }
