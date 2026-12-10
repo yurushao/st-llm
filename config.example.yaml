@@ -12,6 +12,10 @@ server:
   timezone: Asia/Shanghai        # 日报表、预算周期按此时区计算
   # admin_allowed_ips: [10.0.0.0/8]      # 仅允许这些网段访问管理接口与控制台
   # trusted_proxies: [10.0.0.0/8]        # 信任这些反向代理传入的 X-Forwarded-For
+  # 反向代理 / 隧道 (如 Cloudflare Tunnel) 之后强制 HTTPS: 可信代理声明客户端用的是 http 时
+  # (X-Forwarded-Proto / Cf-Visitor / Forwarded), 在鉴权前返回 403 (不重定向 API 请求, 仅控制台页面 308),
+  # https 请求的响应带 HSTS。需要 trusted_proxies (Cloudflare Tunnel 同机部署时为 127.0.0.1/32) 或 tls_cert_file。
+  # require_https: true
   # cors_origins: ["https://chat.example.com"]
   # 数据面防撞库: 同一来源地址 5 分钟内出示的无效凭证 (无效虚拟密钥 / 无效 JWT) 达到该次数后,
   # 该地址在 auth_fail_lockout 内直接得到 429 + Retry-After。默认值偏宽松, 避免同一出口 NAT 后的办公室
@@ -51,6 +55,7 @@ general:
 # model 格式为 "厂商/上游模型名"。内置厂商: deepseek dashscope(通义) zhipu moonshot volcengine(豆包)
 # qianfan(文心) hunyuan minimax siliconflow stepfun lingyi baichuan spark sensenova
 # openai anthropic azure gemini openrouter xai mistral groq ollama vllm xinference custom custom_anthropic
+# 原生协议: gemini_native (Gemini generateContent)  vertex_ai (Gemini / Claude on Vertex AI)  bedrock (AWS Bedrock)
 # 下列价格仅为示例, 请以各厂商官网最新价格为准。单位: 元 / 百万 tokens
 model_list:
   - model_name: deepseek-chat
@@ -134,6 +139,77 @@ model_list:
   #   params:
   #     model: azure/gpt-4o-deploy
   #     credential_name: azure-prod      # 由凭据提供 api_key (以及凭据里的 api_base / api_version)
+
+  # ---- 原生云厂商适配: Gemini 原生 / Vertex AI / AWS Bedrock ----
+  # 注意: 这三类适配目前只在模拟上游上验证过, 尚未对真实的 Google / AWS 服务验证 (见 README "已知限制")。
+  # 它们与其他部署走同一条流水线, 可以和 OpenAI / Anthropic 格式的部署放在同一个模型组里做负载均衡与回退。
+  #
+  # Gemini 原生 generateContent (Google AI Studio 的 API Key, 经 x-goog-api-key 发送)。
+  # 已有的 gemini/<模型> 写法不变, 仍走 Google 的 OpenAI 兼容端点。
+  # - model_name: gemini-flash
+  #   params:
+  #     model: gemini_native/gemini-2.5-flash
+  #     api_key: os.environ/GEMINI_API_KEY
+  #     # api_base: https://generativelanguage.googleapis.com/v1beta    # 默认值; 兼容 Gemini 原生协议的代理填其地址
+  #     # extra_body:                                                   # Gemini 自有字段原样透传
+  #     #   safetySettings: [{ category: HARM_CATEGORY_HARASSMENT, threshold: BLOCK_ONLY_HIGH }]
+  #   model_info: { input_cost_per_mtok: 0.3, output_cost_per_mtok: 2.5, currency: USD }
+  # - model_name: gemini-embedding
+  #   params: { model: gemini_native/gemini-embedding-001, api_key: os.environ/GEMINI_API_KEY }
+  #   model_info: { mode: embedding }
+  #
+  # Vertex AI 上的 Gemini。vertex_credentials 为服务账号密钥: 密钥文件路径 (仅配置文件支持)、JSON 字符串
+  # 或内联对象; 省略时使用网关进程自身的身份 (GOOGLE_APPLICATION_CREDENTIALS, 否则 GCE / GKE 元数据服务),
+  # 这种用法只能写在配置文件里, 通过管理接口添加的模型必须自带密钥。
+  # - model_name: gemini-pro
+  #   params:
+  #     model: vertex_ai/gemini-2.5-pro
+  #     vertex_project: my-gcp-project          # 省略时取服务账号密钥中的 project_id
+  #     vertex_location: us-central1            # 默认 us-central1; global 使用全局端点
+  #     vertex_credentials: /etc/stllm/vertex-sa.json
+  #   model_info: { input_cost_per_mtok: 1.25, output_cost_per_mtok: 10, currency: USD }
+  #
+  # Vertex AI 上的 Claude (rawPredict / streamRawPredict; 上游为 Anthropic 协议)。
+  # - model_name: claude-sonnet-vertex
+  #   params:
+  #     model: vertex_ai/claude-sonnet-4-5@20250929
+  #     vertex_project: my-gcp-project
+  #     vertex_location: global
+  #     vertex_credentials: /etc/stllm/vertex-sa.json
+  #
+  # AWS Bedrock, Converse / ConverseStream (默认)。凭证: aws_access_key_id + aws_secret_access_key
+  # (+ aws_session_token), 或 api_key 填 Bedrock API Key; 都省略时使用进程环境变量
+  # (AWS_BEARER_TOKEN_BEDROCK, 否则 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN; 仅配置文件支持)。
+  # 不支持 AssumeRole / Web Identity / 实例角色; 临时凭证不会自动续期。
+  # - model_name: claude-sonnet-bedrock
+  #   params:
+  #     model: bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0     # 可带跨区域推理配置前缀, 也可以是 ARN
+  #     aws_region_name: us-east-1
+  #     aws_access_key_id: os.environ/AWS_ACCESS_KEY_ID
+  #     aws_secret_access_key: os.environ/AWS_SECRET_ACCESS_KEY
+  #     # extra_body:
+  #     #   guardrailConfig: { guardrailIdentifier: abc123, guardrailVersion: "1" }
+  #   model_info: { input_cost_per_mtok: 3, output_cost_per_mtok: 15, currency: USD }
+  # - model_name: nova-pro
+  #   params: { model: bedrock/amazon.nova-pro-v1:0, aws_region_name: us-east-1, api_key: os.environ/AWS_BEARER_TOKEN_BEDROCK }
+  #
+  # Bedrock 上的 Claude 走 InvokeModel (Anthropic 协议原样透传, /v1/messages 客户端的 thinking 签名等完整保留)。
+  # - model_name: claude-sonnet-bedrock-invoke
+  #   params:
+  #     model: bedrock/invoke/us.anthropic.claude-sonnet-4-20250514-v1:0
+  #     aws_region_name: us-east-1
+  #
+  # Bedrock 向量模型 (Titan / Cohere, 经 InvokeModel)。
+  # - model_name: titan-embed
+  #   params: { model: "bedrock/amazon.titan-embed-text-v2:0", aws_region_name: us-east-1 }
+  #   model_info: { mode: embedding }
+  #
+  # 厂商直通路由无需额外配置: 上面的部署存在时, 客户端即可用厂商 SDK 访问
+  #   <网关>/gemini/v1beta/models/gemini-2.5-flash:generateContent      (x-goog-api-key: <网关虚拟密钥>)
+  #   <网关>/vertex_ai/v1/projects/-/locations/-/publishers/google/models/gemini-2.5-pro:generateContent
+  #   <网关>/bedrock/model/<模型 id>/converse                             (AWS SDK: Access Key Id 填网关虚拟密钥)
+  #   <网关>/anthropic/v1/messages   <网关>/openai/v1/chat/completions   <网关>/azure/openai/deployments/<部署>/...
+  # 路径或请求体中的模型名可以是 model_name, 也可以是厂商自己的模型 id。
 
   # ---- 自动路由 (auto-router): 虚拟模型, 按请求内容选择真正提供服务的模型 ----
   # 目标模型必须是本文件 model_list 中的 model_name (或 router.model_aliases 中的别名); `stllm --check` 会校验。
@@ -232,6 +308,26 @@ cache:
   backend: memory        # memory | redis
   ttl: 1h
   scope: key             # key | team | global  (默认按密钥隔离, 避免跨租户读到他人缓存)
+  # 语义缓存（默认关闭）：提问与之前某次提问足够相似时，直接返回那一次的回答。
+  #   - 只比较“最后一条用户消息”的相似度；系统提示词、之前的对话轮次、采样参数（temperature、max_tokens ...）、
+  #     模型组、接口必须完全相同，并且在同一个缓存 scope 内（按上面的 scope：密钥 / 团队 / 全局），绝不跨租户命中
+  #   - 带 tools / functions、图片或其他非文本内容、工具调用结果的请求永远不走语义缓存
+  #   - 需要逐请求开启：请求体带 "cache": {"semantic": true}（default_on: true 时改为逐请求用 false 关闭）；
+  #     请求可用 "cache": {"similarity_threshold": 0.98} 把阈值调得更严，不能调得更松
+  #   - 提问经网关自己的向量模型生成向量（计入调用方消费，单独一条调用日志）；向量调用失败或超时按未命中处理
+  #   - 命中时响应头 X-Stllm-Cache: HIT、X-Stllm-Cache-Type: semantic、X-Stllm-Cache-Similarity: 0.9731，
+  #     调用日志 route_info 含 cache=semantic;similarity=0.9731
+  # semantic:
+  #   enabled: true
+  #   embedding_model: bge-m3          # model_list 中一个 mode: embedding 的模型名
+  #   similarity_threshold: 0.95       # 余弦相似度下限，(0, 1]
+  #   default_on: false
+  #   backend: memory                  # memory | redis（多副本共享；向量存在 Redis 列表里，由网关逐条比较，不依赖 Redis 向量模块）
+  #   max_entries: 10000               # memory：索引条目总上限（先进先出淘汰）
+  #   max_scan: 1000                   # 每次查找在同一分区内最多比较的条目数（最新的若干条）；redis：每个分区保留的条目数
+  #   embedding_timeout: 2s
+  #   max_prompt_chars: 8000           # 超过此长度的提问不走语义缓存
+  #   # ttl: 1h                        # 默认同 cache.ttl
 
 rate_limit:
   backend: memory        # memory | redis (多副本共享)
@@ -264,6 +360,72 @@ guardrails:
   #   type: webhook                    # 对接企业自有的内容安全服务
   #   stage: input
   #   webhook: { url: "http://audit.internal/check", timeout: 3s, fail_open: false }
+  #
+  # ---- 第三方内容安全服务（追加到 guardrails: 列表）----
+  # 共同规则：
+  #   - timeout 默认 3s；fail_open 默认 false（服务报错 / 超时即拦截），设为 true 则放行并记一条 <服务>_error 命中
+  #   - 护栏按配置顺序执行，后面的护栏拿到的是前面护栏处理后的文本：把 pii（action: mask）写在第三方服务之前，
+  #     第三方服务就只会收到脱敏后的内容
+  #   - 命中记录只包含分类名，不包含命中的原文
+  #   - 流式输出：每累计约 2 KiB 及结束时各审核一次，只能拦截不能脱敏
+  #
+  #  - name: aliyun-moderation
+  #    type: aliyun_text_moderation        # 阿里云内容安全 文本审核增强版 PLUS（TextModerationPlus，2022-03-02）
+  #    stage: both                         # input 用 input_service，output 用 output_service
+  #    action: block                       # block | log（不支持 mask）
+  #    aliyun:
+  #      access_key_id: os.environ/ALIYUN_ACCESS_KEY_ID
+  #      access_key_secret: os.environ/ALIYUN_ACCESS_KEY_SECRET
+  #      region: cn-shanghai               # 公网地址 green-cip.<region>.aliyuncs.com；默认 cn-shanghai
+  #      # endpoint: https://green-cip-vpc.cn-shanghai.aliyuncs.com   # VPC 内网地址，设置后忽略 region
+  #      # input_service: llm_query_moderation       # 默认值
+  #      # output_service: llm_response_moderation   # 默认值
+  #      block_level: high                 # 达到该风险等级即视为违规：high（默认）| medium | low
+  #      # signature_version: v1           # v1（默认，HMAC-SHA1）| v3（ACS3-HMAC-SHA256）
+  #      # max_chars: 2000                 # 单次调用的字符上限（默认 输入 2000 / 输出 5000），超长文本拆成多次调用（最多 8 次）
+  #      timeout: 3s
+  #      fail_open: false
+  #
+  #  - name: tencent-moderation
+  #    type: tencent_text_moderation       # 腾讯云 文本内容安全 TMS（TextModeration，2020-12-29，TC3-HMAC-SHA256）
+  #    stage: both
+  #    action: block                       # block | log（不支持 mask）
+  #    tencent:
+  #      secret_id: os.environ/TENCENTCLOUD_SECRET_ID
+  #      secret_key: os.environ/TENCENTCLOUD_SECRET_KEY
+  #      region: ap-guangzhou              # 默认 ap-guangzhou
+  #      # biz_type: my_strategy           # 控制台中的审核策略 ID（可选）
+  #      # block_on_review: false          # true 时 Suggestion=Review 也拦截（默认只拦截 Block）
+  #      timeout: 3s
+  #      fail_open: false
+  #
+  #  - name: presidio
+  #    type: presidio                      # Microsoft Presidio（analyzer + anonymizer 两个 HTTP 服务）
+  #    stage: input
+  #    action: mask                        # mask：用 anonymizer 的结果替换原文（<EMAIL_ADDRESS> 等）；block：检出即拦截；log：只记录
+  #    presidio:
+  #      analyzer_url: http://presidio-analyzer:3000
+  #      anonymizer_url: http://presidio-anonymizer:3000   # action 为 mask 时必填
+  #      language: en                      # 默认 en；官方镜像只带英文模型，中文需要自行构建带中文模型的 analyzer 镜像
+  #      entities: [EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD]   # 留空 = analyzer 支持的全部实体
+  #      score_threshold: 0.5              # 低于该置信度的检出忽略（默认 0.5）
+  #      timeout: 3s
+  #      fail_open: false
+  #
+  #  - name: openai-moderation
+  #    type: openai_moderation             # OpenAI Moderations 兼容接口：POST {api_base}/moderations
+  #    stage: input
+  #    action: block                       # block | log（不支持 mask）
+  #    default_on: false                   # 仅对在 guardrails 中列出它的密钥生效
+  #    openai_moderation:
+  #      api_base: https://api.openai.com/v1      # 默认值；也可指向任意兼容服务
+  #      api_key: os.environ/OPENAI_API_KEY
+  #      model: omni-moderation-latest            # 可选，留空则不发送 model 字段
+  #      # categories:                            # 可选：分类 -> 分数阈值；配置后按阈值判定并忽略接口返回的 flagged
+  #      #   violence: 0.5
+  #      #   self-harm: 0.3
+  #      timeout: 3s
+  #      fail_open: false
 
 alerting:
   budget_thresholds: [0.8, 1.0]
@@ -277,9 +439,72 @@ logging:
   level: info
   format: json
   callbacks: []
-  #  - { type: file, path: ./data/logs/requests.jsonl, max_size_mb: 100 }     # 供 Filebeat / SLS / ELK 采集
+  #  - { type: file, path: ./data/logs/requests.jsonl, max_size_mb: 100 }     # 供 Filebeat 等采集
   #  - { type: webhook, url: "http://billing.internal/ingest" }
   #  - { type: langfuse, host: "http://langfuse.internal", public_key: os.environ/LANGFUSE_PK, secret_key: os.environ/LANGFUSE_SK }
+  #
+  #  # S3 兼容对象存储: gzip JSONL 对象, 键为 <prefix>/dt=YYYY-MM-DD/hour=HH/<实例>-<时间戳>-<序号>.jsonl.gz (UTC)
+  #  - type: s3
+  #    bucket: llm-logs
+  #    region: cn-north-1                    # 签名区域, 默认 us-east-1
+  #    # endpoint: 留空 = AWS S3 (https://s3.<region>.amazonaws.com)。其他服务填服务地址, 不带桶名与路径:
+  #    #   阿里云 OSS: https://oss-cn-hangzhou.aliyuncs.com   (region: oss-cn-hangzhou... 以 OSS 文档的 S3 兼容说明为准)
+  #    #   腾讯云 COS: https://cos.ap-guangzhou.myqcloud.com   (bucket 需带 APPID 后缀, region: ap-guangzhou)
+  #    #   MinIO:      http://minio.internal:9000
+  #    # endpoint: "http://minio.internal:9000"
+  #    # path_style: true                    # 默认: 自定义 endpoint 用路径风格 (endpoint/bucket/key);
+  #                                          # amazonaws.com / aliyuncs.com / myqcloud.com 域名用虚拟主机风格 (bucket.endpoint/key)
+  #    prefix: stllm/prod
+  #    access_key: os.environ/S3_ACCESS_KEY
+  #    secret_key: os.environ/S3_SECRET_KEY
+  #    # session_token: os.environ/S3_SESSION_TOKEN   # STS 临时凭证 (网关不会自动续期)
+  #    # sse: AES256                         # 或 aws:kms (可配 sse_kms_key_id)
+  #    max_size_mb: 16                       # 单个对象的未压缩大小上限, 达到即上传
+  #    flush_interval: 60s                   # 对象最长攒多久
+  #    max_buffer_mb: 64                     # 上传失败时内存中最多保留的待上传数据 (压缩后), 超出丢弃最旧的对象
+  #    # ca_file: /etc/ssl/private-ca.pem    # 私有 CA; skip_tls_verify: true 跳过校验 (仅限内网自签证书)
+  #
+  #  # 阿里云日志服务 SLS (PutLogs)。未对真实账号验证, 见 README "已知限制"
+  #  - type: aliyun_sls
+  #    endpoint: cn-hangzhou.log.aliyuncs.com         # 地域 endpoint (内网: cn-hangzhou-intranet.log.aliyuncs.com)
+  #    project: my-project
+  #    logstore: llm-gateway
+  #    access_key: os.environ/ALIYUN_ACCESS_KEY_ID
+  #    secret_key: os.environ/ALIYUN_ACCESS_KEY_SECRET
+  #    # session_token: os.environ/ALIYUN_STS_TOKEN
+  #    # topic: llm                          # 日志主题
+  #    # source: gateway-1                   # 日志来源, 默认主机名
+  #    # batch_size: 1000                    # 每个 LogGroup 的日志条数上限 (另有约 2.5 MB 的大小上限)
+  #
+  #  # Datadog 日志 (Logs intake v2)。未对真实账号验证
+  #  - type: datadog
+  #    api_key: os.environ/DD_API_KEY
+  #    site: datadoghq.com                   # datadoghq.eu / us3.datadoghq.com / us5.datadoghq.com / ap1.datadoghq.com ...
+  #    # url: "http://dd-proxy.internal/api/v2/logs"   # 经代理或自定义入口时直接给完整地址 (优先于 site)
+  #    service: stllm
+  #    # source: stllm                       # ddsource
+  #    # tags: ["env:prod", "team:ai-platform"]
+  #
+  #  # Elasticsearch / OpenSearch (_bulk)。type 可写 elasticsearch 或 opensearch
+  #  - type: opensearch
+  #    endpoint: "https://es.internal:9200"
+  #    index: "stllm-logs-%Y.%m.%d"          # 可用 %Y %m %d %H (按日志结束时间, UTC); _id = 请求 ID, 重试不重复
+  #    username: os.environ/ES_USER          # Basic 认证; 或 api_key: os.environ/ES_API_KEY (Authorization: ApiKey ...)
+  #    password: os.environ/ES_PASSWORD
+  #    # headers: { X-Tenant: llm }
+  #    # batch_size: 500                     # 每次 _bulk 的文档数
+  #    # compress: false                     # 默认 gzip 压缩请求体
+  #    # ca_file: /etc/ssl/es-ca.pem
+  #    # skip_tls_verify: true
+  #
+  #  # Langfuse（经其 OTLP 入口 /api/public/otel/v1/traces，protobuf）。每个请求一条 generation；与上面的 langfuse
+  #  # （旧版 ingestion 接口）二选一。未对真实 Langfuse 验证, 见 README
+  #  - type: langfuse_otel
+  #    host: "https://cloud.langfuse.com"     # 自建: http://langfuse.internal:3000
+  #    public_key: os.environ/LANGFUSE_PK     # public_key + secret_key → HTTP Basic 认证
+  #    secret_key: os.environ/LANGFUSE_SK
+  #    # project_id: proj_xxx                 # 不配 public_key 时: Authorization: Bearer <secret_key> + langfuse-project-id 请求头
+  #    # capture_content: true                # 发送提示词与回答（已经过输入护栏脱敏）；默认不发送
   # LiteLLM 兼容的 Prometheus 指标（默认关闭）。开启后 /metrics 在原有 stllm_* 指标之外，额外导出按虚拟密钥 / 团队 /
   # 用户 / 模型细分的 litellm_* 指标族（litellm_spend_metric_total、litellm_total_tokens_metric_total、
   # litellm_requests_metric_total、litellm_proxy_total_requests_metric_total、litellm_remaining_api_key_budget_metric ...，
@@ -290,6 +515,104 @@ logging:
   # metrics_per_key: true
   # metrics_max_series: 2000     # 每个 litellm_* 指标族最多保留的标签组合数；超出部分合并计入标签值为 "other" 的序列（总量不丢）
 
+# ---------------------------------------------------------------------------------------------------------
+# OpenTelemetry（OTLP/HTTP，protobuf 编码）—— 默认关闭
+#
+# 每个请求一条 trace：根 span（SERVER）带 GenAI 语义约定属性（gen_ai.operation.name、gen_ai.provider.name、
+# gen_ai.request.model、gen_ai.response.model、gen_ai.usage.input_tokens / output_tokens ...）与 stllm.* 属性（密钥别名、
+# 团队、费用、重试次数、回退来源 ...）；子 span：每次上游尝试（含重试与回退，CLIENT）、输入 / 输出护栏检查、缓存查找。
+# 请求带 W3C traceparent / tracestate 时接入调用方的 trace；发往上游厂商的请求带上网关的 traceparent。
+# 导出在后台进行：有界队列，满了即丢弃并计数；Collector 不可用时按退避重试（遵循 Retry-After），不影响请求。
+# 修改本段需重启。
+# ---------------------------------------------------------------------------------------------------------
+# otel:
+#   enabled: true
+#   endpoint: http://otel-collector:4318     # OTLP/HTTP 基地址，自动追加 /v1/traces、/v1/metrics、/v1/logs；
+#                                            # 留空时读取环境变量 OTEL_EXPORTER_OTLP_ENDPOINT
+#   # traces_endpoint: https://otlp.example.com/v1/traces   # 按信号单独指定完整地址（metrics_endpoint、logs_endpoint 同理）
+#   headers:                                 # 每次导出都带上（鉴权）
+#     Authorization: "Bearer ${OTLP_TOKEN}"
+#   compression: gzip                        # gzip（默认）| none
+#   timeout: 10s                             # 单次导出请求超时
+#   # ca_file: /etc/stllm/otel-ca.pem        # insecure_skip_verify: true 跳过证书校验（仅限内网自签证书）
+#   traces: true                             # 默认 true
+#   metrics: false                           # gen_ai.server.request.duration、gen_ai.server.time_to_first_token、
+#                                            # gen_ai.client.inference.usage.input_tokens / output_tokens、stllm.request.cost（累积型）
+#   logs: false                              # 每个请求一条日志记录（带 trace_id / span_id）
+#   sample_ratio: 1.0                        # 网关自己发起的 trace 的采样比例（0–1，按 trace id 确定性采样）
+#   parent_based: true                       # 请求带 traceparent 时跟随调用方的采样标志；false = 一律按 sample_ratio
+#   always_sample_errors: true               # 失败 / 被拦截的请求总是导出（不受采样比例影响）
+#   accept_traceparent: true                 # false = 忽略调用方的 traceparent，总是新建 trace
+#   propagate_upstream: true                 # false = 不向上游厂商发送 traceparent / tracestate
+#   capture_content: false                   # true = 把提示词与回答写入 span（gen_ai.input.messages / gen_ai.output.messages）；
+#                                            # 写入的是输入护栏脱敏之后的内容
+#   max_content_kb: 32                       # 每个内容属性的上限
+#   service_name: stllm                      # 或环境变量 OTEL_SERVICE_NAME
+#   # service_instance_id: gateway-1         # 默认每个进程随机生成
+#   resource_attributes:
+#     deployment.environment.name: prod
+#   queue_size: 8192                         # 缓冲的 span / 日志条数，满了丢弃（停机日志与 Stats 中计数）
+#   batch_size: 512
+#   flush_interval: 2s
+#   metric_interval: 60s
+#   max_retry_elapsed: 30s                   # 单个批次最长重试多久后丢弃
+#   metric_max_series: 2000                  # 每个指标最多的属性组合数，超出并入 otel.metric.overflow=true
+
+# ---------------------------------------------------------------------------------------------
+# 密钥管理器 (secret managers)
+#
+# 声明之后, 本文件中任何“整个值”形如  <name>/<路径>#<字段>  的配置项都会在加载时从对应的
+# 密钥管理器读取 (厂商 api_key、general.master_key / secret_key、database_url、回调密钥 ...)。
+#   - 只解析已在此处声明的管理器名; model / model_name 的值永不解析; 必须带 #字段
+#   - 启动时任何引用读不到 → 启动失败 (stllm --check 同样会检查)
+#   - 运行中管理器故障 → 继续使用最后一次成功读取的值 (含配置重载时), 并记录 WARN 日志
+#   - 密钥轮换: 后台每 cache_ttl 刷新一次, 发现变化后自动重载配置 (master_key / secret_key 变更需重启)
+#   - 本段自身的凭据请用环境变量 (os.environ/NAME 或 ${NAME}), 本段内不解析密钥管理器引用
+# ---------------------------------------------------------------------------------------------
+# secret_managers:
+#   # HashiCorp Vault, KV v2。引用路径为逻辑路径 (同 `vault kv get`), 不要写 data/:
+#   #   vault/secret/stllm/openai#api_key  →  GET {address}/v1/secret/data/stllm/openai 的 api_key 字段
+#   - type: vault
+#     name: vault                         # 引用前缀, 默认与 type 相同; 可声明多个不同 name 的 Vault
+#     address: https://vault.internal:8200
+#     # namespace: team-a                 # 仅 Vault Enterprise / HCP (X-Vault-Namespace)
+#     auth: approle                       # token (默认) | approle
+#     role_id: os.environ/VAULT_ROLE_ID
+#     secret_id: os.environ/VAULT_SECRET_ID
+#     # approle_mount: approle            # AppRole 认证方法的挂载路径
+#     # --- 或 token 认证 ---
+#     # token: os.environ/VAULT_TOKEN
+#     # token_file: /vault/secrets/token  # 每次登录时重新读取 (Vault Agent sink)
+#     # mount: teams/kv                   # 挂载点名称含 "/" 时固定挂载点, 此时引用路径整体为挂载点内的路径
+#     # ca_file: /etc/stllm/vault-ca.pem  # 仅信任该 CA (替代系统根证书)
+#     # skip_tls_verify: false
+#     timeout: 5s                         # 单次请求超时
+#     cache_ttl: 5m                       # 缓存时长, 也是后台刷新间隔 (最小 1s)
+#     # 限制通过管理接口 (/model/new、/credentials) 可引用的路径前缀; 留空 = 除 general 段自身
+#     # 引用的密钥外均可。管理接口中的引用仅主密钥可写入, 任何接口都不返回解析后的值。
+#     admin_api_prefixes: ["secret/stllm/providers"]
+#
+#   # 阿里云 KMS 凭据管家 (GetSecretValue, V3 签名)。未对真实账号验证。
+#   #   aliyun_kms/stllm-openai#api_key   凭据值为 JSON {"api_key":"sk-..."} 时取其中一个字段
+#   #   aliyun_kms/stllm-master#_raw      取整个凭据值
+#   - type: aliyun_kms
+#     region: cn-hangzhou                 # 默认接入点 https://kms.<region>.aliyuncs.com
+#     # endpoint: https://kms-vpc.cn-hangzhou.aliyuncs.com   # VPC / 专属实例接入点
+#     access_key_id: os.environ/ALIBABA_CLOUD_ACCESS_KEY_ID
+#     access_key_secret: os.environ/ALIBABA_CLOUD_ACCESS_KEY_SECRET
+#     # security_token: os.environ/ALIBABA_CLOUD_SECURITY_TOKEN
+#     cache_ttl: 5m
+#
+# 使用示例:
+# general:
+#   master_key: vault/secret/stllm/gateway#master_key
+#   secret_key: vault/secret/stllm/gateway#secret_key
+# model_list:
+#   - model_name: deepseek-chat
+#     params:
+#       model: deepseek/deepseek-chat
+#       api_key: vault/secret/stllm/providers/deepseek#api_key
+
 # ---------------------------------------------------------------- MCP 网关
 # 把上游 MCP 服务器聚合到 /mcp（Streamable HTTP）。也可在运行时通过 /v1/mcp/server 管理（凭证加密落库）。
 # 不支持 stdio：网关不会启动本地进程。
@@ -298,8 +621,16 @@ logging:
 #     alias: kb                        # 工具名前缀：kb-<工具名>；只能含字母、数字、下划线
 #     url: https://mcp.internal.example.com/mcp
 #     transport: http                  # http = Streamable HTTP（自动回退旧版 SSE）| sse
-#     auth_type: bearer_token          # none | bearer_token | api_key | authorization
+#     auth_type: bearer_token          # none | bearer_token | api_key | authorization | oauth2
 #     auth_value: os.environ/KB_MCP_TOKEN
+#     # oauth2:                        # auth_type: oauth2 —— 客户端凭证授权, 令牌自动缓存与刷新
+#     #   token_url: https://auth.example.com/oauth/token
+#     #   client_id: stllm-gateway
+#     #   client_secret: os.environ/KB_MCP_CLIENT_SECRET
+#     #   scopes: [mcp.read]
+#     #   audience: https://mcp.internal.example.com      # 可选 (Auth0 风格)
+#     #   resource: ""                 # RFC 8707; 默认发送服务地址, omit_resource: true 则不发送
+#     #   token_auth_method: client_secret_post           # 或 client_secret_basic
 #     # auth_header_name: X-API-Key    # 仅 api_key
 #     # headers: { X-Tenant: acme }    # 额外的静态请求头
 #     # extra_headers: [x-user-token]  # 允许调用方以 x-mcp-kb-<请求头> 自带的请求头（authorization 始终允许）
@@ -309,6 +640,8 @@ logging:
 #     cost_per_call: 0.01              # 每次成功调用计费（元），计入密钥 / 团队预算
 #     # timeout: 30s
 #     # max_result_kb: 256             # 工具返回内容上限，超过则替换为错误结果
+#     # prompts: false                 # 不代理该服务的提示词 (默认代理)
+#     # resources: false               # 不代理该服务的资源 (默认代理)
 #
 # mcp_settings:
 #   # disabled: false

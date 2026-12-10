@@ -21,7 +21,22 @@
 - Anthropic 兼容：`/v1/messages`（流式与非流式）、`/v1/messages/count_tokens`（估算值）
 - Azure OpenAI SDK 路径：`/openai/deployments/{model}/chat/completions`
 - 两种协议双向转换：文本、图片、工具调用、思考内容（`reasoning_content` ⇄ `thinking`）、用量
-- 内置厂商预置：DeepSeek、阿里云百炼（通义）、智谱、月之暗面、火山方舟（豆包）、百度千帆、腾讯混元、MiniMax、硅基流动、阶跃星辰、零一万物、百川、讯飞星火、商汤；OpenAI、Anthropic、Azure、Gemini、OpenRouter、xAI、Mistral、Groq；Ollama、vLLM、Xinference 及任意 OpenAI / Anthropic 兼容服务
+- 内置厂商预置：DeepSeek、阿里云百炼（通义）、智谱、月之暗面、火山方舟（豆包）、百度千帆、腾讯混元、MiniMax、硅基流动、阶跃星辰、零一万物、百川、讯飞星火、商汤；OpenAI、Anthropic、Azure、Gemini、OpenRouter、xAI、Mistral、Groq；Ollama、vLLM、Xinference 及任意 OpenAI / Anthropic 兼容服务；原生协议的 Gemini（`gemini_native`）、Vertex AI（`vertex_ai`）、AWS Bedrock（`bedrock`），见下节
+
+**原生云厂商适配（Gemini / Vertex AI / Bedrock）**
+- 在 OpenAI 兼容、Azure、Anthropic 之外新增两种上游协议（`format: gemini`、`format: bedrock`），以及 Claude 在 Vertex AI / Bedrock 上的两种 Anthropic 变体。**全部只在模拟上游上验证过，未对真实的 Google / AWS 服务验证**，见"已知限制"
+- **Gemini 原生**（`gemini_native/<模型>`，API Key 走 `x-goog-api-key`）：`generateContent` / `streamGenerateContent?alt=sse`、向量 `batchEmbedContents`；`/v1/messages/count_tokens` 对 Gemini 模型调用上游 `countTokens` 取得精确值（其他模型仍为估算）。原有的 `gemini/` 预置不变，仍走 Google 的 OpenAI 兼容端点
+- **Vertex AI**（`vertex_ai/<Gemini 模型>`；`vertex_ai/claude-*` 走 `rawPredict` / `streamRawPredict`，请求体带 `anthropic_version: vertex-2023-10-16`、不带 `model`）：服务账号密钥（RS256 JWT 换取访问令牌；令牌按凭据缓存、到期前 5 分钟后台刷新、并发请求合并为一次获取、令牌被提前吊销时自动重取并重试一次）；配置文件中的部署还可以使用网关进程自身的身份（`GOOGLE_APPLICATION_CREDENTIALS` 或 GCE / GKE 元数据服务）；区域端点与 `global` 端点；向量模型走 `:predict`
+- **AWS Bedrock**（`bedrock/<模型 id 或 ARN>`）：Converse / ConverseStream（流式为 AWS event-stream 二进制帧，逐帧校验前导与整帧两级 CRC32，帧内异常事件按类型分类）；`bedrock/invoke/<Claude 模型>` 走 InvokeModel / InvokeModelWithResponseStream（`anthropic_version: bedrock-2023-05-31`，Anthropic 协议无损透传）；`mode: embedding` 的 Titan / Cohere 向量模型；鉴权为 SigV4（长期或临时凭证，可来自部署参数或——仅限配置文件中的部署——`AWS_*` 环境变量）或 Bedrock API Key（Bearer）；支持跨区域推理配置前缀（`us.` / `eu.` / `apac.` / `global.`）与 ARN（路径中按一个分段做百分号编码）
+- 转换范围（均以 OpenAI Chat 为中间格式，Anthropic 客户端经既有的 Anthropic ⇄ OpenAI 转换到达）：系统提示词、多模态内容（图片 / 音频 / 文件，`data:` URL 内联，其他 URL 交给上游拉取；Bedrock 仅支持内联）、工具声明与调用（JSON Schema 自动裁剪为 Gemini 接受的子集；Gemini 3 的 thought signature 与接口签发的调用 id 编码在工具调用 id 里随客户端原样往返）、`tool_choice`、`response_format`（Gemini：`responseMimeType` / `responseSchema`；Bedrock：以工具调用实现 `json_schema`）、`reasoning_effort` / `thinking` ⇄ `thinkingConfig`（Gemini）或 `additionalModelRequestFields`（Bedrock），思考内容 ⇄ `reasoning_content` / `thinking`，安全设置 / 缓存内容 / guardrailConfig 等厂商字段透传，结束原因（SAFETY / RECITATION / guardrail_intervened → `content_filter`），用量（含缓存命中与思考 token）
+- 与现有协议走同一条流水线：鉴权、护栏、缓存、路由重试 / 熔断 / 回退（可与 OpenAI、Anthropic 格式的部署混在同一个模型组里）、用量、计费、调用日志、`/v1/responses` 桥接、`/v1/messages` 客户端、`/v1/embeddings`、健康探测；Google（`google.rpc.Status`，含 `RetryInfo` 退避时间、`API_KEY_INVALID`）与 AWS（`x-amzn-ErrorType`）的错误按鉴权失败 / 限流 / 上下文超长 / 超时等归类
+- 凭据安全：通过管理接口添加的模型，其 `vertex_credentials`、`aws_access_key_id`、`aws_secret_access_key`、`aws_session_token` 与 `api_key` 一样加密落库，任何接口都不返回；这类模型必须自带凭据，不能使用网关进程自身的云身份；`os.environ/` 引用仅主密钥可用
+
+**厂商直通路由（pass-through）**
+- `/gemini/…`、`/vertex_ai/…`（或 `/vertex-ai/…`）、`/bedrock/…`、`/anthropic/…`、`/openai/…`（或 `/openai_passthrough/…`）、`/azure/…`：客户端继续使用厂商自己的 SDK，把网关地址作为 base URL、把网关虚拟密钥作为凭据（`x-goog-api-key` / `?key=`、`x-api-key`、`api-key`、Bearer，或 AWS SDK 签名里的 Access Key Id；也可以用 `x-stllm-api-key` 请求头）
+- 网关从厂商路径或请求体中取出模型名（可以是网关的模型名，也可以是厂商自己的模型 id），按与自有接口相同的规则做模型权限、预算、限流、数据驻留与输入护栏检查，经路由器选出该厂商的一个部署（含重试与熔断；不做跨模型回退），换成该部署的厂商凭据后转发，响应原样回传，并从厂商格式的响应（含 SSE 与 AWS event-stream 流）中提取用量写入调用日志（`endpoint` 为 `passthrough:<厂商>`，LiteLLM 视图中 `call_type` 为 `pass_through_endpoint`，可按客户端看到的响应 ID 查询）
+- 永不转发客户端出示的网关密钥（请求头与查询参数都会剥离）；上游主机始终取自部署配置，客户端路径经校验后拼接（拒绝任何形式的 `..`、控制字符与二次编码）；Vertex AI 与 Bedrock 只开放模型调用路径，且 Vertex 路径中的 project / location 一律改写为部署自身的值
+- 不带模型名的请求（文件、批处理、缓存内容、模型列表等账号级资源）仅限主密钥与管理员密钥
 
 **路由与高可用**
 - 五种策略：加权随机、最少并发、最低延迟、按用量、按成本；`order` 优先级分层
@@ -76,19 +91,58 @@
 - 消费捕获率（`GET /spend/capture_rate`）：把网关记录的某厂商消费与该厂商账单对比。账单金额可手工填入（`billed_amount`，适用于所有厂商），`provider=openai` 时也可由网关用 `OPENAI_ADMIN_KEY` 读取 OpenAI 组织 Costs API
 - 用量报表：按标签（`/spend/tags`）、按日活动（`/user|team|tag|customer/daily/activity`）、消费报告（`/global/spend/report`）、费用试算（`/spend/calculate`）。报表读取与调用日志同事务维护的每日汇总表，不扫描日志表
 - 告警推送：飞书、钉钉、企业微信、通用 Webhook（预算阈值、部署熔断、请求失败、护栏拦截）
-- 日志回调：JSONL 文件（供 Filebeat / SLS / ELK 采集）、Webhook、Langfuse（旧版 ingestion 接口）
+- 日志回调（`logging.callbacks`，全部异步、分批、队列有界，失败只记日志与指标，不影响请求）：
+  - JSONL 文件（供 Filebeat 等采集）、Webhook、Langfuse（旧版 ingestion 接口）
+  - **S3 兼容对象存储**（`type: s3`）：AWS S3、阿里云 OSS、腾讯云 COS、MinIO。SigV4 签名；写入 gzip 压缩的 JSONL 对象，按 UTC 日期 / 小时分区：`<prefix>/dt=2026-12-10/hour=07/<实例>-<纳秒时间戳>-<序号>.jsonl.gz`（实例名 = 主机名 + 随机后缀，多副本互不覆盖）。对象在累计 `max_size_mb`（默认 16，未压缩）、距首条记录 `flush_interval`（默认 60s）、跨小时或停机时封口上传；上传失败的对象保留在内存中下次重试，待上传数据超过 `max_buffer_mb`（默认 64，压缩后）时丢弃最旧的对象并记 ERROR 日志。支持路径风格 / 虚拟主机风格寻址（`path_style`）、STS 临时凭证（`session_token`）、服务端加密（`sse: AES256 | aws:kms`）、私有 CA
+  - **阿里云日志服务 SLS**（`type: aliyun_sls`）：PutLogs 接口，protobuf LogGroup，deflate 压缩，V1 签名（hmac-sha1）；每条日志的各字段作为 SLS 的 key/value
+  - **Datadog 日志**（`type: datadog`）：Logs intake v2（`/api/v2/logs`），gzip，按官方上限分批（每批 ≤ 1000 条、≤ 5 MB，单条 ≤ 1 MB——超出时去掉请求 / 响应正文）
+  - **Elasticsearch / OpenSearch**（`type: elasticsearch` / `opensearch`）：`_bulk` 接口，索引名可带日期（默认 `stllm-logs-%Y.%m.%d`，按日志结束时间的 UTC 日期），`_id` 为请求 ID（重试不产生重复文档），Basic / API Key 认证，逐条处理返回结果（429 / 5xx 的文档重试，其余 4xx 的文档不重试并在日志中报告原因）
+  - **Langfuse（OTLP）**（`type: langfuse_otel`）：经 Langfuse 现行的 OTLP 入口 `/api/public/otel/v1/traces` 上报（protobuf），每个请求一条 generation（模型、用量、用户、会话、标签、错误；`capture_content: true` 时带脱敏后的提示词与回答），复用下面的 OpenTelemetry 导出器
+- `GET /callbacks/list` 列出已启用回调的类型名（不返回地址与凭证）；启用 `otel:` 段时包含 `otel`
+- **OpenTelemetry**（`otel:` 配置段，OTLP/HTTP + protobuf，默认关闭）：
+  - Trace：每个请求一条根 span（SERVER，名称 `{操作} {模型}`，如 `chat gpt-4o`），属性采用 OpenTelemetry GenAI 语义约定（`gen_ai.operation.name`、`gen_ai.provider.name`、`gen_ai.request.model`、`gen_ai.response.model`、`gen_ai.response.id`、`gen_ai.usage.input_tokens` / `output_tokens` / `cache_read.input_tokens`、`gen_ai.request.temperature` / `top_p` / `max_tokens` / `seed` / `stream`、`gen_ai.response.time_to_first_chunk`、`gen_ai.conversation.id`、`error.type`）与网关自有的 `stllm.*` 属性（请求 ID、密钥别名、团队、费用、尝试次数、回退来源、缓存命中、标签 …）；子 span：每一次上游尝试（含重试与回退，CLIENT，带 `server.address` / `server.port`、部署 ID、失败时的 `error.type` 与状态码）、输入 / 输出护栏检查、缓存查找（精确 / 语义）。MCP 工具调用、Embedding 等其余接口每个请求一条 span（`execute_tool <工具名>` 等）
+  - 上下文传播：请求带 W3C `traceparent` / `tracestate` 时接入调用方的 trace（根 span 的父级是调用方的 span），发往上游厂商的每次请求带上该次尝试的 `traceparent`，响应头 `X-Stllm-Trace-Id` 返回 trace id；无效的 `traceparent` 按规范忽略并新建 trace
+  - 采样：按 trace id 的确定性比例采样（`sample_ratio`）、跟随调用方的采样标志（`parent_based`）、失败与被拦截的请求总是导出（`always_sample_errors`）
+  - 内容：默认**不**导出提示词与回答；`capture_content: true` 时写入 `gen_ai.input.messages` / `gen_ai.output.messages`，内容取自输入护栏脱敏之后的请求（图片等非文本部分只保留类型）
+  - 可选的指标（`gen_ai.server.request.duration`、`gen_ai.server.time_to_first_token`、`gen_ai.client.inference.usage.input_tokens` / `output_tokens`、`stllm.request.cost`，累积型，属性组合数有上限）与日志（每个请求一条，带 trace_id / span_id）
+  - 导出：gzip、自定义请求头（鉴权）、私有 CA；span 在后台批量导出（有界队列，满了丢弃并计数），408 / 429 / 502 / 503 / 504 与网络错误按指数退避重试并遵循 `Retry-After`，其余状态不重试，`partial_success` 只记录不重试；停机时冲刷队列（10 秒上限）。Collector 不可用不影响请求
 
 **内容安全**
 - PII：手机号、身份证（校验位）、银行卡（Luhn）、邮箱、IPv4、护照、统一社会信用代码、车牌、各类密钥；可脱敏、拦截或仅记录
 - 敏感词：Aho-Corasick 自动机，支持十万级词库与全半角、零宽字符、分隔符干扰归一化
 - 自定义正则、外部内容安全 Webhook；输入与输出两个阶段；可按密钥启用
+- 第三方内容安全服务（与内置护栏同一套引擎，可按密钥启用、分输入 / 输出阶段、block / log 动作）：
+  - **阿里云内容安全 文本审核增强版 PLUS**（`type: aliyun_text_moderation`；`TextModerationPlus`，输入用 `llm_query_moderation`、输出用 `llm_response_moderation`，按风险等级 high / medium / low 设定拦截阈值；签名支持 V1 HMAC-SHA1 与 V3 ACS3-HMAC-SHA256）
+  - **腾讯云 文本内容安全 TMS**（`type: tencent_text_moderation`；`TextModeration`，TC3-HMAC-SHA256 签名；`Suggestion=Block` 拦截，可选 `Review` 也拦截）
+  - **Microsoft Presidio**（`type: presidio`；analyzer + anonymizer 两个 HTTP 服务；`action: mask` 用 anonymizer 的输出替换原文，`block` 检出即拦截，`log` 仅记录；可限定实体与置信度阈值）
+  - **OpenAI Moderations 兼容接口**（`type: openai_moderation`；`POST {api_base}/moderations`；按接口返回的 `flagged` 判定，或按分类设置分数阈值）
+- 第三方服务的共同行为：单次调用超时（默认 3 秒）；服务报错 / 超时默认**拦截**（`fail_open: true` 改为放行并记录 `<服务>_error`）；响应体大小有上限；错误信息与日志不含密钥、不含请求地址；命中记录只有分类名，不含命中原文
+- **只把脱敏后的内容发给第三方**：护栏按配置顺序执行，后一个护栏拿到的是前一个处理后的文本。把内置 `pii`（`action: mask`）写在第三方服务之前，第三方服务收到的就是脱敏后的内容（有单元测试覆盖）
+- 运行时护栏注册表（控制台之外的管理接口，路径与 LiteLLM 一致）：`GET /guardrails/list`（`/v2/guardrails/list`）、`POST /guardrails`、`GET /guardrails/{id}`（`/info`）、`PUT|PATCH|DELETE /guardrails/{id}`、`POST /guardrails/apply_guardrail`（`/apply_guardrail`，对一段文本试运行某个护栏）。请求体可用 LiteLLM 的形态（`litellm_params.guardrail` = 类型，`mode` = `pre_call` / `post_call` / `during_call`，`default_on`，其余为该类型的字段）或配置文件 `guardrails:` 条目的形态（`type`、`stage`、`action` …）
+- 护栏定义保存在数据库中（加密落库的密钥字段与厂商密钥同一套算法），接收写入的副本立即生效，其他副本在 10 秒内同步；配置重载不会丢失运行时护栏。生效顺序：配置文件中的护栏在前，数据库中的护栏按名称排序在后
+- **写在配置文件 `guardrails:` 里的护栏归配置文件所有**：接口中可见（`guardrail_definition_location: config`），修改 / 删除被拒绝（400，指明名称），名称不能被运行时护栏占用
+- 密钥类字段（`api_key`、`access_key_*`、`secret_*`、`token`、所有请求头的值等）任何接口都不返回（包括掩码形式），读取时只在 `secret_fields` 中列出字段路径；更新时未提供的密钥保持原值，传空字符串表示删除；**更新改变了护栏的访问地址时必须重新提供密钥**（已保存的密钥不会被带到新地址）
+- 通过接口创建的护栏按不可信输入处理：不能读取本地文件（`keyword_files` 等被拒绝）；地址与模型 `api_base` 适用同一 SSRF 策略（保存时校验 + 每次拨号复核，不跟随重定向，不走环境变量中的出站代理）；`os.environ/` 引用仅主密钥可用、只能出现在密钥字段与地址字段、不可引用网关自身密钥
+- 某条数据库护栏无法加载（例如 `secret_key` 变更后无法解密）时只跳过这一条并记录告警，其余护栏与请求不受影响；`/guardrails/list` 中该条 `active: false`
+- 写入需要管理员（admin），读取与试运行需要只读管理员（viewer）及以上；创建 / 修改 / 删除均写审计日志（不含密钥）
+- LiteLLM 护栏类型的对应关系：`presidio`（`presidio_analyzer_api_base` / `presidio_anonymizer_api_base` / `presidio_language` / `pii_entities_config`）、`openai_moderation`（`api_base` / `api_key` / `model`）、`litellm_content_filter` 的 `blocked_words`（转换为 stllm 的 `keyword` 护栏）；stllm 自有类型（`pii`、`keyword`、`regex`、`webhook`、`aliyun_text_moderation`、`tencent_text_moderation`）直接可用。没有对应实现的 LiteLLM 护栏（`bedrock`、`lakera`、`custom_code`、`tool_permission`、`block_code_execution` 等）返回 400，不会被静默接受
 
 **缓存**
 - 响应缓存（内存 LRU 或 Redis），默认按密钥隔离，流式请求可由缓存回放，请求级 `cache: {"no-cache": true}`
+- 语义缓存（`cache.semantic`，默认关闭，需逐请求用 `"cache": {"semantic": true}` 开启或配置 `default_on`）：提问与之前某次提问的向量余弦相似度达到阈值时直接返回那一次的回答。只对**最后一条用户消息**做相似度比较；缓存 scope（密钥 / 团队 / 全局）、接口、模型组、系统提示词、之前的对话轮次与全部采样参数必须完全相同，因此不会跨租户、跨模型或跨上下文命中；带工具 / 函数调用、图片等非文本内容的请求永不使用。提问经网关自己的向量模型（`embedding_model`）生成向量，费用计入调用方（单独一条调用日志）；向量调用失败或超时（`embedding_timeout`，默认 2 秒）按普通未命中处理。命中时响应头 `X-Stllm-Cache-Type: semantic`、`X-Stllm-Cache-Similarity`，调用日志 `route_info` 含 `cache=semantic;similarity=…`，指标 `stllm_semantic_cache_lookups_total`。后端：内存（暴力余弦，默认最多 10000 条、每次查找最多比较同一分区内最新的 1000 条；1536 维向量时每次查找约 150 万次乘加，Apple M3 Pro 上实测约 1.5 毫秒，在请求路径上同步执行）或 Redis（多副本共享）
+
+**密钥管理器（Secret Manager）**
+- 配置文件里的任何密钥值都可以写成对外部密钥管理器的引用 `<管理器名>/<路径>#<字段>`，由网关在加载配置时读取：厂商 `api_key`、`general.master_key` / `secret_key`、数据库与 Redis 地址、告警与回调的密钥、MCP 上游凭证等都适用；`os.environ/NAME` 与 `${NAME}` 写法不变
+- HashiCorp Vault（KV v2，纯 HTTP 实现）：Token 认证（可从文件读取，适配 Vault Agent）与 AppRole 认证；令牌在有效期过 2/3 时自动续期（`renew-self`），无法续期或被吊销（403）时 AppRole 自动重新登录；支持 `namespace`（`X-Vault-Namespace`）、自定义 CA 文件、请求超时；不跟随重定向（令牌不会被带到其他主机）。引用路径是逻辑路径（与 `vault kv get` 相同）：`vault/secret/stllm/openai#api_key` 读取 `GET /v1/secret/data/stllm/openai` 的 `api_key` 字段，第一段是 KV v2 挂载点，不要写 `data/`；挂载点名称含 `/` 时用 `mount:` 固定挂载点
+- 阿里云 KMS 凭据管家（`GetSecretValue`，V3 签名 ACS3-HMAC-SHA256，支持 STS 令牌与自定义 / VPC 接入点）：`aliyun_kms/<凭据名>#<字段>` 取 JSON 凭据值中的一个字段，`#_raw` 取整个凭据值
+- 启动时“失败即拒绝”：任何引用读不到（管理器不可达、凭据错误、密钥或字段不存在、值为空）都会让启动与 `stllm --check` 失败并指出配置行号；引用了内置类型（`vault/…#…`、`aliyun_kms/…#…`）却没有声明对应管理器同样报错，不会把引用字符串当作密钥发给上游
+- 运行时“保留最后一次有效值”：每个读过的密钥带缓存（`cache_ttl`，默认 5 分钟；Vault 返回租期时取两者较小值）并在后台按同一间隔刷新；管理器故障期间（包括配置重载时）继续使用最后一次成功读取的值并记录 WARN 日志，绝不会把凭证变成空值；从未成功读取过的引用仍然失败
+- 轮换自动生效：后台刷新发现值变化后网关自动重载配置（约 `cache_ttl` + 10 秒内），厂商密钥轮换无需人工操作；`master_key` / `secret_key` 的变更仍需重启（日志中报告一次）
+- 通过管理接口使用（`/model/new`、`/model/update`、`/credentials` 的 `api_key`）：规则与 `os.environ/` 引用相同且更严——仅主密钥可写入；`general:` 段自身引用的密钥（主密钥、数据库口令等）整条不可引用；可用 `admin_api_prefixes` 把可引用路径限制在指定前缀内；写入时必须能解析成功；库中只保存引用本身（加密），任何接口都不返回解析后的值；加载时解析失败的模型被跳过而不是带着空凭证上线
 
 **MCP 网关**
 - 把多个上游 MCP 服务器聚合成一个入口：客户端连接 `/mcp`（Streamable HTTP；也支持 `/mcp/<服务>[,<服务>]`、`/<服务>/mcp` 与 `x-mcp-servers` 请求头限定范围），工具名统一加前缀 `<别名>-<工具名>`，`tools/call` 按前缀路由到对应上游
-- 协议版本：握手时代 2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25（`initialize`、可选的 `Mcp-Session-Id`、`MCP-Protocol-Version`）与无状态的 2026-07-28（每个请求自带 `_meta` 版本、`Mcp-Method` / `Mcp-Name` 请求头、`server/discover`），同一端点按请求自动区分；仅声明 `tools` 能力
+- 协议版本：握手时代 2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25（`initialize`、可选的 `Mcp-Session-Id`、`MCP-Protocol-Version`）与无状态的 2026-07-28（每个请求自带 `_meta` 版本、`Mcp-Method` / `Mcp-Name` 请求头、`server/discover`），同一端点按请求自动区分；始终声明 `tools`，调用方可达的上游中至少一个提供提示词 / 资源时才声明 `prompts` / `resources`
 - 上游：Streamable HTTP（自动回退到旧版 HTTP+SSE）或 `sse`；每个"上游 + 凭证"一个会话，会话失效（404）自动重新握手；`tools/list` 带 TTL 缓存与并发合并，收到 `notifications/tools/list_changed` 即失效；连续失败后冷却、到期自动恢复；超时、取消通知、响应大小上限
 - 注册方式：配置文件 `mcp_servers:` 或运行时管理接口 `/v1/mcp/server`（路径与 LiteLLM 一致），上游凭证（Bearer / API Key 请求头 / 自定义静态请求头）加密落库，任何读取接口都不返回
 - 权限：与数据面相同的凭证（虚拟密钥、JWT、主密钥）；按密钥 / 团队 / 组织配置可用的服务器、访问组、单个工具与工具集（LiteLLM 的 `object_permission`：`mcp_servers`、`mcp_access_groups`、`mcp_tool_permissions`、`mcp_toolsets`），默认拒绝；无权使用的工具在 `tools/list` 中不出现，调用它得到的错误与"工具不存在"完全相同
@@ -96,6 +150,9 @@
 - 调用方自带上游凭证：`x-mcp-<别名>-authorization`（以及该服务器 `extra_headers` 列出的请求头）；网关凭证永不转发给上游
 - 在对话中使用：`/v1/chat/completions` 与 `/v1/responses` 的 `tools` 里写 `{"type": "mcp", "server_url": "litellm_proxy", "require_approval": "never"}`，网关注入调用方可用的 MCP 工具并在服务端执行工具循环（有轮数与总时长上限）；不写 `"never"` 时只注入工具，由客户端自己执行
 - REST 桥：`GET /mcp-rest/tools/list`、`POST /mcp-rest/tools/call`（LiteLLM 兼容）
+- 提示词与资源：`prompts/list`、`prompts/get`、`resources/list`、`resources/templates/list`、`resources/read` 跨上游聚合。提示词名与工具同样加前缀（`<别名>-<名称>`）；资源与资源模板的 URI 变为 `mcpgw://<别名>/<上游 URI>`，结果里出现的 URI（资源内容、提示词中内嵌的资源与资源链接）同样改写，客户端可原样读回。权限：整台服务被授予（`mcp_servers`、访问组、`mcp_tool_permissions` 中的 `*`）时其提示词与资源一并可用；只被授予个别工具或工具集的层级默认**不**获得提示词与资源，需用 stllm 扩展字段 `object_permission.mcp_prompt_permissions` / `mcp_resource_permissions`（`{服务: [名称或 URI，末尾 * 为前缀匹配]}`，只收窄、不单独授予服务）显式列出；运营方可按服务关闭（`expose_prompts` / `expose_resources`，配置文件 `prompts: false` / `resources: false`）。无权使用与不存在的回答相同。`prompts/get` 与 `resources/read` 计入 RPM，参数走输入护栏、返回文本走输出护栏（文本类型的 base64 blob 会解码后检查），受 `max_result_kb` 限制，各写一行调用日志（`endpoint=mcp_prompt_get` / `mcp_resource_read`，不计费）
+- 上游 OAuth 2.0（客户端凭证授权）：`auth_type: oauth2`，网关用 `client_id` + `client_secret` 在 `token_url` 换取访问令牌（可带 `scopes`、`audience`、RFC 8707 `resource`，默认发送服务地址），令牌缓存并在到期前提前刷新，并发请求合并为一次换取，上游返回 401 时丢弃令牌并重试一次；客户端密钥加密落库、任何接口都不返回；令牌端点与服务地址适用同一 SSRF 策略且不跟随重定向
+- 控制台“MCP 服务”页面：服务的增删改查与探测、各服务的工具 / 提示词 / 资源、工具集、接入示例；密钥 / 团队 / 组织表单中的“MCP 权限”；调用日志可按 MCP 类型筛选（`/spend/logs?endpoint=mcp_tool_call`，逗号分隔多个）
 
 **管理**
 - 中文管理控制台 `/ui/`（内嵌于二进制，无外部资源依赖）
@@ -148,6 +205,9 @@ OpenAI SDK 只需改 `base_url`；Claude Code 设置 `ANTHROPIC_BASE_URL=http://
 - 错误信息与日志对密钥做脱敏；上游错误原样透传状态码但不泄露凭据
 - 请求体大小上限、请求头超时、流式空闲超时；未认证请求不读取请求体、不落库
 - 控制台为单文件页面，带严格 CSP，不加载任何外部资源
+- 密钥管理器：密钥值与访问令牌不写入日志与错误信息（错误只含管理器名、路径、HTTP 状态与原因）；引用只在“整个标量值严格匹配 `<已声明的管理器名>/<路径>#<字段>`”时才解析，`model` / `model_name` 的值与 `secret_managers:` 段自身永不解析，避免把 `vault/某模型` 这类普通取值误判为引用；管理接口中的引用仅主密钥可用，且网关自身使用的密钥不可被引用
+- OpenTelemetry：导出默认不含提示词与回答；开启内容导出时只导出输入护栏脱敏后的内容；导出错误日志不含 Collector 地址与请求头；接受调用方 `traceparent` 意味着调用方可以指定 trace id 并（在 `parent_based` 下）决定是否采样，不希望如此可关闭 `accept_traceparent` 或 `parent_based`
+- 反向代理 / 隧道之后强制 HTTPS（`server.require_https: true`，默认关闭）：当请求来自 `server.trusted_proxies` 中的代理，且代理声明客户端使用的是明文 HTTP（`X-Forwarded-Proto: http`、Cloudflare 的 `Cf-Visitor: {"scheme":"http"}`、RFC 7239 `Forwarded: proto=http`，三者任一、列表中任一跳为 http 即视为明文）时，网关在鉴权之前返回 403 JSON 错误（`code: https_required`），不读取请求体、不重定向（SDK 跟随重定向会再次发送密钥）；仅对浏览器打开控制台的 `GET /`、`/ui`、`/ui/` 返回 308 到同一主机的 https 地址。来自非可信代理的这些请求头一律忽略。已知经由 HTTPS 到达的请求（代理声明 https，或网关自身监听 TLS）的响应带 `Strict-Transport-Security: max-age=31536000`。未配置 `trusted_proxies` 也未配置 TLS 证书时开启该项会在启动时报错。直连网关（不经可信代理）的明文请求不在该开关范围内，请让网关只监听代理可达的地址
 
 ## 配置
 
@@ -182,20 +242,60 @@ LiteLLM 兼容性（conformance）测试的运行方式与结果见 [`conformanc
 
 入口速率超过数据库写入速率时，调用记录先写入本地磁盘缓冲（`data/spool`），之后自动回放，按请求 ID 去重，不重复计费；期间报表有延迟，预算拦截不受影响。只有在内存队列与磁盘缓冲的写入通道同时已满、且等待 50 毫秒仍无空位时，记录才会被丢弃（计入 `dropped` 计数并写 ERROR 日志）：本轮在机器负载很高（load average 约 40）时的一次自动路由压测中出现过 1 条（566,596 个请求中），负载恢复后的复测未再出现。
 
+**OpenTelemetry 导出的开销**（2026-12-10，同一台机器、同样的 200 并发与配置，`otel:` 段指向本机一个只接收并丢弃请求的 HTTP 服务，采样 100%，关 / 开交替各跑 3 轮、每轮 10 秒；机器上同时有其他负载，单轮之间有约 ±5% 的波动）：
+
+| | 非流式（3 轮） | 流式（3 轮） |
+|---|---|---|
+| `otel` 关闭 | 4.47 / 4.21 / 4.37 万 RPS（p50 3.2–3.4 ms，p99 约 24 ms） | 2.09 / 2.12 / 2.11 万 RPS |
+| `otel` 开启，100% 采样 | 4.00 / 4.16 / 4.06 万 RPS（p50 3.5–3.7 ms，p99 约 25 ms） | 2.05 / 2.18 / 2.01 万 RPS |
+
+非流式平均约低 6%，流式的差异在波动范围内；全部请求成功。请求路径上只做采集（解析 `traceparent`、生成 id、记录几个时间点，微基准约 1.4 微秒、17 次小对象分配 / 请求），编码、压缩与发送在后台（微基准约 5.7 微秒 / 请求，含 3 个子 span）；压测时网关、模拟上游与压测器占满全部 CPU，后台导出与请求处理争用 CPU，所以吞吐有所下降。采样 1% 时的两轮（3.71 万与 4.14 万 RPS）与关闭时无法区分。这组数字同样只反映网关自身开销。
+
+## 对真实服务的验证情况
+
+本版本新增的外部集成分别对什么做过验证（2026-12-10）。“真实容器”指在本机 Docker 中启动的官方镜像；没有账号的云服务只能依据官方文档实现，并用独立编写校验逻辑的本地模拟服务测试，表中如实标注。
+
+| 集成 | 验证对象 | 观察到的结果 |
+|---|---|---|
+| OpenTelemetry（trace / 指标 / 日志） | **真实容器** `otel/opentelemetry-collector` 0.166.0（OTLP/HTTP 接收，debug 导出器 + 转发）→ `jaegertracing/all-in-one` v1.76.0；真实 `stllm` 二进制 + 模拟上游 | Collector 接受 gzip 的 protobuf 请求并完整解码三种信号（无解码错误）：带 `traceparent` 的请求在 Jaeger 查询接口中显示为调用方 trace 下的 4 个 span——根 span `chat chat-ok`（SERVER，父级为调用方的 span id，`tracestate` 保留，`gen_ai.*` 与 `stllm.*` 属性齐全）及其子 span `guardrail input`、`cache lookup`、`chat mock-chat`（CLIENT，`server.address` / `server.port`）；重试 + 回退的流式请求显示 3 个失败的尝试 span（状态 ERROR、`error.type`、503）与 1 个成功的尝试 span，根 span 带 `stllm.fallback_from`、`gen_ai.request.stream`、`gen_ai.response.time_to_first_chunk`；资源属性 `service.name` / `service.version` / `service.instance.id` 与自定义属性正确；指标以 Cumulative 直方图 / 单调 Sum 呈现（桶边界与数值正确），日志记录带 trace id / span id。另有网关内的端到端测试（独立编写的 protobuf 解码器）覆盖采样、内容导出、上游 `traceparent` 注入、Collector 不可达 |
+| Langfuse（OTLP）回调 | 本地 OTLP 接收器 | **未对真实 Langfuse 验证**（见“已知限制”） |
+| SigV4 签名（`internal/sigv4`） | AWS 公布的测试向量（aws-sig-v4-test-suite、S3 API 文档示例） | 签名逐一相符 |
+| S3 回调 | 真实 MinIO 容器（`cgr.dev/chainguard/minio`，RELEASE.2026-12-07；Docker Hub 上的 `minio/minio` 已无法拉取） | 路径风格与虚拟主机风格（`MINIO_DOMAIN`）上传均成功；列举并下载对象，gunzip 后 JSONL 行数与内容一致（250 / 40 / 7 行）；分区路径 `dt=…/hour=…` 正确；错误的 secret 被服务端以 `403 SignatureDoesNotMatch` 拒绝且未写入对象；经真实网关二进制 + 模拟上游：8 个请求在 `flush_interval` 后生成 1 个对象（8 行），再发 2 个请求后 SIGTERM，停机时上传第 2 个对象（2 行）；MinIO 因磁盘满返回 `507 XMinioStorageFull` 期间网关请求全部 200，回调保留数据并重试 |
+| S3 回调 → AWS S3 / 阿里云 OSS / 腾讯云 COS | 未验证（无账号） | — |
+| Elasticsearch / OpenSearch 回调 | 真实 OpenSearch 2.19.1 单节点容器 | 120 条文档写入后 `_count` = 120；重发其中 50 条后仍为 120（`_id` 幂等）；`@timestamp` / `start_time` 被映射为 date；按 `model_group` 查询与 `cost` 聚合可用；故意构造的映射冲突文档被服务端以 400 `mapper_parsing_exception` 拒绝，回调报告该条、其余文档照常写入；经真实网关二进制：10 个请求 → 10 条文档 |
+| Elasticsearch（8.x） | 未验证（镜像拉取时 Docker 磁盘已满） | — |
+| 阿里云 SLS 回调 | 本地模拟服务（独立复算签名、解码 protobuf） | 未对真实服务验证 |
+| Datadog 回调 | 本地模拟服务 | 未对真实服务验证 |
+| HashiCorp Vault（KV v2，Token / AppRole） | 真实容器 `hashicorp/vault`（Vault v2.2.2，dev 模式，2026-12-10），集成测试 `internal/secretmgr/vault_integration_test.go`（`STLLM_TEST_VAULT_ADDR` 等环境变量开启）+ 真实 `stllm` 二进制 | Token 与 AppRole 认证读取 KV v2（含多段挂载点）成功；策略外路径 403；KV v1 / 不存在的密钥 → not found；AppRole 令牌 TTL 4 秒，7 秒后仍可读且为同一令牌（`renew-self` 生效）；吊销令牌后下一次读取自动重新登录；可续期的静态令牌同样被续期；改写密钥后在 `cache_ttl` 内读到新值；`stllm --check` 在引用可解析时通过，在密钥缺失 / secret_id 错误 / Vault 不可达时以非零退出码失败并指出行号；网关以 Vault 中的主密钥鉴权、以 Vault 中的厂商密钥调用上游（上游收到的 Authorization 与 Vault 中一致）；`/model/new` 引用网关自身主密钥被拒绝；轮换后约 6 秒（`cache_ttl` 2 秒）上游即收到新密钥，无人工操作；`docker stop` 之后 `SIGHUP` 与 `POST /config/reload` 均成功且三个模型继续使用最后一次的密钥，未读过的引用被拒绝；Vault 停止时重新启动网关失败（失败即拒绝）。社区版对 `X-Vault-Namespace: team-a` 照常返回数据（命名空间为企业版功能，未验证） |
+| 阿里云 KMS 凭据管家 | 未对真实服务验证（无账号）。官方文档固定值示例 + 本地模拟服务 | V3 签名对官方文档示例（RunInstances，2023-10-26T10:22:32Z）算出相同的 Signature；`GetSecretValue` 请求通过模拟服务端独立实现的验签 |
+| Presidio 护栏 | **真实容器** `mcr.microsoft.com/presidio-analyzer:latest`（镜像创建于 2026-03-15，arm64）+ `mcr.microsoft.com/presidio-anonymizer:latest` | 经真实网关（`cmd/stllm`）→ 模拟上游：请求中的邮箱、带上下文词的电话、信用卡号在到达上游前被替换为 `<EMAIL_ADDRESS>` / `<PHONE_NUMBER>` / `<CREDIT_CARD>`（上游回显的是替换后的文本），中文与其余内容不变，OpenAI 与 Anthropic 两种入口均如此；停掉 analyzer 后请求被拦截（HTTP 400，`内容安全服务暂不可用`）。另有按环境变量启用的集成测试 `TestPresidioReal`（mask / block / 阈值 / 流式）通过。注意：该版本 analyzer 镜像按默认入口启动时 gunicorn 工作进程卡死（健康检查一直不通过），验证时以 `--no-control-socket` 参数覆盖入口后启动，analyzer 代码与模型未改动 |
+| 阿里云内容安全 | 官方文档 + 本地模拟服务 | **未对真实服务验证**。V3 签名复现官方文档示例值；V1 / V3 请求由模拟服务独立验签；拦截 / 阈值 / 拆分 / 失败策略由单元测试覆盖 |
+| 腾讯云 TMS | 官方文档 + 本地模拟服务 | **未对真实服务验证**。TC3 签名复现官方“签名方法 v3”页面示例的全部中间值与最终签名；请求由模拟服务独立验签 |
+| OpenAI Moderations | 本地模拟服务 | **未对真实服务验证** |
+| 语义缓存（Redis 后端） | **真实容器** `redis:7-alpine`（7.4.12）+ 真实 `stllm` 二进制 + 模拟向量模型 | 同一密钥的相似提问命中（`X-Stllm-Cache-Type: semantic`，相似度 0.9258），另一密钥的同一提问未命中，不相似的提问未命中；启动日志报告该 Redis 没有向量检索命令；Redis 中每个分区一个 `stllm:sem:*` 列表。内存后端与租户隔离、阈值行为由网关内的端到端测试覆盖 |
+| 运行时护栏注册表 | 网关内端到端测试（SQLite）+ LiteLLM `guardrails` e2e 套件 | 套件 28 个用例中 2 个通过、25 个失败、1 个跳过；失败原因为 Bedrock 护栏（需 AWS）、未实现的护栏类型、`/policies`、按请求 / 元数据启用护栏等注册表之外的功能（见“已知限制”）。PostgreSQL / MySQL 未运行（未新增表结构） |
+
 ## 已知限制
 
 - **数据库验证范围**：存储层测试套件（含从上一版本表结构升级的测试：按上一版本的列清单写入数据后执行迁移）在 SQLite、PostgreSQL 14 与 MySQL 8.4 的真实实例上通过。本版本的表结构变更（版本 6：项目表、密钥与每日汇总的项目列、调用日志的项目 / 会话 / 路由决策列）只做了这一种升级验证，未再用上一版本的二进制建库后由本版本接管。其他版本（如 MySQL 5.7、MariaDB、PostgreSQL 12 及更早）未验证。
 - **未对真实厂商 API 做联调**：协议转换、错误分类基于各家公开文档与模拟上游测试；厂商预置地址中零一万物未能验证连通。
-- **告警与回调未对真实服务验证**：飞书、钉钉、企业微信按官方文档实现并用本地 mock 校验签名；Langfuse 使用其旧版 ingestion 接口，新版可能已停用。
+- **原生云厂商适配（Gemini 原生 / Vertex AI / Bedrock）与厂商直通路由没有任何真实服务的验证证据**：
+  - 全部测试都跑在本仓库的模拟上游上（`internal/mockllm`：按官方文档编写、对请求做严格校验的假服务，包括 Vertex 的令牌端点与一个独立于网关签名代码实现的 SigV4 验签器）。SigV4 签名另用 AWS 公布的向量验证（签名文档中的 IAM ListUsers 示例的规范请求 / 待签字符串 / 签名，以及 aws-sig-v4-test-suite 的 7 个用例）。event-stream 解码器、Gemini 与 Bedrock 转换器各做过约 25 秒的模糊测试。
+  - 原计划用 TokenJet 聚合服务验证 Gemini 原生协议：其模型列表把 Gemini 模型标为支持 `gemini` 端点类型，但该服务实际不开放原生接口（其文档写明"Gemini 原生协议暂不支持"，试过的 14 个路径均返回 404），因此 Gemini 原生适配同样没有真实服务证据。没有 AWS 与 Google Cloud 凭据，Bedrock 与 Vertex AI 未做任何真实调用。
+  - 未能从官方文档核实、按既有认知实现的细节：Gemini 3 对缺失 thought signature 的函数调用返回 400，以及绕过值 `skip_thought_signature_validator`（按 base64 发送，与 LiteLLM 相同）；Gemini 流式响应中函数调用整块到达、最后一块携带完整用量；`functionCall.id` 在 Vertex 上不被接受（网关从不向 Vertex 发送）；`batchEmbedContents` 的请求 / 响应结构（文档现以 `embedContentConfig` 描述 `embedContent`）；Vertex 上 Claude 的 `anthropic-beta` 请求头；Bedrock Converse 的 `inputTokens` 不含缓存 token、`bytes` 字段为 base64、流式增量中 reasoningContent / toolUse 的结构、`amazon-bedrock-invocationMetrics`、`X-Amzn-Bedrock-Input-Token-Count` 响应头、SigV4 服务名 `bedrock`、Nova 的 `reasoningConfig`、Cohere v4 的 `output_dimension`；AWS / Google 各错误的具体文案（分类依据状态码、`error.status` 与 `x-amzn-ErrorType`，文案只用于上下文超长的识别）。
+  - 未实现：AWS 的 AssumeRole / Web Identity / 实例与容器角色（IMDS、ECS）/ 共享配置文件凭证（只支持静态密钥、临时密钥三元组、环境变量与 Bedrock API Key；临时凭证不会自动续期）；Google 的 `authorized_user`、`external_account`（工作负载身份联合）凭据与 Vertex express-mode API Key；凭据库（`/credentials`）不能保存 AWS / Vertex 凭据；Gemini Files API 上传、上下文缓存的创建（可经直通路由调用）；Bedrock 上非 Claude 模型的 InvokeModel 对话（请用 Converse）、Bedrock 的 http(s) 图片地址（需内联）、`response_format: json_object`；Gemini / Bedrock 的图片生成、语音、重排接口；Vertex 上除 Gemini 与 Claude 之外的合作伙伴模型。
+  - 行为上的取舍：Gemini 工具调用 id 内嵌 thought signature，可能长达数百字节以上，同一会话之后若回退到对工具调用 id 有长度限制的厂商（如 OpenAI 限 40 字符）会被拒绝；Anthropic 客户端经 OpenAI 中间格式到达 Bedrock Converse 时，带签名的 thinking 块不会回传（需要完整保真时请用 `bedrock/invoke/`，它不经过转换）；Gemini 提示词被安全策略拦截时返回 200 且 `finish_reason: content_filter`，不触发内容策略回退；Titan 向量每条输入一次调用（并发 8，单次请求最多 256 条）。
+- **厂商直通路由**：不走响应缓存、不做跨模型回退；输出护栏只能拦截不能脱敏（非流式整体拦截，流式在违规片段写出前中断连接，客户端看到的是被截断的流）；请求体不是 JSON 对象时（如文件上传）不经过输入护栏；使用 AWS SDK 时网关只取签名中的 Access Key Id 作为网关密钥，不校验客户端签名；Gemini 不带 `alt=sse` 的流式（JSON 数组）会原样流式回传，但用量在结束后才解析且超过 16 MiB 时改为估算；通过名称匹配厂商模型 id 时不支持通配部署；直通路由下 Vertex 访问令牌被提前吊销不会自动重试；只支持 GET / POST / DELETE；Gemini 原生客户端只能到达 Gemini 格式的部署（没有实现"Gemini 请求 → 其他厂商"的转换，也没有根路径上的 `/v1beta/models/{model}:generateContent` 入口）；不带模型名的账号级请求仅限管理员（LiteLLM 对任意密钥开放）。
+- **告警与回调未对真实服务验证**：飞书、钉钉、企业微信按官方文档实现并用本地 mock 校验签名；`langfuse` 回调使用其旧版 ingestion 接口，新版可能已停用，新部署请用 `langfuse_otel`。各回调、OpenTelemetry、密钥管理器、第三方护栏分别对什么做过验证，见下文“对真实服务的验证情况”。
 - **Token 估算**：上游不返回用量时按字符估算（非分词器），`/v1/messages/count_tokens` 同为估算值。
 - **流式输出护栏只能拦截不能脱敏**；流式中超过约 1 KiB 的敏感片段可能漏检。
 - **熔断状态、管理面登录节流为各副本独立**；限流在 Redis 故障时默认退化为各副本本地限流。
 - **钉钉 / 飞书 / 企业微信登录未对真实服务验证**：三种控制台登录依据各厂商官方文档实现，目前只在本地模拟服务（fake server）上通过测试，尚未在真实的钉钉 / 飞书 / 企业微信环境中验证，上线前请在测试企业中完整走通登录、权限白名单和部门映射。已知限制：飞书使用文档标注为"历史版本"的 `authen/v2/oauth/token` 与 `tenant_access_token/internal` 接口（新版 v3 接口未实现）；钉钉通讯录查询使用旧版 `oapi.dingtalk.com`（`gettoken`、`topapi`）接口；企业微信不获取手机号 / 邮箱等敏感信息（需成员 OAuth2 手动授权，未实现）；部门白名单与团队映射只匹配成员的直属部门，不展开上级部门；登录 state 的"一次性"在单个网关进程内保证，多副本部署时依赖厂商授权码的一次性。
-- **MCP 网关的范围**：仅 `tools`（不代理 prompts / resources / sampling / elicitation / tasks）；不支持 stdio 上游与 OAuth2 上游认证（仅静态凭证或调用方自带凭证）；`/mcp` 的响应始终是单个 JSON（不开服务端推送流，`GET` 返回 405，不转发进度通知）；不支持 JSON-RPC 批量请求；对 2026-07-28 上游不订阅 `subscriptions/listen`（工具列表靠 TTL 刷新）；网关签发的会话 ID 是自包含的签名令牌，任一副本可校验，但 `DELETE` 只在处理它的副本上吊销；工具描述原样转发（仅限长，可用 `tool_name_to_description` 覆盖）；通过接口添加的上游不走环境变量中的出站代理；对话中的工具循环在 `stream: true` 时先完成循环再把最终结果以流的形式一次性送出；Anthropic 格式的 `/v1/messages` 不支持挂接网关 MCP 工具；控制台尚无 MCP 页面（管理接口完整可用）。已用官方 Python SDK 客户端 / 服务端与 MCP Inspector CLI 联调，未对其他厂商的远程 MCP 服务验证。
+- **MCP 网关的范围**：代理 tools / prompts / resources，不代理 sampling / elicitation / tasks / `resources/subscribe` / `completion/complete` / logging，也不代理 2026-07-28 的 `input_required` 结果；工具结果里的资源链接 URI 不改写（提示词与资源读取结果中的会改写）；资源 URI 的 `mcpgw://<别名>/` 前缀会让依赖原始 scheme 的客户端行为（如按 `ui://` 识别）失效；上游 OAuth 仅实现客户端凭证授权并需显式配置 `token_url`（**未实现**：按用户的授权码 + PKCE 交互式授权、动态客户端注册 / CIMD、RFC 9728 / RFC 8414 端点发现、`private_key_jwt`），令牌缓存为各副本独立；OAuth 只在本地模拟的令牌端点上测试过，未对真实授权服务器验证；不支持 stdio 上游；`/mcp` 的响应始终是单个 JSON（不开服务端推送流，`GET` 返回 405，不转发进度通知）；不支持 JSON-RPC 批量请求；对 2026-07-28 上游不订阅 `subscriptions/listen`（工具列表靠 TTL 刷新）；网关签发的会话 ID 是自包含的签名令牌，任一副本可校验，但 `DELETE` 只在处理它的副本上吊销；工具描述原样转发（仅限长，可用 `tool_name_to_description` 覆盖）；通过接口添加的上游不走环境变量中的出站代理；对话中的工具循环在 `stream: true` 时先完成循环再把最终结果以流的形式一次性送出；Anthropic 格式的 `/v1/messages` 不支持挂接网关 MCP 工具；控制台“接入示例”中的 Claude Code / Cursor 配置依据其公开文档编写，未用这两个客户端实测。已用官方 Python SDK（2.3.0，客户端与服务端；legacy / auto / 2026-07-28 三种模式，Streamable HTTP 与 SSE 两种上游）与 MCP Inspector CLI 联调，覆盖 tools、prompts、resources 与资源模板；未对其他厂商的远程 MCP 服务验证。
 - **标签预算不是访问控制**：标签由调用方自行填写，不带标签即可绕开该标签的预算；要限制某个调用方请使用密钥 / 团队 / 组织预算。
 - **预算窗口边界**：窗口重置时刻之前已发出、之后才落库的请求费用会计入新窗口（落库延迟通常为数百毫秒）；多副本下各副本的窗口计数经数据库同步，延迟与其他预算相同。
 - **与 LiteLLM 的有意差异**：上游不可达时返回 502（LiteLLM 为 500；502 更准确，OpenAI / Anthropic SDK 对两者同样重试）；权重为 0 的部署在**所有**路由策略下都只作备份（LiteLLM 仅在 simple-shuffle 下如此）；部署级 TPM / RPM 上限在所有路由策略下都强制执行；删除用户会同时删除其名下密钥（保留墓碑记录），仍有团队的组织不能删除。
-- **与 LiteLLM 相比未实现**：LiteLLM 控制台的用户名密码登录与其会话令牌（`/v2/login`、`litellm_login_` 令牌）、JWT 到密钥的映射表（`/jwt/key/mapping`）、工具 / 工作流清单（`/v1/tool/list`、`/v1/workflows`）、GDPR 合规检查接口（`/compliance/gdpr`）、Gemini 原生直通入口（`/gemini/v1beta/…:generateContent`）、回调日志回放（`/v1/rust_control_plane/logs`）、`/spend/capture_rate` 对 Bedrock / Azure / Vertex 账单接口的读取（仅 OpenAI，其余厂商手工填入账单金额）、团队级的 `router_settings`（密钥级仅标签路由开关生效）、自动路由中的 adaptive / quality / switchyard 路由与 `/auto_router/*` 管理接口、项目级 `budget_id` / `model_max_budget` / `object_permission` / `guardrails`、凭据库中 api_key / api_base / api_version 之外的字段（AWS、Vertex 等凭据）、经 Redis 跨副本共享的熔断状态、Redis 中的消费计数器、LiteLLM 的护栏注册表（stllm 的护栏在配置文件中定义）。逐项对照见 [`conformance/README.md`](conformance/README.md)。
+- **与 LiteLLM 相比未实现**：LiteLLM 控制台的用户名密码登录与其会话令牌（`/v2/login`、`litellm_login_` 令牌）、JWT 到密钥的映射表（`/jwt/key/mapping`）、工具 / 工作流清单（`/v1/tool/list`、`/v1/workflows`）、GDPR 合规检查接口（`/compliance/gdpr`）、回调日志回放（`/v1/rust_control_plane/logs`）、`/spend/capture_rate` 对 Bedrock / Azure / Vertex 账单接口的读取（仅 OpenAI，其余厂商手工填入账单金额）、团队级的 `router_settings`（密钥级仅标签路由开关生效）、自动路由中的 adaptive / quality / switchyard 路由与 `/auto_router/*` 管理接口、项目级 `budget_id` / `model_max_budget` / `object_permission` / `guardrails`、凭据库中 api_key / api_base / api_version 之外的字段（AWS、Vertex 等凭据）、经 Redis 跨副本共享的熔断状态、Redis 中的消费计数器、LiteLLM 护栏注册表中的团队提交 / 审核流程与策略（`/guardrails/register`、`/guardrails/submissions`、`/policies`；护栏本身可通过 `/guardrails` 在运行时管理，见上）、LiteLLM 的提示词管理（prompt management，本版本未实现）。逐项对照见 [`conformance/README.md`](conformance/README.md)。
 - **限流窗口**：默认采用滑动窗口计数（上一分钟按比例折算），窗口边界处无法突发到限额的 2 倍；对极小的限额（如 RPM 1），被拒绝后最长约 120 秒才恢复。如需与 LiteLLM 一致的“自首次请求起 60 秒”语义，可设置 `rate_limit.algorithm: fixed`：每个限流对象（密钥 / 团队 / 项目 / 组织 / 全局）各自的窗口从其首个放行请求开始、持续 60 秒，RPM 与 TPM 共用该窗口，`Retry-After` 为窗口剩余时间；代价是跨窗口边界时短时间内最多可放行 2 倍限额。该配置修改后需重启，多副本必须保持一致（两种算法在 Redis 中使用不同的键，不互通）。固定窗口的 Redis 脚本只在单实例 Redis 上测试过，未在 Cluster / Sentinel 上验证。
 - **自动路由**：未实现 LiteLLM 的 adaptive / quality / switchyard 路由，以及复杂度路由的 heuristic_v2、capability、heuristic_first、hybrid 分类方式、会话粘滞、上下文压缩、按缓存成本路由、按档位覆盖请求参数（这些配置项处于开启状态时注册会被拒绝，不会被静默忽略）；复杂度路由的默认关键词表为 stllm 自有（含中文词汇），与 LiteLLM 的默认表不同，可通过配置替换；语义路由取每条路由中最相近的一条示例语句的余弦相似度与阈值比较，与 LiteLLM 所用的 semantic_router 库的聚合方式可能不同；自动路由不能嵌套；配置文件中的自动路由只能以配置文件中的模型为目标；模型访问组不包含自动路由模型，需在密钥 / 团队的 models 中直接列出其名称；语义路由的向量缓存为各副本独立；路由器自身的示例语句向量与分类调用记为无密钥的日志行（别名 `auto-router`）；使用语义或 LLM 分类时，调用方的输入护栏会对提问多执行一次；`X-Stllm-Auto-Router-Reason` 响应头会向调用方透露命中的规则名。LLM 分类与语义路由只在模拟上游上验证过，未对真实模型验证。
 - **标签路由**：标签由调用方填写，不是访问控制手段；未实现 LiteLLM 的 `!标签` / `&标签` / `tag_regex` / `allow_fail_open`。
@@ -206,6 +306,36 @@ LiteLLM 兼容性（conformance）测试的运行方式与结果见 [`conformanc
 - **消费捕获率**：读取 OpenAI Costs API 的部分只在本地模拟服务上测试过，未对真实 OpenAI 账单接口验证；网关按 `server.timezone` 的自然日汇总，OpenAI 按 UTC 日出账，跨日对比请以整段时间为准。
 - **会话视图**：会话 ID 由调用方提供、未经验证，只用于归集展示，不能作为访问控制或计费依据。
 - **上游超时默认返回 504**（LiteLLM 为 408），可用 `router.timeout_status: 408` 切换。
+- **OpenTelemetry**：GenAI 语义约定目前处于 Development 状态（属性名取自 2026-12-10 的 `open-telemetry/semantic-conventions-genai` 文档），后续可能变更。只支持 OTLP/HTTP + protobuf（不支持 gRPC 与 OTLP/JSON）。span 由调用日志行在后台生成：流式请求的上游尝试 span 只覆盖到上游返回响应头为止（之后的流式输出由根 span 覆盖）；流式输出护栏、自动路由的辅助调用、对话内 MCP 工具循环没有单独的子 span（MCP 工具调用是各自独立的 trace，不挂在对话的 trace 下）；不导出 `gen_ai.response.finish_reasons`；`/v1/responses`、`/v1/embeddings` 等接口有根 span 与上游尝试 span，但没有护栏 / 缓存子 span；根 span 的 `gen_ai.request.model` 是实际提供服务的模型组（发生回退时与请求的模型不同，原模型见 `stllm.fallback_from`）；`gen_ai.provider.name` 仅对 azure / bedrock / vertex 映射为约定中的标准值，其余为 stllm 的厂商预置名。从磁盘缓冲回放的调用记录（数据库写入跟不上时）不带子 span 与调用方的 trace 上下文，以请求 ID 派生的 trace id 导出为单个 span。指标的 token 计数不区分模态（`gen_ai.token.modality=unknown`）。采样决定在请求开始时做出，发往上游的 `traceparent` 采样标志以它为准——因失败而被补导出的 trace，上游看到的标志仍是“未采样”。每个请求最多 64 个子 span；队列满时丢弃最新的 span（只在停机日志中汇总，暂无 Prometheus 指标）。配置修改需重启。已对真实的 OpenTelemetry Collector 与 Jaeger 验证（见下表），未对任何商业 APM / 云厂商的 OTLP 入口验证。
+- **Langfuse（OTLP）回调未对真实 Langfuse 验证**：依据 Langfuse 文档实现（入口路径、`x-langfuse-ingestion-version: 4`、`langfuse.*` 属性映射），只在本地 OTLP 接收器上测试；自建 Langfuse v3 需要 ClickHouse、PostgreSQL、Redis、对象存储等六个容器，本次因测试机 Docker 磁盘空间不足未启动。认证方式：配置了 `public_key` 时用 HTTP Basic（public_key:secret_key），否则用文档当前示例的 `Authorization: Bearer <secret_key>` + `langfuse-project-id`；两种方式在真实服务上是否都被接受未验证。该回调忽略采样比例，导出每一个请求。
+- **语义缓存**：只用于 `/v1/chat/completions` 与 `/v1/messages`；相似度只比较最后一条用户消息，多轮对话只有在此前的全部轮次完全相同的情况下才可能命中；相似度由向量模型决定，阈值过低会把“相似但答案不同”的提问当作命中（默认 0.95，请按所用向量模型调校）；每次查找最多比较同一分区内最新的 `max_scan` 条（默认 1000），更早的条目不参与；索引只保存“向量 → 精确缓存键”，回答本身在精确缓存里，回答过期或被淘汰后对应的索引条目视为未命中；开启输出护栏时回答不进缓存，因此也不会有语义命中；向量调用走路由器的部署级限流，但不计入调用方自己的 RPM；相似度没有独立的日志列，记录在 `route_info` 中。Redis 后端把向量存为 Redis 列表、由网关逐条比较（每次查找传输该分区全部向量，最多 `max_scan` × 维度 × 4 字节），**没有使用** Redis 的向量检索命令（RediSearch `FT.SEARCH` / Redis 8 向量集合只做探测并写入启动日志）；内存后端的索引为各副本独立。只在模拟向量模型（词袋哈希）上验证，未对真实向量模型验证命中质量。
+- **日志回调的投递语义**：回调是"尽力而为"的旁路，不是计费依据（计费以数据库为准）。回调队列满、目的端长时间不可用或进程被强杀时记录会丢失（计入 `sink_dropped` / `sink_errors` 指标与日志）；S3 回调未上传的数据只在内存中，进程异常退出即丢失，正常停机时最多等待约 20 秒做最后一次上传。Elasticsearch / S3 之外的回调重试可能产生重复记录（可按 `request_id` 去重）。
+- **S3 回调**：对象键按**对象开始写入时的 UTC 小时**分区，而不是每条日志自身的时间；不做启动时的桶存在性检查（桶不存在时表现为运行期上传失败日志）；不使用分片上传（单对象大小由 `max_size_mb` 控制）；阿里云 OSS、腾讯云 COS、AWS S3 未用真实账号验证（它们与 MinIO 使用相同的 SigV4 PutObject，OSS / COS 需虚拟主机风格，网关按域名后缀自动选择）。
+- **阿里云 SLS 回调**：按官方文档（请求签名、公共请求头、PutLogs）与官方 Go SDK 的 `log.proto` 字段号实现，**仅在本地模拟服务上验证**（模拟服务独立复算签名并解码 protobuf），未对真实 SLS 账号验证；只实现 V1 签名（hmac-sha1）与 deflate 压缩（lz4 / zstd 不在标准库内）；写入方式固定为负载均衡写入（`/shards/lb`）。
+- **Datadog 回调**：按官方 API 文档实现，**仅在本地模拟服务上验证**，未对真实 Datadog 账号验证；`timestamp` / `status` 作为普通属性发送，是否被识别为日志时间与级别取决于 Datadog 侧的管道配置（未验证）；未实现 LLM Observability。
+- **Elasticsearch / OpenSearch 回调**：已在真实 OpenSearch 2.19.1 上验证；**未在真实 Elasticsearch 上验证**（`_bulk` 协议相同）；不创建索引模板 / ILM 策略（字段映射由服务端动态推断，建议自行配置模板）；未实现 AWS OpenSearch Service 的 SigV4 认证。
+- **未实现 Kafka 回调**：Kafka 协议（元数据发现、分区 leader 路由、RecordBatch v2 + CRC32C、SASL / TLS、重平衡与重试语义）在不引入客户端库的前提下无法可靠实现。需要进 Kafka 时可用 `file` 回调 + Filebeat / Vector，或 `webhook` 回调对接 Kafka REST Proxy。
+- **阿里云、腾讯云内容安全未对真实账号验证**：按官方文档实现，签名算法分别复现了官方文档中的示例值（阿里云 V3 签名示例、腾讯云签名方法 v3 示例），接口调用只在本地模拟服务上测试（模拟服务用独立代码重新计算并校验签名）。阿里云默认使用的 V1 签名（HMAC-SHA1）文档没有给出可复现的示例值，只由模拟服务校验；业务参数放在 POST 表单体中发送（产品文档示例放在查询串中），真实服务是否接受未确认。上线前请用真实账号走通一次
+- 阿里云 / 腾讯云 / OpenAI Moderations 不返回脱敏文本，`action` 只能是 block 或 log（配置 mask 会在加载时报错）
+- 单次调用的长度上限靠拆分处理：阿里云按 2000（输入）/ 5000（输出）字符、腾讯云按 10000 字符拆分并发调用，每段文本最多 8 次调用，超出部分**不审核**（命中记录中会出现 `<服务>_truncated`）；按字符硬切分，恰好跨越切分点的违规内容可能漏检。发送给任何第三方服务的单段文本上限为 256 KiB
+- 阿里云返回的建议回复（`Advice`）、命中的风险词，腾讯云返回的关键词均被丢弃，不会出现在日志或响应中；被拦截时客户端只看到通用提示
+- Presidio：官方镜像只带英文模型（`language` 默认 en），中文需要自行构建带中文模型与识别器的 analyzer 镜像；默认阈值 0.5 下不带上下文词的电话号码不会被检出（Presidio 给 0.4 分，带 “phone” 等上下文词时 0.75），可调低 `score_threshold`；anonymizer 使用其默认算子（替换为 `<实体类型>`），不支持自定义算子
+- 流式输出：第三方服务每累计约 2 KiB 及流结束时各审核一次（审核最近 256 KiB），只能拦截不能脱敏；每次审核是一次同步的外部调用，会给该流增加相应延迟
+- 第三方护栏是请求路径上的同步调用（每段被检查的文本一次），其延迟直接计入请求延迟；没有重试、熔断与结果缓存
+- OpenAI Moderations 只在本地模拟服务上测试，未对真实 OpenAI 接口验证；只发送文本输入（不发送图片）
+- 未实现百度文本审核
+- **运行时护栏注册表**：
+  - 未实现 LiteLLM 的团队提交 / 审核流程（`/guardrails/register`、`/guardrails/submissions/*`）、控制台辅助接口（`/guardrails/ui/*`、`/guardrails/validate_blocked_words_file`、`/guardrails/test_custom_code`）、策略（`/policies`）、`logging_only` 与 `pre_mcp_call` 等 mode（stllm 的护栏对 MCP 工具调用自动生效，不单独配置）；`during_call` 按 `pre_call` 处理（先检查、再调用上游，不并行）
+  - LiteLLM 形态创建时 `default_on` 缺省为 false（与 LiteLLM 一致），配置文件形态缺省为 true
+  - 密钥仍通过顶层 `guardrails` 字段引用护栏名称；LiteLLM 的 `metadata.guardrails`（密钥 / 团队）、请求体中的 `guardrails` 列表（按请求启用）、团队 `metadata.disable_global_guardrails`、响应中的护栏执行信息均未实现
+  - 重命名或删除护栏不会检查 / 更新引用它的密钥：密钥上已不存在的护栏名称被忽略（该密钥不再受这条护栏保护）
+  - 读取接口不返回任何密钥（LiteLLM 返回掩码值）；返回的 `litellm_params.guardrail` 是 stllm 的类型名（例如以 `litellm_content_filter` 创建的护栏读回为 `keyword`），厂商类护栏的字段位于各自的子对象中（`presidio: {...}`、`openai_moderation: {...}`）
+  - `presidio` 的 `pii_entities_config` 只支持全部 MASK 或全部 BLOCK（stllm 没有按实体区分动作）；`litellm_content_filter` 只支持 `blocked_words`
+  - PATCH 无法删除非密钥字段（JSON null 被忽略），可传空值或用 PUT 整体替换；`/guardrails/apply_guardrail` 只支持文本，需要 viewer 及以上（LiteLLM 允许任意密钥）
+  - 数据库护栏数量上限 200；跨副本同步延迟最长约 10 秒，期间各副本生效的护栏集合可能不同；两个副本同时修改同一条护栏时后写入者生效
+  - 判断“密钥字段”依据字段名（含 `key` 后缀、`secret`、`token`、`password`、`credential`、`authorization`，以及 `headers` 下的所有值），偏保守：个别非密钥字段（如 `access_key_id`）也不会被读回
+  - 只在 SQLite 上做了端到端测试（复用已有的 `stllm_docs` 表，没有新的表结构变更）
+- **密钥管理器**：Vault 仅支持 KV **v2**（KV v1 挂载点会得到“secret not found”）与 Token / AppRole 两种认证（不支持 Kubernetes、JWT、云厂商 IAM 等认证方式，也不支持动态密钥引擎如 database / aws 的租约管理）；只读取当前版本，不能指定版本号；`namespace` 仅在 Vault Enterprise / HCP 上有意义——社区版对 `X-Vault-Namespace` 请求头不报错也不生效（实测），因此该功能**未对真实的 Enterprise 命名空间验证**。阿里云 KMS 凭据管家按官方文档实现（V3 签名通过了官方文档的固定值示例，`GetSecretValue` 的请求 / 响应在本地模拟服务上由独立实现的验签逻辑校验），**未对真实阿里云账号验证**；默认接入点 `https://kms.<region>.aliyuncs.com` 未在所查阅的文档页中确认，专属 KMS 实例请用 `endpoint` 显式指定；参数放在查询串中（POST、空请求体）；不支持 RAM 角色 / ECS 实例角色自动取临时凭证（需自行提供 AK 或 STS 令牌）；未实现腾讯云 SSM。“保留最后一次有效值”意味着在管理器里**删除**密钥或吊销访问权限不会让正在运行的网关停止使用旧值，需重启网关（缓存只在进程内存中，不落盘，重启后重新“失败即拒绝”）。缓存按“管理器配置指纹”保存：修改管理器自身的配置（地址、令牌等）后重载会新建连接并丢弃旧缓存，此时管理器若不可达则重载失败、继续使用旧配置。每个管理器最多缓存 1024 条密钥。管理接口中只有模型与凭据库的 `api_key` 支持密钥管理器引用（`api_base`、MCP 上游凭证不支持；配置文件中的 `mcp_servers` 不受此限）。自动重载复用 `SIGHUP` 的重载逻辑，适用同样的“需重启项”。
 
 ## 目录结构
 
@@ -220,5 +350,7 @@ internal/guardrail   内容护栏             internal/secure   加密、密钥�
 internal/observe     记账、指标、告警、回调
 internal/cache       响应缓存             internal/config   配置
 internal/autoroute   自动路由（规则 / 复杂度 / 语义）
+internal/otel        OTLP/HTTP 导出器（protobuf 编码、W3C trace context；oteltest：测试用接收器）
+internal/secretmgr   密钥管理器（Vault、阿里云 KMS）   internal/sigv4   AWS SigV4 签名（S3 回调、Bedrock 共用）
 internal/mcp         MCP 协议客户端、上游会话与健康状态（internal/mcp/mcptest：模拟 MCP 服务器）
 ```
