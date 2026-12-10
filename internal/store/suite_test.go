@@ -15,7 +15,9 @@ import (
 	"stllm/internal/core"
 )
 
-var allTables = []string{"stllm_keys", "stllm_teams", "stllm_users", "stllm_spend_logs", "stllm_audit_logs", "stllm_models"}
+var allTables = []string{"stllm_keys", "stllm_teams", "stllm_users", "stllm_spend_logs", "stllm_audit_logs", "stllm_models",
+	"stllm_team_members", "stllm_end_users", "stllm_budgets", "stllm_deleted_keys", "stllm_access_groups", "stllm_settings",
+	"stllm_spend_log_tags", "stllm_daily_spend", "stllm_objects"}
 
 // wipe empties every data table so each sub-test starts from a clean database.
 func wipe(t *testing.T, s *Store) {
@@ -71,6 +73,7 @@ func fullKey(hash string) *core.KeyRecord {
 		AllowedIPs: []string{"10.0.0.0/8"}, Guardrails: []string{"pii", "keyword"},
 		Metadata:  map[string]any{"dept": "研发部", "n": float64(3), "nested": map[string]any{"a": []any{"x", true}}},
 		CreatedAt: base, CreatedBy: "master", LastUsedAt: ptr(base.Add(time.Minute)),
+		ModelMaxBudget: map[string]core.ModelBudget{"deepseek-chat": {BudgetLimit: 1.5, TimePeriod: "1d"}, "qwen/*": {BudgetLimit: 20}},
 	}
 }
 
@@ -967,6 +970,9 @@ func runSuite(t *testing.T, st core.Store) {
 			t.Fatalf("time round-trip: %v / %v, want %v", k.CreatedAt, k.ExpiresAt, want)
 		}
 	})
+
+	runIdentitySuite(t, s)
+	runReportSuite(t, s)
 }
 
 func hashes(keys []core.KeyRecord) []string {

@@ -144,6 +144,157 @@ var migrations = []migration{
 			updated_at BIGINT NOT NULL
 		){{topt}}`,
 	}},
+	// 2: team membership with per-member budgets, customers (end users), reusable budgets, key tombstones,
+	// runtime model access groups and gateway settings.
+	{version: 2, stmts: []string{
+		`CREATE TABLE IF NOT EXISTS stllm_team_members (
+			team_id {{str}} NOT NULL,
+			user_id {{str}} NOT NULL,
+			member_role {{str}} NOT NULL,
+			max_budget DOUBLE PRECISION,
+			budget_duration {{str}} NOT NULL,
+			budget_reset_at BIGINT,
+			spend DOUBLE PRECISION NOT NULL,
+			total_spend DOUBLE PRECISION NOT NULL,
+			created_at BIGINT NOT NULL,
+			PRIMARY KEY (team_id, user_id)
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_team_members_user_idx ON stllm_team_members (user_id)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_end_users (
+			end_user_id {{str}} NOT NULL PRIMARY KEY,
+			alias {{str}} NOT NULL,
+			blocked SMALLINT NOT NULL,
+			max_budget DOUBLE PRECISION,
+			budget_duration {{str}} NOT NULL,
+			budget_reset_at BIGINT,
+			spend DOUBLE PRECISION NOT NULL,
+			total_spend DOUBLE PRECISION NOT NULL,
+			allowed_region {{str}} NOT NULL,
+			default_model {{str}} NOT NULL,
+			budget_id {{str}} NOT NULL,
+			metadata {{text}} NOT NULL,
+			created_at BIGINT NOT NULL
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_end_users_created_idx ON stllm_end_users (created_at)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_budgets (
+			budget_id {{str}} NOT NULL PRIMARY KEY,
+			max_budget DOUBLE PRECISION,
+			soft_budget DOUBLE PRECISION,
+			budget_duration {{str}} NOT NULL,
+			rpm_limit BIGINT NOT NULL,
+			tpm_limit BIGINT NOT NULL,
+			max_parallel BIGINT NOT NULL,
+			model_max_budget {{text}} NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			created_by {{str}} NOT NULL
+		){{topt}}`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_deleted_keys (
+			key_hash {{str}} NOT NULL PRIMARY KEY,
+			deleted_at BIGINT NOT NULL,
+			deleted_by {{str}} NOT NULL,
+			record {{text}} NOT NULL
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_deleted_keys_time_idx ON stllm_deleted_keys (deleted_at)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_access_groups (
+			group_name {{str}} NOT NULL PRIMARY KEY,
+			models {{text}} NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			created_by {{str}} NOT NULL
+		){{topt}}`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_settings (
+			setting_key {{str}} NOT NULL PRIMARY KEY,
+			setting_value {{text}} NOT NULL,
+			updated_at BIGINT NOT NULL
+		){{topt}}`,
+
+		`CREATE INDEX {{ine}} stllm_users_email_idx ON stllm_users (email)`,
+		`CREATE INDEX {{ine}} stllm_spend_logs_end_user_idx ON stllm_spend_logs (end_user, start_ms)`,
+	}},
+	// 3: per-model budgets on keys. The column is nullable so existing rows need no backfill. A re-run after
+	// a crash on MySQL hits "duplicate column", which isAlreadyExists tolerates.
+	{version: 3, stmts: []string{
+		`ALTER TABLE stllm_keys ADD COLUMN model_max_budget {{text}}`,
+	}},
+	// 4: response-id lookup for spend logs, the request-tag index, the daily spend rollup and the ownership
+	// index of uploaded files / batches.
+	//
+	// Operational note for an existing large PostgreSQL table: CREATE INDEX on stllm_spend_logs blocks
+	// writes while it builds (it cannot be CONCURRENTLY inside the migration transaction). The recorder
+	// spools to disk meanwhile and replays afterwards.
+	{version: 4, stmts: []string{
+		`ALTER TABLE stllm_spend_logs ADD COLUMN response_id {{str}} NOT NULL DEFAULT ''`,
+		`CREATE INDEX {{ine}} stllm_spend_logs_resp_idx ON stllm_spend_logs (response_id)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_spend_log_tags (
+			request_id {{str}} NOT NULL,
+			tag {{str}} NOT NULL,
+			start_ms BIGINT NOT NULL,
+			PRIMARY KEY (request_id, tag)
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_spend_log_tags_tag_idx ON stllm_spend_log_tags (tag, start_ms)`,
+		`CREATE INDEX {{ine}} stllm_spend_log_tags_start_idx ON stllm_spend_log_tags (start_ms)`,
+
+		// One row per (kind, day, dimensions). bucket_id is the SHA-256 of the dimensions: a single short
+		// primary key that works within MySQL's index length limit.
+		`CREATE TABLE IF NOT EXISTS stllm_daily_spend (
+			bucket_id VARCHAR(64) NOT NULL PRIMARY KEY,
+			bucket_kind VARCHAR(8) NOT NULL,
+			log_day VARCHAR(16) NOT NULL,
+			key_hash {{str}} NOT NULL,
+			team_id {{str}} NOT NULL,
+			user_id {{str}} NOT NULL,
+			end_user {{str}} NOT NULL,
+			model_group {{str}} NOT NULL,
+			provider {{str}} NOT NULL,
+			tag {{str}} NOT NULL,
+			requests BIGINT NOT NULL,
+			successes BIGINT NOT NULL,
+			failures BIGINT NOT NULL,
+			prompt_tokens BIGINT NOT NULL,
+			completion_tokens BIGINT NOT NULL,
+			cache_read_tokens BIGINT NOT NULL,
+			total_tokens BIGINT NOT NULL,
+			cache_hits BIGINT NOT NULL,
+			spend DOUBLE PRECISION NOT NULL,
+			updated_at BIGINT NOT NULL
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_daily_spend_day_idx ON stllm_daily_spend (bucket_kind, log_day)`,
+		`CREATE INDEX {{ine}} stllm_daily_spend_team_idx ON stllm_daily_spend (team_id, bucket_kind, log_day)`,
+		`CREATE INDEX {{ine}} stllm_daily_spend_user_idx ON stllm_daily_spend (user_id, bucket_kind, log_day)`,
+		`CREATE INDEX {{ine}} stllm_daily_spend_key_idx ON stllm_daily_spend (key_hash, bucket_kind, log_day)`,
+		`CREATE INDEX {{ine}} stllm_daily_spend_end_user_idx ON stllm_daily_spend (end_user, log_day)`,
+		`CREATE INDEX {{ine}} stllm_daily_spend_tag_idx ON stllm_daily_spend (tag, log_day)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_objects (
+			obj_kind VARCHAR(16) NOT NULL,
+			obj_id {{str}} NOT NULL,
+			owner {{str}} NOT NULL,
+			key_hash {{str}} NOT NULL,
+			key_alias {{str}} NOT NULL,
+			team_id {{str}} NOT NULL,
+			user_id {{str}} NOT NULL,
+			deployment_id {{str}} NOT NULL,
+			model_group {{str}} NOT NULL,
+			model {{str}} NOT NULL,
+			provider {{str}} NOT NULL,
+			api_base {{text}} NOT NULL,
+			purpose {{str}} NOT NULL,
+			checked SMALLINT NOT NULL,
+			created_at BIGINT NOT NULL,
+			inserted_ms BIGINT NOT NULL,
+			object {{text}} NOT NULL,
+			billed SMALLINT NOT NULL,
+			PRIMARY KEY (obj_kind, obj_id)
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_objects_owner_idx ON stllm_objects (obj_kind, owner, inserted_ms)`,
+	}},
 }
 
 const (

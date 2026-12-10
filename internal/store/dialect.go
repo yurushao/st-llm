@@ -73,7 +73,10 @@ func (d dialect) ddl(s string) string {
 func (d dialect) onConflictIgnore(pk string) string {
 	if d == dialectMySQL {
 		// A no-op update keeps real errors (truncation etc.) fatal, unlike INSERT IGNORE.
-		return " ON DUPLICATE KEY UPDATE " + pk + " = " + pk
+		// For a composite key ("a, b") the first column is enough for the no-op.
+		col, _, _ := strings.Cut(pk, ",")
+		col = strings.TrimSpace(col)
+		return " ON DUPLICATE KEY UPDATE " + col + " = " + col
 	}
 	return " ON CONFLICT (" + pk + ") DO NOTHING"
 }
@@ -97,6 +100,36 @@ func (d dialect) upsert(pk string, cols ...string) string {
 			b.WriteString(", ")
 		}
 		b.WriteString(c + " = excluded." + c)
+	}
+	return b.String()
+}
+
+// upsertAdd returns the trailing clause that, on a primary-key conflict, adds the inserted value to the
+// stored one for every column in add and overwrites the columns in set.
+func (d dialect) upsertAdd(table, pk string, add, set []string) string {
+	var b strings.Builder
+	if d == dialectMySQL {
+		b.WriteString(" ON DUPLICATE KEY UPDATE ")
+		for i, c := range add {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(c + " = " + c + " + VALUES(" + c + ")")
+		}
+		for _, c := range set {
+			b.WriteString(", " + c + " = VALUES(" + c + ")")
+		}
+		return b.String()
+	}
+	b.WriteString(" ON CONFLICT (" + pk + ") DO UPDATE SET ")
+	for i, c := range add {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(c + " = " + table + "." + c + " + excluded." + c)
+	}
+	for _, c := range set {
+		b.WriteString(", " + c + " = excluded." + c)
 	}
 	return b.String()
 }
@@ -173,5 +206,5 @@ func (d dialect) isAlreadyExists(err error) bool {
 		return false
 	}
 	var e *mysql.MySQLError
-	return errors.As(err, &e) && (e.Number == 1061 || e.Number == 1050)
+	return errors.As(err, &e) && (e.Number == 1061 || e.Number == 1050 || e.Number == 1060) // dup index / table / column
 }

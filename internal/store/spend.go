@@ -17,8 +17,8 @@ const (
 	logCols = `request_id, start_ms, end_ms, log_day, key_hash, key_alias, team_id, user_id, end_user, endpoint,
 	model_group, deployment_id, provider, upstream_model, prompt_tokens, completion_tokens, cache_read_tokens,
 	total_tokens, cost, req_status, http_status, error_code, error_message, latency_ms, ttft_ms, is_stream,
-	cache_hit, attempts, fallback_from, client_ip, user_agent, tags, request_body, response_body`
-	logColCount = 34
+	cache_hit, attempts, fallback_from, client_ip, user_agent, tags, request_body, response_body, response_id`
+	logColCount = 35
 	// insertChunk keeps a multi-row insert well under every driver's parameter limit
 	// (SQLite 32766, PostgreSQL 65535).
 	insertChunk = 200
@@ -66,16 +66,18 @@ func dedupeLogs(logs []core.SpendLog) ([]*core.SpendLog, []string) {
 // deltaKey identifies a linked delta so a batch that carries the same record twice
 // charges it once.
 type deltaKey struct {
-	requestID, key, team, user string
-	cost                       float64
-	at                         int64
+	requestID, key, team, user, endUser string
+	cost                                float64
+	at                                  int64
+	skipUser                            bool
 }
 
 // aggregateDeltas folds the applicable deltas per entity. A delta applies when it is
 // unlinked (empty RequestID) or when its request id is in inserted, i.e. its log row was
 // newly written by this very transaction. Exact repeats of a linked delta count once.
-func aggregateDeltas(deltas []core.SpendDelta, inserted map[string]struct{}) (keys, teams, users map[string]*spendAgg) {
+func aggregateDeltas(deltas []core.SpendDelta, inserted map[string]struct{}) (keys, teams, users, members, endUsers map[string]*spendAgg, create map[string]struct{}) {
 	keys, teams, users = map[string]*spendAgg{}, map[string]*spendAgg{}, map[string]*spendAgg{}
+	members, endUsers = map[string]*spendAgg{}, map[string]*spendAgg{}
 	add := func(m map[string]*spendAgg, id string, cost float64, at time.Time) {
 		if id == "" {
 			return
@@ -101,7 +103,7 @@ func aggregateDeltas(deltas []core.SpendDelta, inserted map[string]struct{}) (ke
 			if _, ok := inserted[id]; !ok {
 				continue // row already existed (replay) or is not part of this call
 			}
-			k := deltaKey{id, d.KeyHash, d.TeamID, d.UserID, cost, d.At.UnixNano()}
+			k := deltaKey{id, d.KeyHash, d.TeamID, d.UserID, d.EndUser, cost, d.At.UnixNano(), d.SkipUserSpend}
 			if _, dup := seen[k]; dup {
 				continue
 			}
@@ -116,7 +118,21 @@ func aggregateDeltas(deltas []core.SpendDelta, inserted map[string]struct{}) (ke
 		}
 		add(keys, d.KeyHash, cost, at)
 		add(teams, d.TeamID, cost, at)
-		add(users, d.UserID, cost, at)
+		if !d.SkipUserSpend {
+			add(users, d.UserID, cost, at)
+		}
+		// The member counter follows the same delta: a key that belongs to a team and a user charges that
+		// user's membership in that team (when one exists), so it shares the exactly-once guarantee.
+		if d.TeamID != "" && d.UserID != "" {
+			add(members, memberKey(d.TeamID, d.UserID), cost, at)
+		}
+		add(endUsers, d.EndUser, cost, at)
+		if d.CreateEndUser && d.EndUser != "" {
+			if create == nil {
+				create = map[string]struct{}{}
+			}
+			create[d.EndUser] = struct{}{}
+		}
 	}
 	return
 }
@@ -187,7 +203,16 @@ func (s *Store) writeSpendOnce(ctx context.Context, logs []*core.SpendLog, ids [
 		}
 	}
 
-	keys, teams, users := aggregateDeltas(deltas, inserted)
+	if len(inserted) > 0 {
+		if err := s.insertLogTags(ctx, tx, logs, ids, inserted); err != nil {
+			return err
+		}
+		if err := s.applyRollup(ctx, tx, logs, ids, inserted); err != nil {
+			return err
+		}
+	}
+
+	keys, teams, users, members, endUsers, create := aggregateDeltas(deltas, inserted)
 	keyQ := s.d.rebind(`UPDATE stllm_keys SET spend = spend + ?, total_spend = total_spend + ?,
 		last_used_at = CASE WHEN last_used_at IS NULL OR last_used_at < ? THEN ? ELSE last_used_at END
 		WHERE key_hash = ?`)
@@ -202,6 +227,19 @@ func (s *Store) writeSpendOnce(ctx context.Context, logs []*core.SpendLog, ids [
 		return err
 	}
 	if err := applyCost(ctx, tx, s.d.rebind(`UPDATE stllm_users SET spend = spend + ?, total_spend = total_spend + ? WHERE user_id = ?`), users); err != nil {
+		return err
+	}
+	if err := applyMemberCost(ctx, tx, s.d.rebind(`UPDATE stllm_team_members SET spend = spend + ?, total_spend = total_spend + ?
+		WHERE team_id = ? AND user_id = ?`), members); err != nil {
+		return err
+	}
+	// Customers are counted when their record exists. A delta flagged CreateEndUser creates the missing
+	// record first (the gateway sets the flag only within its auto-creation caps); every request is
+	// attributed in the log rows either way.
+	if err := s.createEndUsers(ctx, tx, create); err != nil {
+		return err
+	}
+	if err := applyCost(ctx, tx, s.d.rebind(`UPDATE stllm_end_users SET spend = spend + ?, total_spend = total_spend + ? WHERE end_user_id = ?`), endUsers); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -334,7 +372,7 @@ func logArgs(l *core.SpendLog, requestID string) ([logColCount]any, error) {
 		clean(l.Status, maxStr), l.HTTPStatus, clean(l.ErrorCode, maxStr), clean(l.ErrorMessage, 0),
 		l.LatencyMs, l.TTFTMs, b2i(l.Stream), b2i(l.CacheHit), l.Attempts,
 		clean(l.FallbackFrom, maxStr), clean(l.ClientIP, maxStr), clean(l.UserAgent, 0), clean(tags, 0),
-		clean(l.RequestBody, 0), clean(l.ResponseBody, 0),
+		clean(l.RequestBody, 0), clean(l.ResponseBody, 0), clean(l.ResponseID, maxStr),
 	}, nil
 }
 
@@ -348,7 +386,7 @@ func scanLog(r rowScanner) (*core.SpendLog, error) {
 	if err := r.Scan(&l.RequestID, &start, &end, &l.Day, &l.KeyHash, &l.KeyAlias, &l.TeamID, &l.UserID, &l.EndUser, &l.Endpoint,
 		&l.ModelGroup, &l.DeploymentID, &l.Provider, &l.UpstreamModel, &l.PromptTokens, &l.CompletionTokens, &l.CacheReadTokens,
 		&l.TotalTokens, &l.Cost, &l.Status, &l.HTTPStatus, &l.ErrorCode, &l.ErrorMessage, &l.LatencyMs, &l.TTFTMs, &stream,
-		&cacheHit, &l.Attempts, &l.FallbackFrom, &l.ClientIP, &l.UserAgent, &tags, &l.RequestBody, &l.ResponseBody); err != nil {
+		&cacheHit, &l.Attempts, &l.FallbackFrom, &l.ClientIP, &l.UserAgent, &tags, &l.RequestBody, &l.ResponseBody, &l.ResponseID); err != nil {
 		return nil, err
 	}
 	l.StartTime, l.EndTime = fromMs(start), fromMs(end)
@@ -384,7 +422,25 @@ func logWhere(f core.LogFilter) where {
 		w.add("req_status = ?", f.Status)
 	}
 	if f.RequestID != "" {
-		w.add("request_id = ?", f.RequestID)
+		// Either the gateway's own request id or the id the client saw in the response body. Both columns
+		// are indexed, so the OR is answered by two index probes.
+		w.add("(request_id = ? OR response_id = ?)", f.RequestID, f.RequestID)
+	}
+	if f.EndUser != "" {
+		w.add("end_user = ?", f.EndUser)
+	}
+	if f.Tag != "" {
+		sub := "request_id IN (SELECT request_id FROM stllm_spend_log_tags WHERE tag = ?"
+		args := []any{clean(f.Tag, maxStr)}
+		if !f.Start.IsZero() {
+			sub += " AND start_ms >= ?"
+			args = append(args, f.Start.UnixMilli())
+		}
+		if !f.End.IsZero() {
+			sub += " AND start_ms < ?"
+			args = append(args, f.End.UnixMilli())
+		}
+		w.add(sub+")", args...)
 	}
 	return w
 }
@@ -509,6 +565,10 @@ func (s *Store) Purge(ctx context.Context, logsBefore, auditBefore time.Time) (i
 		deleted += n
 		if err != nil {
 			return deleted, wrap("purge spend logs", err)
+		}
+		// The tag index follows its log rows (not counted: it holds no records of its own).
+		if _, err := s.purgeLogTags(ctx, logsBefore.UnixMilli()); err != nil {
+			return deleted, wrap("purge spend log tags", err)
 		}
 	}
 	if !auditBefore.IsZero() {

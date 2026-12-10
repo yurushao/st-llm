@@ -15,7 +15,7 @@ import (
 
 const keyCols = `key_hash, key_prefix, key_alias, team_id, user_id, role_name, models, max_budget,
 	budget_duration, budget_reset_at, spend, total_spend, rpm_limit, tpm_limit, max_parallel, expires_at,
-	blocked, cn_only, allowed_ips, guardrails, metadata, created_at, created_by, last_used_at`
+	blocked, cn_only, allowed_ips, guardrails, metadata, created_at, created_by, last_used_at, model_max_budget`
 
 func scanKey(r rowScanner) (*core.KeyRecord, error) {
 	var (
@@ -24,10 +24,11 @@ func scanKey(r rowScanner) (*core.KeyRecord, error) {
 		resetAt, expires, lastUsed sql.NullInt64
 		created, blocked, cnOnly   int64
 		models, ips, guards, meta  string
+		modelBudgets               sql.NullString
 	)
 	if err := r.Scan(&k.Hash, &k.Prefix, &k.Alias, &k.TeamID, &k.UserID, &k.Role, &models, &maxBudget,
 		&k.BudgetDuration, &resetAt, &k.Spend, &k.TotalSpend, &k.RPM, &k.TPM, &k.MaxParallel, &expires,
-		&blocked, &cnOnly, &ips, &guards, &meta, &created, &k.CreatedBy, &lastUsed); err != nil {
+		&blocked, &cnOnly, &ips, &guards, &meta, &created, &k.CreatedBy, &lastUsed, &modelBudgets); err != nil {
 		return nil, err
 	}
 	k.MaxBudget = fromNullFloat(maxBudget)
@@ -37,13 +38,16 @@ func scanKey(r rowScanner) (*core.KeyRecord, error) {
 	k.CreatedAt = fromMs(created)
 	k.Blocked, k.CNOnly = blocked != 0, cnOnly != 0
 	if err := errors.Join(fromJSON(models, &k.Models), fromJSON(ips, &k.AllowedIPs),
-		fromJSON(guards, &k.Guardrails), fromJSON(meta, &k.Metadata)); err != nil {
+		fromJSON(guards, &k.Guardrails), fromJSON(meta, &k.Metadata), fromJSON(modelBudgets.String, &k.ModelMaxBudget)); err != nil {
 		return nil, err
 	}
 	return &k, nil
 }
 
-type keyJSON struct{ models, ips, guards, meta string }
+type keyJSON struct {
+	models, ips, guards, meta string
+	modelBudgets              sql.NullString // NULL when the key has no per-model budgets
+}
 
 func encodeKey(k *core.KeyRecord) (j keyJSON, err error) {
 	if j.models, err = toJSON(k.Models); err != nil {
@@ -55,7 +59,13 @@ func encodeKey(k *core.KeyRecord) (j keyJSON, err error) {
 	if j.guards, err = toJSON(k.Guardrails); err != nil {
 		return
 	}
-	j.meta, err = toJSON(k.Metadata)
+	if j.meta, err = toJSON(k.Metadata); err != nil {
+		return
+	}
+	if k.ModelMaxBudget != nil {
+		j.modelBudgets.Valid = true
+		j.modelBudgets.String, err = toJSON(k.ModelMaxBudget)
+	}
 	return
 }
 
@@ -72,10 +82,10 @@ func (s *Store) CreateKey(ctx context.Context, k *core.KeyRecord) error {
 		k.CreatedAt = nowMs()
 	}
 	return s.insert(ctx, "create key", "密钥已存在",
-		`INSERT INTO stllm_keys (`+keyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO stllm_keys (`+keyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		k.Hash, k.Prefix, k.Alias, k.TeamID, k.UserID, k.Role, j.models, toNullFloat(k.MaxBudget),
 		k.BudgetDuration, toMsPtr(k.BudgetResetAt), k.Spend, k.TotalSpend, k.RPM, k.TPM, k.MaxParallel, toMsPtr(k.ExpiresAt),
-		b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, toMs(k.CreatedAt), k.CreatedBy, toMsPtr(k.LastUsedAt))
+		b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, toMs(k.CreatedAt), k.CreatedBy, toMsPtr(k.LastUsedAt), j.modelBudgets)
 }
 
 // GetKey returns the key with the given hash or core.ErrStoreNotFound.
@@ -103,11 +113,11 @@ func (s *Store) UpdateKey(ctx context.Context, k *core.KeyRecord) error {
 	return s.update(ctx, "update key", "stllm_keys", "key_hash", k.Hash,
 		`UPDATE stllm_keys SET key_prefix = ?, key_alias = ?, team_id = ?, user_id = ?, role_name = ?, models = ?,
 			max_budget = ?, budget_duration = ?, budget_reset_at = ?, rpm_limit = ?, tpm_limit = ?, max_parallel = ?,
-			expires_at = ?, blocked = ?, cn_only = ?, allowed_ips = ?, guardrails = ?, metadata = ?
+			expires_at = ?, blocked = ?, cn_only = ?, allowed_ips = ?, guardrails = ?, metadata = ?, model_max_budget = ?
 		WHERE key_hash = ?`,
 		k.Prefix, k.Alias, k.TeamID, k.UserID, k.Role, j.models,
 		toNullFloat(k.MaxBudget), k.BudgetDuration, toMsPtr(k.BudgetResetAt), k.RPM, k.TPM, k.MaxParallel,
-		toMsPtr(k.ExpiresAt), b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, k.Hash)
+		toMsPtr(k.ExpiresAt), b2i(k.Blocked), b2i(k.CNOnly), j.ips, j.guards, j.meta, j.modelBudgets, k.Hash)
 }
 
 // DeleteKey removes a key; core.ErrStoreNotFound when it does not exist.
@@ -229,9 +239,9 @@ func (s *Store) UpdateTeam(ctx context.Context, t *core.TeamRecord) error {
 		t.RPM, t.TPM, b2i(t.Blocked), b2i(t.CNOnly), meta, t.ID)
 }
 
-// DeleteTeam removes a team; core.ErrStoreNotFound when it does not exist.
+// DeleteTeam removes a team and its memberships; core.ErrStoreNotFound when it does not exist.
 func (s *Store) DeleteTeam(ctx context.Context, id string) error {
-	return s.deleteByID(ctx, "delete team", "stllm_teams", "team_id", id)
+	return s.deleteWithMembers(ctx, "delete team", "stllm_teams", "team_id", id)
 }
 
 // ListTeams returns one page of teams (newest first) and the total count.
@@ -334,9 +344,9 @@ func (s *Store) UpdateUser(ctx context.Context, u *core.UserRecord) error {
 		toMsPtr(u.BudgetResetAt), b2i(u.Blocked), meta, u.ID)
 }
 
-// DeleteUser removes a user; core.ErrStoreNotFound when it does not exist.
+// DeleteUser removes a user and its team memberships; core.ErrStoreNotFound when it does not exist.
 func (s *Store) DeleteUser(ctx context.Context, id string) error {
-	return s.deleteByID(ctx, "delete user", "stllm_users", "user_id", id)
+	return s.deleteWithMembers(ctx, "delete user", "stllm_users", "user_id", id)
 }
 
 // ListUsers returns one page of users (newest first) and the total count.
