@@ -1,0 +1,242 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+)
+
+type migration struct {
+	version int64
+	stmts   []string
+}
+
+// migrations is append-only: never edit a released entry, add a new version instead.
+// Every statement must be idempotent (IF NOT EXISTS) because MySQL DDL is not transactional
+// and a crashed migration is re-run from its first statement.
+var migrations = []migration{
+	{version: 1, stmts: []string{
+		`CREATE TABLE IF NOT EXISTS stllm_keys (
+			key_hash {{str}} NOT NULL PRIMARY KEY,
+			key_prefix {{str}} NOT NULL,
+			key_alias {{str}} NOT NULL,
+			team_id {{str}} NOT NULL,
+			user_id {{str}} NOT NULL,
+			role_name {{str}} NOT NULL,
+			models {{text}} NOT NULL,
+			max_budget DOUBLE PRECISION,
+			budget_duration {{str}} NOT NULL,
+			budget_reset_at BIGINT,
+			spend DOUBLE PRECISION NOT NULL,
+			total_spend DOUBLE PRECISION NOT NULL,
+			rpm_limit BIGINT NOT NULL,
+			tpm_limit BIGINT NOT NULL,
+			max_parallel BIGINT NOT NULL,
+			expires_at BIGINT,
+			blocked SMALLINT NOT NULL,
+			cn_only SMALLINT NOT NULL,
+			allowed_ips {{text}} NOT NULL,
+			guardrails {{text}} NOT NULL,
+			metadata {{text}} NOT NULL,
+			created_at BIGINT NOT NULL,
+			created_by {{str}} NOT NULL,
+			last_used_at BIGINT
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_keys_team_idx ON stllm_keys (team_id)`,
+		`CREATE INDEX {{ine}} stllm_keys_user_idx ON stllm_keys (user_id)`,
+		`CREATE INDEX {{ine}} stllm_keys_created_idx ON stllm_keys (created_at)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_teams (
+			team_id {{str}} NOT NULL PRIMARY KEY,
+			team_alias {{str}} NOT NULL,
+			models {{text}} NOT NULL,
+			max_budget DOUBLE PRECISION,
+			budget_duration {{str}} NOT NULL,
+			budget_reset_at BIGINT,
+			spend DOUBLE PRECISION NOT NULL,
+			total_spend DOUBLE PRECISION NOT NULL,
+			rpm_limit BIGINT NOT NULL,
+			tpm_limit BIGINT NOT NULL,
+			blocked SMALLINT NOT NULL,
+			cn_only SMALLINT NOT NULL,
+			metadata {{text}} NOT NULL,
+			created_at BIGINT NOT NULL
+		){{topt}}`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_users (
+			user_id {{str}} NOT NULL PRIMARY KEY,
+			user_alias {{str}} NOT NULL,
+			email {{str}} NOT NULL,
+			team_id {{str}} NOT NULL,
+			max_budget DOUBLE PRECISION,
+			budget_duration {{str}} NOT NULL,
+			budget_reset_at BIGINT,
+			spend DOUBLE PRECISION NOT NULL,
+			total_spend DOUBLE PRECISION NOT NULL,
+			blocked SMALLINT NOT NULL,
+			metadata {{text}} NOT NULL,
+			created_at BIGINT NOT NULL
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_users_team_idx ON stllm_users (team_id)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_spend_logs (
+			request_id {{str}} NOT NULL PRIMARY KEY,
+			start_ms BIGINT NOT NULL,
+			end_ms BIGINT NOT NULL,
+			log_day {{str}} NOT NULL,
+			key_hash {{str}} NOT NULL,
+			key_alias {{str}} NOT NULL,
+			team_id {{str}} NOT NULL,
+			user_id {{str}} NOT NULL,
+			end_user {{str}} NOT NULL,
+			endpoint {{str}} NOT NULL,
+			model_group {{str}} NOT NULL,
+			deployment_id {{str}} NOT NULL,
+			provider {{str}} NOT NULL,
+			upstream_model {{str}} NOT NULL,
+			prompt_tokens BIGINT NOT NULL,
+			completion_tokens BIGINT NOT NULL,
+			cache_read_tokens BIGINT NOT NULL,
+			total_tokens BIGINT NOT NULL,
+			cost DOUBLE PRECISION NOT NULL,
+			req_status {{str}} NOT NULL,
+			http_status BIGINT NOT NULL,
+			error_code {{str}} NOT NULL,
+			error_message {{text}} NOT NULL,
+			latency_ms BIGINT NOT NULL,
+			ttft_ms BIGINT NOT NULL,
+			is_stream SMALLINT NOT NULL,
+			cache_hit SMALLINT NOT NULL,
+			attempts BIGINT NOT NULL,
+			fallback_from {{str}} NOT NULL,
+			client_ip {{str}} NOT NULL,
+			user_agent {{text}} NOT NULL,
+			tags {{text}} NOT NULL,
+			request_body {{text}} NOT NULL,
+			response_body {{text}} NOT NULL
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_spend_logs_start_idx ON stllm_spend_logs (start_ms)`,
+		`CREATE INDEX {{ine}} stllm_spend_logs_key_idx ON stllm_spend_logs (key_hash, start_ms)`,
+		`CREATE INDEX {{ine}} stllm_spend_logs_team_idx ON stllm_spend_logs (team_id, start_ms)`,
+		`CREATE INDEX {{ine}} stllm_spend_logs_model_idx ON stllm_spend_logs (model_group, start_ms)`,
+		`CREATE INDEX {{ine}} stllm_spend_logs_day_idx ON stllm_spend_logs (log_day)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_audit_logs (
+			audit_id {{str}} NOT NULL PRIMARY KEY,
+			event_ms BIGINT NOT NULL,
+			actor {{str}} NOT NULL,
+			action_name {{str}} NOT NULL,
+			target_type {{str}} NOT NULL,
+			target_id {{str}} NOT NULL,
+			detail {{text}} NOT NULL,
+			client_ip {{str}} NOT NULL,
+			succeeded SMALLINT NOT NULL
+		){{topt}}`,
+		`CREATE INDEX {{ine}} stllm_audit_logs_time_idx ON stllm_audit_logs (event_ms)`,
+
+		`CREATE TABLE IF NOT EXISTS stllm_models (
+			model_id {{str}} NOT NULL PRIMARY KEY,
+			model_name {{str}} NOT NULL,
+			params {{text}} NOT NULL,
+			info {{text}} NOT NULL,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL
+		){{topt}}`,
+	}},
+}
+
+const (
+	migrationLockName = "stllm_schema_migrations"
+	migrationLockKey  = int64(0x73746c6c6d5f6d67) // "stllm_mg"
+)
+
+// migrate applies all pending migrations. Concurrent replicas are serialized by a
+// PostgreSQL advisory lock / MySQL named lock / SQLite write lock; every step is also
+// idempotent so a lost race is harmless.
+func (s *Store) migrate(ctx context.Context) error {
+	conn, err := s.w.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("store: migrate: acquire connection: %w", err)
+	}
+	defer conn.Close()
+
+	switch s.d {
+	case dialectPostgres:
+		if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {
+			return fmt.Errorf("store: migrate: advisory lock: %w", err)
+		}
+		defer conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, migrationLockKey)
+	case dialectMySQL:
+		var got sql.NullInt64
+		if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK(?, 120)`, migrationLockName).Scan(&got); err != nil {
+			return fmt.Errorf("store: migrate: named lock: %w", err)
+		}
+		if got.Int64 != 1 {
+			return fmt.Errorf("store: migrate: 等待数据库迁移锁超时")
+		}
+		defer conn.ExecContext(context.WithoutCancel(ctx), `SELECT RELEASE_LOCK(?)`, migrationLockName)
+	}
+
+	create := s.d.ddl(`CREATE TABLE IF NOT EXISTS stllm_schema_migrations (
+		ver BIGINT NOT NULL PRIMARY KEY,
+		applied_at BIGINT NOT NULL
+	){{topt}}`)
+	if _, err := conn.ExecContext(ctx, create); err != nil && !s.d.isAlreadyExists(err) {
+		return fmt.Errorf("store: migrate: create migrations table: %w", err)
+	}
+
+	for _, m := range migrations {
+		if err := s.applyMigration(ctx, conn, m); err != nil {
+			return fmt.Errorf("store: migrate: version %d: %w", m.version, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {
+	record := s.d.rebind(`INSERT INTO stllm_schema_migrations (ver, applied_at) VALUES (?, ?)` + s.d.onConflictIgnore("ver"))
+	check := s.d.rebind(`SELECT COUNT(*) FROM stllm_schema_migrations WHERE ver = ?`)
+
+	if s.d == dialectMySQL {
+		// DDL auto-commits on MySQL, so there is nothing to gain from a transaction.
+		var n int
+		if err := conn.QueryRowContext(ctx, check, m.version).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return nil
+		}
+		for _, stmt := range m.stmts {
+			if _, err := conn.ExecContext(ctx, s.d.ddl(stmt)); err != nil && !s.d.isAlreadyExists(err) {
+				return err
+			}
+		}
+		_, err := conn.ExecContext(ctx, record, m.version, time.Now().UnixMilli())
+		return err
+	}
+
+	// SQLite transactions are BEGIN IMMEDIATE (see DSN), so the check below is race-free
+	// across processes; PostgreSQL is protected by the advisory lock.
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRowContext(ctx, check, m.version).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	for _, stmt := range m.stmts {
+		if _, err := tx.ExecContext(ctx, s.d.ddl(stmt)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, record, m.version, time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
