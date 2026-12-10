@@ -18,7 +18,7 @@ var (
 	v6Tables = []string{"stllm_projects"}
 )
 
-// dropV6Schema removes everything migration version 6 added, so an upgrade test can rebuild an older schema.
+// dropV6Schema removes everything migration version 6 and the later versions added, so an upgrade test can rebuild an older schema.
 // The caller is responsible for deleting the stllm_schema_migrations rows.
 func dropV6Schema(t *testing.T, s *Store) {
 	t.Helper()
@@ -29,6 +29,7 @@ func dropV6Schema(t *testing.T, s *Store) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
+	exec("ALTER TABLE stllm_spend_logs DROP COLUMN extra") // migration version 7, which builds on version 6
 	for _, idx := range v6Indexes {
 		if s.d == dialectMySQL {
 			exec("DROP INDEX " + idx[1] + " ON " + idx[0])

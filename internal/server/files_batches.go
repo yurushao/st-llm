@@ -210,10 +210,7 @@ func (a *App) bindFileTarget(st *state, model, targets, providerName string) (*c
 	st.log.ModelGroup = truncate(model, 128)
 	group, ok := a.router.Resolve(model)
 	if !ok {
-		e := core.NewError(http.StatusBadRequest, core.CodeModelNotFound,
-			fmt.Sprintf("模型 %s 不存在或未配置 (Invalid model name passed in model=%s)", truncate(model, 128), truncate(model, 128)))
-		e.Param = "model"
-		st.fail(e)
+		st.fail(errUnknownModel(model))
 		return nil, false
 	}
 	st.group, st.log.ModelGroup = group, group

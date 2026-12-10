@@ -37,7 +37,7 @@ import (
 //	PUT    /guardrails/{id}                        replace
 //	PATCH  /guardrails/{id}                        change some fields
 //	DELETE /guardrails/{id}
-//	POST   /guardrails/apply_guardrail, /apply_guardrail   run one guardrail over a text
+//	POST   /guardrails/apply_guardrail, /apply_guardrail   run one guardrail over a text (tool_permission: over a tool)
 //
 // A definition is accepted in LiteLLM's shape (litellm_params: guardrail = the type, mode = pre_call |
 // post_call | during_call, default_on, then the type's own fields) or in the shape of a `guardrails:` entry
@@ -253,7 +253,7 @@ func guardrailConfig(name string, plain map[string]any) (*config.Guardrail, erro
 // guardrailPlain decrypts the secret leaves of a stored definition and resolves environment references.
 func (a *App) guardrailPlain(stored map[string]any) (map[string]any, error) {
 	var ferr error
-	out := mapLeaves(stored, "", false, func(_, _ string, _ bool, v any) (any, bool) {
+	out := mapLeaves(stored, "", false, func(path, _ string, _ bool, v any) (any, bool) {
 		if m, ok := v.(map[string]any); ok {
 			enc, isEnc := m[guardrailEncKey].(string)
 			if !isEnc {
@@ -266,7 +266,7 @@ func (a *App) guardrailPlain(stored map[string]any) (map[string]any, error) {
 			}
 			v = plain
 		}
-		if s, ok := v.(string); ok {
+		if s, ok := v.(string); ok && !guardrailOpaquePath(path) {
 			if ref, isRef := strings.CutPrefix(s, "os.environ/"); isRef {
 				if _, set := os.LookupEnv(ref); !set || !envRefAllowed(ref) {
 					ferr = fmt.Errorf("引用的环境变量 %s 未设置", ref)
@@ -352,6 +352,13 @@ func guardrailAddressKey(key string) bool {
 	return false
 }
 
+// guardrailOpaquePath reports whether a leaf sits under a map whose keys are caller-chosen names rather than
+// field names (tool_permission's allowed_param_patterns: argument path -> pattern). Such a leaf is data: an
+// argument called "path", "url" or "api_key" is neither a file to read, an address to dial nor a secret.
+func guardrailOpaquePath(path string) bool {
+	return strings.Contains(path, "allowed_param_patterns.")
+}
+
 func guardrailFileKey(key string) bool {
 	k := strings.ToLower(key)
 	return strings.HasSuffix(k, "_file") || strings.HasSuffix(k, "_files") || strings.HasSuffix(k, "_path") ||
@@ -384,6 +391,13 @@ func (a *App) sealGuardrailDef(plain map[string]any, id *auth.Identity) (stored 
 		if strings.HasPrefix(key, "$") {
 			fail(core.ErrBadRequest("字段名不能以 $ 开头: " + truncate(path, 80)))
 			return nil, false
+		}
+		if guardrailOpaquePath(path) { // an argument pattern: plain data whatever the argument is called
+			if _, isStr := v.(string); !isStr {
+				fail(paramErr(path, "allowed_param_patterns 的值必须是正则表达式字符串: "+truncate(path, 80)))
+				return nil, false
+			}
+			return v, false
 		}
 		if guardrailFileKey(key) {
 			fail(paramErr(path, "通过接口创建的护栏不能读取本地文件 ("+truncate(path, 80)+"); 请直接提供内容, 或在配置文件中定义该护栏"))
@@ -455,7 +469,7 @@ func guardrailPublic(stored map[string]any) (map[string]any, []string) {
 			secrets = append(secrets, path)
 			return dropLeaf, false
 		}
-		if _, isStr := v.(string); isStr && (inHeaders || guardrailSecretKey(key)) { // configuration-file guardrails hold them in clear
+		if _, isStr := v.(string); isStr && (inHeaders || guardrailSecretKey(key)) && !guardrailOpaquePath(path) { // configuration-file guardrails hold them in clear
 			secrets = append(secrets, path)
 			return dropLeaf, false
 		}
@@ -473,7 +487,7 @@ func storedAddrs(stored map[string]any) []string {
 			_, isEnc := m[guardrailEncKey]
 			return nil, !isEnc
 		}
-		if s, ok := v.(string); ok && !inHeaders && !guardrailSecretKey(key) && (guardrailAddressKey(key) || isHTTPURL(resolveRef(s))) {
+		if s, ok := v.(string); ok && !inHeaders && !guardrailSecretKey(key) && !guardrailOpaquePath(path) && (guardrailAddressKey(key) || isHTTPURL(resolveRef(s))) {
 			addrs = append(addrs, path+"="+s)
 		}
 		return v, false
@@ -524,7 +538,7 @@ func emptySecretPaths(plain map[string]any) map[string]bool {
 		if _, isMap := v.(map[string]any); isMap {
 			return nil, true
 		}
-		if s, ok := v.(string); ok && s == "" && (inHeaders || guardrailSecretKey(key)) {
+		if s, ok := v.(string); ok && s == "" && (inHeaders || guardrailSecretKey(key)) && !guardrailOpaquePath(path) {
 			out[path] = true
 		}
 		return v, false
@@ -541,9 +555,9 @@ var litellmOnlyGuardrails = map[string]bool{}
 func init() {
 	for _, n := range strings.Fields(`aporia bedrock dynamoai guardrails_ai lakera lakera_v2 hide-secrets hiddenlayer aim
 		cato_networks pangea crowdstrike_aidr lasso pillar grayswan panw_prisma_airs cisco_ai_defense azure/prompt_shield
-		azure/text_moderations model_armor noma noma_v2 tool_permission zscaler_ai_guard javelin enkryptai ibm_guardrails
+		azure/text_moderations model_armor noma noma_v2 zscaler_ai_guard javelin enkryptai ibm_guardrails
 		mcp_security onyx promptguard xecguard prompt_security generic_guardrail_api qualifire
-		custom_code ovalix microsoft_purview semantic_guard mcp_end_user_permission block_code_execution akto
+		custom_code ovalix microsoft_purview semantic_guard mcp_end_user_permission akto
 		mcp_jwt_signer llm_as_a_judge deepkeep qostodian_nexus rubrik vigil_guard repelloai singulr headroom compresr
 		typesafe straiker alice reco agent_365 llm_shield_proxy conduct airia wingback decision_model collieai`) {
 		litellmOnlyGuardrails[n] = true
@@ -1291,16 +1305,47 @@ func (a *App) guardrailApply(w http.ResponseWriter, r *http.Request, _ *auth.Ide
 		Name      string  `json:"guardrail_name"`
 		Text      *string `json:"text"`
 		InputType string  `json:"input_type"`
+		// A tool_permission guardrail judges tools, not text: tool_name / tool_type name the tool, arguments
+		// (an object, or its JSON as a string) make it a tool call.
+		ToolName  *string         `json:"tool_name"`
+		ToolType  string          `json:"tool_type"`
+		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGuardrailBody)).Decode(&req); err != nil {
 		return core.ErrBadRequest("请求体不是合法的 JSON 对象")
 	}
-	if req.Text == nil {
-		return paramErr("text", "缺少 text (仅支持文本)")
-	}
 	set := a.guard.Load().Only(req.Name)
 	if set == nil {
 		return core.ErrNotFound("护栏不存在: " + truncate(req.Name, 64) + " (guardrail not found)")
+	}
+	if set.HasToolAny() {
+		if req.ToolName == nil && req.ToolType == "" {
+			return paramErr("tool_name", "tool_permission 护栏判定的是工具而不是文本: 请提供 tool_name (以及可选的 tool_type、arguments)")
+		}
+		ref := guardrail.ToolRef{Type: req.ToolType}
+		if req.ToolName != nil {
+			ref.Name = *req.ToolName
+		}
+		if ref.Type == "" {
+			ref.Type = "function"
+		}
+		if args := bytes.TrimSpace(req.Arguments); len(args) > 0 && !bytes.Equal(args, []byte("null")) {
+			ref.IsCall, ref.Args = true, string(args)
+			var asString string
+			if json.Unmarshal(args, &asString) == nil {
+				ref.Args = asString
+			}
+		}
+		v := set.CheckToolsAnyStage([]guardrail.ToolRef{ref})
+		out := map[string]any{"allowed": v.Allowed(), "tool_name": ref.Name, "tool_type": ref.Type, "checked_arguments": ref.IsCall}
+		if !v.Allowed() {
+			out["rule_id"], out["message"] = v.Denied[0].RuleID, v.Denied[0].Message
+		}
+		writeJSON(w, 200, out)
+		return nil
+	}
+	if req.Text == nil {
+		return paramErr("text", "缺少 text (仅支持文本)")
 	}
 	var (
 		text string
@@ -1323,6 +1368,6 @@ func (a *App) guardrailApply(w http.ResponseWriter, r *http.Request, _ *auth.Ide
 	if v.Blocked {
 		return core.ErrBadRequest(v.Message + " (blocked by guardrail " + truncate(v.Guardrail, 64) + ", category " + truncate(v.Category, 64) + ")")
 	}
-	writeJSON(w, 200, map[string]any{"response_text": text})
+	writeJSON(w, 200, map[string]any{"response_text": text, "masked": v.Masked})
 	return nil
 }

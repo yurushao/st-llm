@@ -111,6 +111,24 @@ func runSuite(t *testing.T, st core.Store) {
 		}
 	})
 
+	run("SpendLogCostBreakdown", func(t *testing.T) {
+		with := mkLog("cb-1", base)
+		with.CostBreakdown = &core.CostBreakdown{InputCost: 0.1, OutputCost: 0.4, ReasoningCost: 0.05, TotalCost: 0.5,
+			Currency: "CNY", PricingSource: "config", PricingCurrency: "USD", UsdToCny: 7.2, InputPerMTok: 2, OutputPerMTok: 8}
+		without := mkLog("cb-2", base.Add(time.Second))
+		must(t, st.WriteSpend(ctx, []core.SpendLog{with, without}, nil))
+		logs, _, err := st.QueryLogs(ctx, core.LogFilter{RequestID: "cb-1", Page: core.Page{Limit: 10}})
+		must(t, err)
+		if len(logs) != 1 || logs[0].CostBreakdown == nil || *logs[0].CostBreakdown != *with.CostBreakdown {
+			t.Fatalf("cost breakdown did not round-trip: %+v", logs)
+		}
+		logs, _, err = st.QueryLogs(ctx, core.LogFilter{RequestID: "cb-2", Page: core.Page{Limit: 10}})
+		must(t, err)
+		if len(logs) != 1 || logs[0].CostBreakdown != nil {
+			t.Fatalf("a row without a breakdown must read back without one: %+v", logs)
+		}
+	})
+
 	run("KeyCRUD", func(t *testing.T) {
 		full := fullKey("h-full")
 		must(t, st.CreateKey(ctx, full))

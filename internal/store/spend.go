@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"math"
 	"math/rand/v2"
@@ -18,8 +19,8 @@ const (
 	model_group, deployment_id, provider, upstream_model, prompt_tokens, completion_tokens, cache_read_tokens,
 	total_tokens, cost, req_status, http_status, error_code, error_message, latency_ms, ttft_ms, is_stream,
 	cache_hit, attempts, fallback_from, client_ip, user_agent, tags, request_body, response_body, response_id,
-	project_id, session_id, route_info`
-	logColCount = 38
+	project_id, session_id, route_info, extra`
+	logColCount = 39
 	// insertChunk keeps a multi-row insert well under every driver's parameter limit
 	// (SQLite 32766, PostgreSQL 65535).
 	insertChunk = 200
@@ -424,6 +425,10 @@ func logArgs(l *core.SpendLog, requestID string) ([logColCount]any, error) {
 	if math.IsNaN(cost) || math.IsInf(cost, 0) {
 		cost = 0
 	}
+	extra, err := logExtra(l)
+	if err != nil {
+		return [logColCount]any{}, err
+	}
 	return [logColCount]any{
 		requestID, toMs(l.StartTime), toMs(l.EndTime), clean(l.Day, maxStr),
 		clean(l.KeyHash, maxStr), clean(l.KeyAlias, maxStr), clean(l.TeamID, maxStr), clean(l.UserID, maxStr),
@@ -434,8 +439,26 @@ func logArgs(l *core.SpendLog, requestID string) ([logColCount]any, error) {
 		l.LatencyMs, l.TTFTMs, b2i(l.Stream), b2i(l.CacheHit), l.Attempts,
 		clean(l.FallbackFrom, maxStr), clean(l.ClientIP, maxStr), clean(l.UserAgent, 0), clean(tags, 0),
 		clean(l.RequestBody, 0), clean(l.ResponseBody, 0), clean(l.ResponseID, maxStr),
-		clean(l.ProjectID, maxStr), clean(l.SessionID, maxStr), clean(l.RouteInfo, maxStr),
+		clean(l.ProjectID, maxStr), clean(l.SessionID, maxStr), clean(l.RouteInfo, maxStr), extra,
 	}, nil
+}
+
+// spendExtra is the JSON document of stllm_spend_logs.extra: optional per-row details nothing filters on.
+type spendExtra struct {
+	CostBreakdown *core.CostBreakdown `json:"cost_breakdown,omitempty"`
+	GuardrailInfo json.RawMessage     `json:"guardrail_information,omitempty"`
+}
+
+// logExtra returns the value of the extra column: NULL when the row carries no optional detail.
+func logExtra(l *core.SpendLog) (any, error) {
+	if l.CostBreakdown == nil && len(l.GuardrailInfo) == 0 {
+		return nil, nil
+	}
+	s, err := toJSON(spendExtra{CostBreakdown: l.CostBreakdown, GuardrailInfo: l.GuardrailInfo})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func scanLog(r rowScanner) (*core.SpendLog, error) {
@@ -444,13 +467,21 @@ func scanLog(r rowScanner) (*core.SpendLog, error) {
 		start, end       int64
 		stream, cacheHit int64
 		tags             string
+		extra            sql.NullString
 	)
 	if err := r.Scan(&l.RequestID, &start, &end, &l.Day, &l.KeyHash, &l.KeyAlias, &l.TeamID, &l.UserID, &l.EndUser, &l.Endpoint,
 		&l.ModelGroup, &l.DeploymentID, &l.Provider, &l.UpstreamModel, &l.PromptTokens, &l.CompletionTokens, &l.CacheReadTokens,
 		&l.TotalTokens, &l.Cost, &l.Status, &l.HTTPStatus, &l.ErrorCode, &l.ErrorMessage, &l.LatencyMs, &l.TTFTMs, &stream,
 		&cacheHit, &l.Attempts, &l.FallbackFrom, &l.ClientIP, &l.UserAgent, &tags, &l.RequestBody, &l.ResponseBody, &l.ResponseID,
-		&l.ProjectID, &l.SessionID, &l.RouteInfo); err != nil {
+		&l.ProjectID, &l.SessionID, &l.RouteInfo, &extra); err != nil {
 		return nil, err
+	}
+	if extra.Valid && extra.String != "" {
+		var x spendExtra
+		if err := fromJSON(extra.String, &x); err == nil { // an unreadable detail never hides the row
+			l.CostBreakdown = x.CostBreakdown
+			l.GuardrailInfo = x.GuardrailInfo
+		}
 	}
 	l.StartTime, l.EndTime = fromMs(start), fromMs(end)
 	l.Stream, l.CacheHit = stream != 0, cacheHit != 0

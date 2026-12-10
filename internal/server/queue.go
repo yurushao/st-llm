@@ -258,6 +258,9 @@ func (a *App) handleQueuedChat() http.HandlerFunc {
 func (st *state) execute(req router.Request, fn router.Attempt) (*router.Lease, error) {
 	ctx := st.r.Context()
 	fn = st.tr.wrapAttempt(st.endpoint, fn) // OpenTelemetry attempt spans + upstream trace context (no-op when off)
+	if req.OnAttempt == nil {
+		req.OnAttempt = st.noteAttempt // queue-time metric for callers that build their own router.Request
+	}
 	if ctx.Value(queueCtxKey{}) == nil {
 		return st.a.router.Execute(ctx, req, fn)
 	}

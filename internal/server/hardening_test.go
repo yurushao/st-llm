@@ -244,3 +244,27 @@ func TestModelGuardAddressPolicy(t *testing.T) {
 		}
 	}
 }
+
+// Realtime traffic is not evaluated against tool-permission rules, so a caller governed by such a guardrail must
+// be refused a session instead of silently escaping the control.
+func TestRealtimeRefusedUnderToolPermissionGuardrail(t *testing.T) {
+	h := newRealtimeHarness(t, `
+guardrails:
+  - name: no-shell
+    type: tool_permission
+    stage: input
+    default_action: allow
+    rules:
+      - { id: deny-shell, tool_name: "shell", decision: deny }
+`)
+	key, _ := h.genKey(map[string]any{"models": []string{"rt"}})
+	body := map[string]any{"model": "rt", "session": map[string]any{"type": "realtime", "model": "rt"}}
+	before := h.mock.Total()
+	r := h.do("POST", "/v1/realtime/client_secrets", key, body)
+	if r.Status != 403 || errCode(t, r) != "permission_denied" {
+		t.Fatalf("client_secrets under a tool_permission guardrail: %d %s", r.Status, r.Body)
+	}
+	if h.mock.Total() != before {
+		t.Fatal("the refused request reached the upstream")
+	}
+}

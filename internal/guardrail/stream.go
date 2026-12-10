@@ -3,6 +3,7 @@ package guardrail
 import (
 	"context"
 	"math"
+	"time"
 	"unicode/utf8"
 )
 
@@ -54,6 +55,15 @@ type StreamChecker struct {
 	sinceRe   int    // bytes appended since the last regex scan
 	spScratch []span
 
+	// block_code_execution guardrails
+	codes []*streamCode
+
+	// report (optional)
+	rec     *Recorder
+	set     *Set
+	started time.Time
+	spent   time.Duration
+
 	// webhook guardrails
 	hooks     []*guard
 	full      []byte // accumulated text for webhooks (bounded)
@@ -97,9 +107,35 @@ func (s *Set) NewStreamChecker(ctx context.Context) *StreamChecker {
 			c.hasRegex = c.hasRegex || g.typ == typRegex
 		case typWebhook, typRemote:
 			c.hooks = append(c.hooks, g)
+		case typCodeExec:
+			c.codes = append(c.codes, &streamCode{g: g})
 		}
 	}
 	return c
+}
+
+// Report makes the checker tell rec, at Finish, what the output guardrails of s did. It returns c.
+func (c *StreamChecker) Report(s *Set, rec *Recorder) *StreamChecker {
+	if c != nil && rec != nil {
+		c.rec, c.set, c.started = rec, s, time.Now()
+	}
+	return c
+}
+
+func (c *StreamChecker) feedCodes(delta string, final bool, v *Verdict) {
+	for _, sc := range c.codes {
+		if v.Blocked {
+			return
+		}
+		lang := sc.feed(delta, final)
+		if lang == "" {
+			continue
+		}
+		v.addHit(Hit{Guardrail: sc.g.name, Category: codeCategory(lang)})
+		if sc.g.action == actBlock {
+			v.block(sc.g, stageOutput, codeCategory(lang), codeBlockMessage(lang))
+		}
+	}
 }
 
 // Feed scans one delta of the stream.
@@ -110,11 +146,18 @@ func (c *StreamChecker) Feed(delta string) Verdict {
 	if c.total.Blocked {
 		return c.blockedVerdict()
 	}
-	if c.done || delta == "" || (len(c.kws) == 0 && len(c.wins) == 0 && len(c.hooks) == 0 && len(c.dec) == 0) {
+	if c.done || delta == "" || (len(c.kws) == 0 && len(c.wins) == 0 && len(c.hooks) == 0 && len(c.codes) == 0 && len(c.dec) == 0) {
 		return Verdict{}
 	}
 	var v Verdict
+	if c.rec != nil {
+		t0 := time.Now()
+		defer func() { c.spent += time.Since(t0) }()
+	}
 	c.feedKeywords(delta, false, &v)
+	if !v.Blocked && len(c.codes) > 0 {
+		c.feedCodes(delta, false, &v)
+	}
 	if !v.Blocked && len(c.wins) > 0 {
 		c.pend = append(c.pend, delta...)
 		c.sinceRe += len(delta)
@@ -144,11 +187,22 @@ func (c *StreamChecker) Finish() Verdict {
 	}
 	if c.done || c.total.Blocked {
 		c.done = true
+		if c.rec != nil {
+			c.rec.Stream(c.set, c.started, c.spent, &c.total)
+			c.rec = nil
+		}
 		return c.snapshot()
 	}
 	c.done = true
 	var v Verdict
+	var t0 time.Time
+	if c.rec != nil {
+		t0 = time.Now()
+	}
 	c.feedKeywords("", true, &v)
+	if !v.Blocked && len(c.codes) > 0 {
+		c.feedCodes("", true, &v)
+	}
 	if !v.Blocked && len(c.wins) > 0 {
 		c.scanWindow(true, &v)
 	}
@@ -158,6 +212,11 @@ func (c *StreamChecker) Finish() Verdict {
 	c.feedDecoded("", true, &v)
 	c.absorb(&v)
 	c.win, c.pend, c.full, c.decFull = "", nil, nil, nil
+	if c.rec != nil {
+		c.spent += time.Since(t0)
+		c.rec.Stream(c.set, c.started, c.spent, &c.total)
+		c.rec = nil
+	}
 	return c.snapshot()
 }
 

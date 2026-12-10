@@ -84,9 +84,12 @@ func (a *App) handleGeneric(endpoint string) http.HandlerFunc {
 				return
 			}
 			st.body = body
+			stripGuardMetadata(st.body) // the gateway's guardrail fields are not forwarded
 			for _, f := range textFields[endpoint] {
 				mapStrings(body[f], func(s string) string { text.WriteString(s); text.WriteByte('\n'); return s })
 			}
+		} else if !st.guardFormText("prompt") { // guardrails on the transcription prompt; see guardrail_request.go
+			return
 		}
 		st.est = convert.EstimateTokens(text.String())
 		if !st.rateLimit() {
@@ -188,7 +191,8 @@ func (a *App) handleGeneric(endpoint string) http.HandlerFunc {
 			st.log.ResponseID = responseID(resp.Body)
 		}
 		setCostHeader(w, cost)
-		writeRaw(w, http.StatusOK, resp.ContentType, resp.Body)
+		st.guardHeaders()
+		writeRaw(w, http.StatusOK, resp.ContentType, st.attachGuardInfo(resp.Body))
 		if cacheKey != "" && len(resp.Body) <= st.cfg.Cache.MaxEntryKB<<10 {
 			a.cache.Set(context.WithoutCancel(r.Context()), cacheKey, resp.Body, cacheTTL)
 		}
@@ -320,11 +324,21 @@ func (a *App) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 
 // handleModels lists the model groups visible to the caller.
 func (a *App) handleModels(w http.ResponseWriter, r *http.Request) {
+	if isGoogleClient(r) { // GET /v1/models with a Google-style credential: the Gemini API's model list (google_native.go)
+		a.handleGoogleModels(w, r)
+		return
+	}
 	id, aerr := a.authenticate(r)
 	if aerr != nil {
 		writeErr(w, r, aerr, core.FormatOpenAI)
 		return
 	}
+	writeJSON(w, 200, map[string]any{"object": "list", "data": a.visibleModels(id)})
+}
+
+// visibleModels lists the model groups, aliases and auto-router models the caller may see, as OpenAI model
+// objects sorted by id.
+func (a *App) visibleModels(id *auth.Identity) []any {
 	cfg := a.cfg.Load()
 	cnOnly := cfg.General.DataResidency == "cn_only" || id.CNOnly
 	data := []any{}
@@ -373,7 +387,7 @@ func (a *App) handleModels(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(data, func(i, j int) bool {
 		return data[i].(map[string]any)["id"].(string) < data[j].(map[string]any)["id"].(string)
 	})
-	writeJSON(w, 200, map[string]any{"object": "list", "data": data})
+	return data
 }
 
 // HealthResult is one deployment probe outcome.

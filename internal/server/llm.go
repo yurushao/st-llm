@@ -37,15 +37,18 @@ type state struct {
 	endpoint string
 	start    time.Time
 
-	id   *auth.Identity
-	body map[string]any
+	id     *auth.Identity
+	body   map[string]any
+	model  string // as requested
+	group  string
+	stream bool
+	est    int64 // estimated prompt tokens
+	guards *guardrail.Set
+	gr     guardState // guardrail selection flags and report; see guardrail_request.go
+	// attemptAt is when the first upstream attempt of the request started (zero: none yet); see noteAttempt.
+	attemptAt time.Time
 	// inOrigin is where the text currently handed to the input guardrails came from (see fromRole).
 	inOrigin guardrail.Origin
-	model    string // as requested
-	group    string
-	stream   bool
-	est      int64 // estimated prompt tokens
-	guards   *guardrail.Set
 
 	ticket ratelimit.Ticket
 	lease  *router.Lease
@@ -126,9 +129,7 @@ func (st *state) resolveModel() bool {
 		model = st.r.PathValue("deployment") // Azure SDK path style
 	}
 	if model == "" {
-		e := core.ErrBadRequest("缺少必填参数 model")
-		e.Param = "model"
-		st.fail(e)
+		st.fail(errMissingModel())
 		return false
 	}
 	// A caller-private alias (key `aliases`, team `model_aliases`; the key's wins) only renames: everything
@@ -162,11 +163,7 @@ func (st *state) resolveModel() bool {
 			st.fail(core.AsError(err))
 			return false
 		}
-		// 400 (not 404) like LiteLLM: SDKs surface it as a BadRequestError naming the model parameter.
-		e := core.NewError(http.StatusBadRequest, core.CodeModelNotFound,
-			fmt.Sprintf("模型 %s 不存在或未配置 (Invalid model name passed in model=%s)", truncate(model, 128), truncate(model, 128)))
-		e.Param = "model"
-		st.fail(e)
+		st.fail(errUnknownModel(model)) // 400 (not 404) like LiteLLM; see model_errors.go
 		return false
 	}
 	st.group = group
@@ -176,6 +173,9 @@ func (st *state) resolveModel() bool {
 	}
 	if err := st.a.auth.CheckModel(st.id, model, group); err != nil {
 		st.fail(core.AsError(err))
+		return false
+	}
+	if !st.gateEndpoint() { // the group (or a fallback of it) must serve this endpoint; see endpoint_gate.go
 		return false
 	}
 	st.log.EndUser = endUser(st.body)
@@ -364,7 +364,12 @@ func (st *state) rateLimit() bool {
 
 // applyInputGuardrails masks or blocks the request content. Returns false after writing the error.
 func (st *state) applyInputGuardrails(apply func(fn func(text string) string)) bool {
-	st.guards = st.a.guard.Load().Select(st.id.Guardrails)
+	if !st.selectGuards() { // key / team / request selection; see guardrail_request.go
+		return false
+	}
+	if st.guards.HasToolAny() && !st.checkDeclaredTools() { // tool_permission
+		return false
+	}
 	if !st.guards.HasInput() {
 		return true
 	}
@@ -375,7 +380,7 @@ func (st *state) applyInputGuardrails(apply func(fn func(text string) string)) b
 		if text == "" {
 			return text
 		}
-		out, v := st.guards.CheckInputFrom(ctx, st.inOrigin, text)
+		out, v := st.guards.CheckInputRec(guardrail.WithOrigin(ctx, st.inOrigin), text, st.gr.rec)
 		verdicts = append(verdicts, v)
 		return out
 	})
@@ -383,7 +388,11 @@ func (st *state) applyInputGuardrails(apply func(fn func(text string) string)) b
 	st.tr.guard("input", t0, &v)
 	st.noteVerdict(v)
 	if v.Blocked {
-		st.blocked(v)
+		if v.Reply {
+			st.replyBlocked(v)
+		} else {
+			st.blocked(v)
+		}
 		return false
 	}
 	return true
@@ -405,12 +414,9 @@ func (st *state) blocked(v guardrail.Verdict) {
 		Body:      fmt.Sprintf("护栏: %s\n类别: %s\n密钥: %s\n模型: %s", v.Guardrail, v.Category, st.log.KeyAlias, st.group),
 		DedupeKey: "guardrail:" + v.Guardrail + ":" + st.log.KeyHash,
 	})
-	msg := v.Message
-	if msg == "" {
-		msg = "请求内容触发了内容安全策略, 已被拦截"
-	}
-	e := core.NewError(http.StatusBadRequest, core.CodeContentPolicy, msg)
+	e := core.NewError(http.StatusBadRequest, core.CodeContentPolicy, guardBlockMessage(v, "请求内容触发了内容安全策略, 已被拦截"))
 	st.log.Status = "blocked"
+	st.guardHeaders()
 	st.fail(e)
 }
 
@@ -424,6 +430,9 @@ func (st *state) residencyFilter(extra func(*core.Deployment) bool) func(*core.D
 			return false
 		}
 		if !st.tagAdmits(d) {
+			return false
+		}
+		if !endpointServes(d, st.endpoint) { // model_info.mode / supported_endpoints; see endpoint_gate.go
 			return false
 		}
 		return extra == nil || extra(d)
@@ -522,6 +531,15 @@ func (st *state) routeRequest(filter func(*core.Deployment) bool) router.Request
 		ContentPolicyFallbacks: allowed(perRequestFallbacks(st.body, "content_policy_fallbacks")),
 		NumRetries:             perRequestRetries(st.body),
 		Strategy:               perRequestStrategy(st.body),
+		OnAttempt:              st.noteAttempt,
+	}
+}
+
+// noteAttempt marks the start of the first upstream attempt: everything before it is the request's queue
+// time (stllm_request_queue_time_seconds / litellm_request_queue_time_seconds).
+func (st *state) noteAttempt() {
+	if st.attemptAt.IsZero() {
+		st.attemptAt = time.Now()
 	}
 }
 
@@ -725,6 +743,9 @@ func (st *state) finish(u core.Usage, cost float64, streamErr *core.Error) {
 	l.TTFTMs = st.ttft.Milliseconds()
 	l.PromptTokens, l.CompletionTokens, l.CacheReadTokens, l.TotalTokens = u.PromptTokens, u.CompletionTokens, u.CacheReadTokens, u.Total()
 	l.Cost = cost
+	if st.lease != nil && l.CostBreakdown == nil {
+		l.CostBreakdown = costBreakdown(st.lease.Dep, u, cost, st.cfg.General.USDToCNY) // see cost_breakdown.go
+	}
 	if st.cfg.General.StorePrompts && st.body != nil {
 		max := st.cfg.General.MaxPromptLogKB << 10
 		if b, err := json.Marshal(st.body); err == nil {
@@ -737,6 +758,10 @@ func (st *state) finish(u core.Usage, cost float64, streamErr *core.Error) {
 	}
 	l.SkipUserSpend = st.id.SkipUserSpend()
 	l.Charges = st.id.Charges()
+	l.GuardrailInfo = st.guardLogInfo() // which guardrails ran (names, status, counts); see guardrail_request.go
+	if !st.attemptAt.IsZero() {
+		l.QueueTime = max(st.attemptAt.Sub(st.start), time.Nanosecond)
+	}
 	if cost > 0 && l.EndUser != "" && st.id != nil && st.id.EndUser == "" {
 		// A paying request named a customer nobody declared: have its record created with the spend, while
 		// the creation caps allow (see customers_auto.go).
@@ -758,6 +783,7 @@ func (st *state) setRouteHeaders(cacheState string) {
 	h.Set("X-Stllm-Model-Group", st.log.ModelGroup)
 	h.Set("X-Stllm-Cache", cacheState)
 	h.Set("X-Litellm-Call-Id", st.log.RequestID)
+	st.guardHeaders()
 	if st.lease != nil {
 		h.Set("X-Stllm-Deployment-Id", st.lease.Dep.ID)
 		h.Set("X-Stllm-Provider", st.lease.Dep.Provider)
@@ -785,7 +811,8 @@ func setCostHeader(w http.ResponseWriter, cost float64) {
 // ---------- chat completions & messages ----------
 
 var gatewayFields = []string{"cache", "fallbacks", "tags", "request_id", "guardrails", "router_settings_override",
-	"num_retries", "context_window_fallbacks", "content_policy_fallbacks", "litellm_metadata"}
+	"num_retries", "context_window_fallbacks", "content_policy_fallbacks", "litellm_metadata",
+	guardInfoFlag, guardMetaDisable, guardMetaDisableOne, guardMetaOptOut}
 
 func isAnthropic(d *core.Deployment) bool { return d.Format == core.FormatAnthropic }
 
@@ -897,7 +924,7 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 		// response cache
 		var cacheKey string
 		var cacheTTL time.Duration
-		if a.cache != nil {
+		if a.cache != nil && !st.outputGuarded() { // a caller whose output is inspected is never served an unchecked copy
 			if okc, noStore, ttl := cache.Cacheable(st.body, false); okc {
 				key := cache.RequestKey(st.cacheScope(), endpoint, st.group, st.body)
 				t0 := st.tr.now()
@@ -1024,16 +1051,24 @@ func (st *state) serveJSON(resp *provider.Response, cacheKey string, cacheTTL ti
 		st.finish(usage, cost, e)
 		return
 	}
+	if checked, tv, okTools := st.checkResponseTools(out); !okTools { // tool_permission on the model's tool calls
+		st.refuseResponse(tv) // the upstream already consumed tokens: billed, not delivered
+		st.finish(usage, cost, nil)
+		return
+	} else if tv != nil {
+		out, cacheKey = checked, ""
+	}
 	if st.guards.HasOutput() {
 		ctx := st.r.Context()
 		t0 := st.tr.now()
-		_, v := st.guards.CheckOutput(ctx, convert.ResponseText(st.format, out))
+		_, v := st.guards.CheckOutputRec(ctx, convert.ResponseText(st.format, out), st.gr.rec)
 		st.tr.guard("output", t0, &v)
 		st.noteVerdict(v)
 		if v.Blocked {
 			// The upstream already consumed tokens: bill them, but do not return the content.
 			st.a.metrics.GuardrailEvent(v.Guardrail, "block")
-			e := core.NewError(http.StatusBadRequest, core.CodeContentPolicy, "模型输出触发了内容安全策略, 已被拦截")
+			e := core.NewError(http.StatusBadRequest, core.CodeContentPolicy, guardBlockMessage(v, "模型输出触发了内容安全策略, 已被拦截"))
+			st.guardHeaders()
 			writeErr(st.w, st.r, e, st.format)
 			st.log.Status, st.log.HTTPStatus, st.log.ErrorCode, st.log.ErrorMessage = "blocked", e.Status, e.Code, e.Message
 			st.finish(usage, cost, nil)
@@ -1052,7 +1087,8 @@ func (st *state) serveJSON(resp *provider.Response, cacheKey string, cacheTTL ti
 	st.ttft = time.Since(st.start)
 	st.log.ResponseID = responseID(out)
 	setCostHeader(st.w, cost)
-	writeRaw(st.w, http.StatusOK, "", out)
+	st.guardHeaders()
+	writeRaw(st.w, http.StatusOK, "", st.attachGuardInfo(out)) // the report is never part of what is cached
 	if cacheKey != "" && len(out) <= st.cfg.Cache.MaxEntryKB<<10 {
 		st.a.cache.Set(context.WithoutCancel(st.r.Context()), cacheKey, out, cacheTTL)
 	}
@@ -1071,7 +1107,7 @@ func (st *state) serveCached(data []byte) {
 	setCostHeader(st.w, 0)
 	if !st.stream {
 		st.ttft = time.Since(st.start)
-		writeRaw(st.w, http.StatusOK, "", data)
+		writeRaw(st.w, http.StatusOK, "", st.attachGuardInfo(data))
 		st.finish(usage, 0, nil)
 		return
 	}
@@ -1132,6 +1168,7 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 	case st.format == core.FormatAnthropic && up == core.FormatOpenAI:
 		out = convert.OpenAIToAnthropicStream(out, st.model)
 	}
+	out = st.gateToolStream(out) // tool_permission on streamed tool calls; out itself without such a guardrail
 	defer out.Close()
 	dropUsageChunk := st.format == core.FormatOpenAI && up == core.FormatOpenAI && injectedUsage && !wantsUsage
 
@@ -1140,6 +1177,17 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 	first, err := out.Recv()
 	if err != nil && !errors.Is(err, io.EOF) {
 		e := core.AsError(err)
+		if st.log.Status == "blocked" { // refused by the tool-call gate: the upstream ran to its end and is billed
+			usage, ok := meter.Usage()
+			if !ok {
+				usage = core.Usage{PromptTokens: st.est, CompletionTokens: int64(meter.OutputChars()) / 3, Estimated: true}
+			}
+			st.guardHeaders()
+			writeErr(st.w, st.r, e, st.format)
+			st.log.HTTPStatus, st.log.ErrorCode, st.log.ErrorMessage = e.Status, e.Code, truncate(e.Message, 500)
+			st.finish(usage, observe.Cost(dep.Pricing, usage, st.cfg.General.USDToCNY), nil)
+			return
+		}
 		st.fail(e)
 		return
 	}
@@ -1149,8 +1197,12 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 	}
 	var checker *guardrail.StreamChecker
 	if st.guards.HasOutput() {
-		checker = st.guards.NewStreamChecker(st.r.Context())
+		checker = st.guards.NewStreamChecker(st.r.Context()).Report(st.guards, st.gr.rec)
 		cacheKey = ""
+	}
+	if st.outputGuarded() {
+		st.gr.rec.ExpectOutput(st.guards)
+		st.guardHeaders() // the output guardrails that scan this stream are named in the headers up front
 	}
 	sw := newSSEWriter(st.w)
 	sw.start()
@@ -1182,8 +1234,8 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 	if rerr != nil && !errors.Is(rerr, io.EOF) && streamErr == nil && !blocked {
 		streamErr = core.AsError(rerr)
 	}
-	if checker != nil && !blocked && streamErr == nil {
-		if v := checker.Finish(); v.Blocked {
+	if checker != nil {
+		if v := checker.Finish(); v.Blocked && streamErr == nil { // Finish also hands the report to the recorder
 			blocked = true
 		}
 	}
@@ -1195,6 +1247,9 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 	case streamErr != nil && streamErr.Status != 499:
 		sw.terminate(st.format, st.model, streamErr, false)
 	case streamErr == nil && st.format == core.FormatOpenAI:
+		if iev, ok := st.guardInfoChunk(); ok { // include_guardrail_response: the report as a last chunk
+			_ = sw.write(iev)
+		}
 		sw.done()
 	}
 
@@ -1214,7 +1269,9 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 		st.respText = meter.Text()
 	}
 	if streamErr != nil {
-		st.log.Status = "failure"
+		if st.log.Status != "blocked" { // "blocked": the tool-call gate refused the stream (guardrail_request.go)
+			st.log.Status = "failure"
+		}
 		if streamErr.Status == 499 {
 			st.log.Status = "cancelled"
 		}

@@ -468,6 +468,7 @@ var openAIPaths = map[string]string{
 	core.EndpointCompletions:   "/completions",
 	core.EndpointEmbeddings:    "/embeddings",
 	core.EndpointImages:        "/images/generations",
+	core.EndpointImageEdits:    "/images/edits",
 	core.EndpointRerank:        "/rerank",
 	core.EndpointSpeech:        "/audio/speech",
 	core.EndpointTranscription: "/audio/transcriptions",

@@ -358,6 +358,11 @@ var migrations = []migration{
 		`ALTER TABLE stllm_daily_spend ADD COLUMN project_id {{str}} NOT NULL DEFAULT ''`,
 		`CREATE INDEX {{ine}} stllm_daily_spend_project_idx ON stllm_daily_spend (project_id, log_day)`,
 	}},
+	// Version 7: an "extra" JSON column on request records for optional per-row details that are never
+	// filtered on (today: the cost breakdown). NULL for rows that carry none.
+	{version: 7, stmts: []string{
+		`ALTER TABLE stllm_spend_logs ADD COLUMN extra {{text}}`,
+	}},
 }
 
 const (

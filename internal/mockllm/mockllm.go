@@ -36,6 +36,9 @@ type Server struct {
 
 	resOnce   sync.Once
 	resources *resources // Responses / Files / Batches state (resources.go)
+
+	rtOnce sync.Once
+	rt     *realtimeFake // Realtime API fake (realtime.go)
 }
 
 // New builds a mock. MOCKLLM_MIN_LATENCY (a Go duration such as "5ms") sets a floor on response latency.
@@ -114,11 +117,13 @@ func (s *Server) Handler() http.Handler {
 	both("/completions", s.completions)
 	both("/embeddings", s.embeddings)
 	both("/images/generations", s.images)
+	both("/images/edits", s.images)
 	both("/rerank", s.rerank)
 	both("/audio/speech", s.speech)
 	both("/audio/transcriptions", s.transcribe)
 	s.registerResources(mux)
-	s.registerCloud(mux) // Gemini / Vertex AI / Bedrock fakes (cloud_*.go)
+	s.registerCloud(mux)    // Gemini / Vertex AI / Bedrock fakes (cloud_*.go)
+	s.registerRealtime(mux) // OpenAI Realtime API fake: WebSocket + client_secrets / calls (realtime.go)
 	// Azure-style path
 	mux.HandleFunc("POST /openai/deployments/{dep}/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Api-Key")
@@ -218,6 +223,30 @@ func lastToolResult(body map[string]any) (string, bool) {
 	return "", false
 }
 
+// forcedTool returns the tool a chat request forces the model to call: the named one, or the first declared
+// one for tool_choice "required"; "" when nothing is forced.
+func forcedTool(body map[string]any) string {
+	tools, _ := body["tools"].([]any)
+	first := ""
+	if len(tools) > 0 {
+		t, _ := tools[0].(map[string]any)
+		fn, _ := t["function"].(map[string]any)
+		first, _ = fn["name"].(string)
+	}
+	switch tc := body["tool_choice"].(type) {
+	case string:
+		if tc == "required" {
+			return first
+		}
+	case map[string]any:
+		if fn, _ := tc["function"].(map[string]any); fn != nil {
+			name, _ := fn["name"].(string)
+			return name
+		}
+	}
+	return ""
+}
+
 // lastUserText finds the final user text in either wire format.
 func lastUserText(body map[string]any) string {
 	msgs, _ := body["messages"].([]any)
@@ -293,6 +322,14 @@ func (s *Server) chat(w http.ResponseWriter, _ *http.Request, key string, body m
 	if _, rest, ok := strings.Cut(user, "loop_tool:"); ok && hasTools {
 		toolName, toolArgs, wantTool = strings.Fields(rest + " ")[0], `{"text":"again"}`, true
 	}
+	// A forced tool choice is honoured like a real provider does: tool_choice "required" calls the first
+	// declared tool, a named choice calls that tool — once; when a tool result is in the conversation the
+	// model answers in text.
+	if name := forcedTool(body); name != "" && !wantTool {
+		if _, done := lastToolResult(body); !done {
+			toolName, toolArgs, wantTool = name, `{"city":"Paris"}`, true
+		}
+	}
 	id := fmt.Sprintf("chatcmpl-mock%d-%d", time.Now().UnixNano(), idSeq.Add(1))
 	created := time.Now().Unix()
 
@@ -309,8 +346,8 @@ func (s *Server) chat(w http.ResponseWriter, _ *http.Request, key string, body m
 		if wantTool {
 			finish = "tool_calls"
 			sse(w, "", chunk(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call_mock1", "type": "function",
-				"function": map[string]any{"name": "get_weather", "arguments": ""}}}}, nil))
-			for _, p := range []string{`{"city":`, `"北京"}`} {
+				"function": map[string]any{"name": toolName, "arguments": ""}}}}, nil))
+			for _, p := range splitPieces(toolArgs, 8) {
 				time.Sleep(delay)
 				sse(w, "", chunk(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "function": map[string]any{"arguments": p}}}}, nil))
 			}
@@ -355,6 +392,24 @@ func (s *Server) messages(w http.ResponseWriter, _ *http.Request, key string, bo
 	id := fmt.Sprintf("msg_mock%d_%d", time.Now().UnixNano(), idSeq.Add(1))
 	_, hasTools := body["tools"]
 	wantTool := hasTools && strings.Contains(user, "call_tool")
+	toolName := "get_weather"
+	if _, rest, ok := strings.Cut(user, "use_tool:"); ok && hasTools { // "use_tool:<name>" calls the named tool
+		toolName, wantTool = strings.Fields(rest + " ")[0], true
+	}
+	if tc, _ := body["tool_choice"].(map[string]any); hasTools && !wantTool { // a forced tool choice is honoured
+		tools, _ := body["tools"].([]any)
+		switch tc["type"] {
+		case "any":
+			if len(tools) > 0 {
+				t, _ := tools[0].(map[string]any)
+				toolName, _ = t["name"].(string)
+				wantTool = true
+			}
+		case "tool":
+			toolName, _ = tc["name"].(string)
+			wantTool = true
+		}
+	}
 
 	if stream, _ := body["stream"].(bool); stream {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -367,7 +422,7 @@ func (s *Server) messages(w http.ResponseWriter, _ *http.Request, key string, bo
 		if wantTool {
 			stop = "tool_use"
 			sse(w, "content_block_start", map[string]any{"type": "content_block_start", "index": 0,
-				"content_block": map[string]any{"type": "tool_use", "id": "toolu_mock1", "name": "get_weather", "input": map[string]any{}}})
+				"content_block": map[string]any{"type": "tool_use", "id": "toolu_mock1", "name": toolName, "input": map[string]any{}}})
 			for _, p := range []string{`{"city":`, `"北京"}`} {
 				time.Sleep(delay)
 				sse(w, "content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
@@ -392,7 +447,7 @@ func (s *Server) messages(w http.ResponseWriter, _ *http.Request, key string, bo
 	content := []any{map[string]any{"type": "text", "text": reply}}
 	stop := "end_turn"
 	if wantTool {
-		content = []any{map[string]any{"type": "tool_use", "id": "toolu_mock1", "name": "get_weather", "input": map[string]any{"city": "北京"}}}
+		content = []any{map[string]any{"type": "tool_use", "id": "toolu_mock1", "name": toolName, "input": map[string]any{"city": "北京"}}}
 		stop = "tool_use"
 	}
 	writeJSON(w, 200, map[string]any{"id": id, "type": "message", "role": "assistant", "model": model, "content": content,

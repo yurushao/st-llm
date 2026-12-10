@@ -27,6 +27,10 @@ const (
 // Latency buckets for LLM calls: 50ms … 300s.
 var latencyBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300}
 
+// Queue-time buckets: 1ms … 300s (most requests wait well under a millisecond; a rate-limit or /queue wait
+// can last minutes).
+var queueBuckets = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300}
+
 // Time-to-first-token buckets: 50ms … 60s.
 var ttftBuckets = []float64{0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 20, 30, 60}
 
@@ -116,6 +120,7 @@ type Metrics struct {
 	spend         *prometheus.CounterVec
 	latency       *prometheus.HistogramVec
 	ttft          *prometheus.HistogramVec
+	queueTime     *prometheus.HistogramVec
 	cacheHitReqs  *prometheus.CounterVec
 	inFlight      prometheus.Gauge
 	rateLimited   *prometheus.CounterVec
@@ -171,6 +176,11 @@ func NewMetricsWith(opts MetricsOptions) *Metrics {
 		ttft: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "stllm_ttft_seconds", Help: "Time to first token of streaming requests.", Buckets: ttftBuckets,
 		}, []string{"model", "provider"}),
+		queueTime: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "stllm_request_queue_time_seconds",
+			Help:    "Time from request arrival to the start of its first upstream attempt: authentication, guardrails, rate-limit, capacity and /queue waits. Observed for requests that reached an upstream.",
+			Buckets: queueBuckets,
+		}, []string{"model", "provider"}),
 		cacheHitReqs: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "stllm_cache_hit_requests_total", Help: "Finished requests served from the response cache.",
 		}, []string{"model"}),
@@ -212,7 +222,7 @@ func NewMetricsWith(opts MetricsOptions) *Metrics {
 	m.reg.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		m.requests, m.tokens, m.spend, m.latency, m.ttft, m.cacheHitReqs, m.inFlight, m.rateLimited, m.guardrail,
+		m.requests, m.tokens, m.spend, m.latency, m.ttft, m.queueTime, m.cacheHitReqs, m.inFlight, m.rateLimited, m.guardrail,
 		m.cacheLookups, m.upstream, m.upstreamLat, m.deployHealthy, m.recorder, m.alerts,
 	)
 	m.initAutoRoute()
@@ -237,6 +247,7 @@ func (m *Metrics) Handler() http.Handler {
 var knownEndpoints = map[string]struct{}{
 	core.EndpointChat: {}, core.EndpointCompletions: {}, core.EndpointEmbeddings: {}, core.EndpointImages: {},
 	core.EndpointRerank: {}, core.EndpointSpeech: {}, core.EndpointTranscription: {}, core.EndpointMessages: {},
+	core.EndpointImageEdits: {},
 }
 
 func oneOf(v, fallback string, allowed ...string) string {
@@ -289,6 +300,9 @@ func (m *Metrics) ObserveRequest(l *core.SpendLog) {
 	if l.Stream && l.TTFTMs > 0 {
 		m.ttft.WithLabelValues(model, provider).Observe(float64(l.TTFTMs) / 1000)
 	}
+	if l.QueueTime > 0 {
+		m.queueTime.WithLabelValues(model, provider).Observe(l.QueueTime.Seconds())
+	}
 	if l.CacheHit {
 		m.cacheHitReqs.WithLabelValues(model).Inc()
 	}
@@ -318,7 +332,7 @@ func (m *Metrics) GuardrailEvent(name, action string) {
 	if m == nil {
 		return
 	}
-	m.guardrail.WithLabelValues(m.guardrails.get(name, labelUnknown), oneOf(action, labelOther, "block", "mask", "log")).Inc()
+	m.guardrail.WithLabelValues(m.guardrails.get(name, labelUnknown), oneOf(action, labelOther, "block", "mask", "log", "rewrite")).Inc()
 }
 
 // CacheEvent counts a response-cache lookup.
@@ -433,6 +447,9 @@ var (
 	liteProxyTotalLabels = []string{"end_user", "hashed_api_key", "api_key_alias", "requested_model", "team",
 		"team_alias", "user", "status_code", "user_email", "route", "client_ip", "user_agent", "model_id",
 		"api_provider", "org_id", "org_alias"}
+	// LiteLLM's label set of litellm_request_queue_time_seconds.
+	liteQueueLabels = []string{"end_user", "hashed_api_key", "api_key_alias", "requested_model", "team",
+		"team_alias", "user", "model", "model_id", "api_provider"}
 	liteProxyFailedLabels = []string{"end_user", "hashed_api_key", "api_key_alias", "requested_model", "team",
 		"team_alias", "user", "user_email", "exception_status", "exception_class", "route", "client_ip", "user_agent",
 		"model_id", "api_provider", "service_tier", "org_id", "org_alias"}
@@ -508,6 +525,12 @@ type liteMetrics struct {
 	overflow                                                *prometheus.CounterVec
 	usageOverflow, proxyOverflow                            prometheus.Counter
 
+	// queueTime is litellm_request_queue_time_seconds; one series per caller / model label set, capped like
+	// the counters.
+	queueTime     *prometheus.HistogramVec
+	queue         seriesTable[prometheus.Observer]
+	queueOverflow prometheus.Counter
+
 	usage   seriesTable[*usageSeries]
 	proxy   seriesTable[*proxySeries]
 	budgets map[string]*budgetTable
@@ -546,12 +569,20 @@ func newLiteMetrics(reg *prometheus.Registry, max int) *liteMetrics {
 		overflow: counter("stllm_metrics_per_key_overflow_total",
 			"Updates of LiteLLM-compatible series beyond logging.metrics_max_series: counters are folded into the \"other\" series, budget gauges are not exported.",
 			[]string{"series"}),
+		queue:      seriesTable[prometheus.Observer]{m: map[string]prometheus.Observer{}, max: max},
 		usage:      seriesTable[*usageSeries]{m: map[string]*usageSeries{}, max: max},
 		proxy:      seriesTable[*proxySeries]{m: map[string]*proxySeries{}, max: max},
 		max:        max,
 		errClasses: newLabelLimiter(200),
 	}
 	lm.usageOverflow, lm.proxyOverflow = lm.overflow.WithLabelValues("usage"), lm.overflow.WithLabelValues("proxy")
+	lm.queueOverflow = lm.overflow.WithLabelValues("queue_time")
+	lm.queueTime = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "litellm_request_queue_time_seconds",
+		Help:    "Time (seconds) a request spent in the gateway before its first upstream attempt started: authentication, guardrails, rate-limit, capacity and queue waits",
+		Buckets: queueBuckets,
+	}, liteQueueLabels)
+	reg.MustRegister(lm.queueTime)
 	lm.budgets = map[string]*budgetTable{
 		BudgetKey: {
 			m: map[string]*budgetSeries{}, withAlias: true,
@@ -607,6 +638,23 @@ func (lm *liteMetrics) observe(l *core.SpendLog) {
 	}
 	success := l.Status == "success"
 	var buf [512]byte
+
+	// litellm_request_queue_time_seconds: requests that reached an upstream attempt.
+	if l.QueueTime > 0 {
+		k := appendKey(buf[:0], key, alias, team, user, model, group, modelID, provider)
+		o, ok := lm.queue.lookup(k)
+		if !ok {
+			if o, ok = lm.queue.insert(k, func() prometheus.Observer {
+				return lm.queueSeries(key, alias, team, user, model, group, modelID, provider)
+			}); !ok {
+				o = lm.queue.overflow(func() prometheus.Observer {
+					return lm.queueSeries(liteOther, liteOther, liteOther, liteOther, liteOther, liteOther, liteOther, liteOther)
+				})
+				lm.queueOverflow.Inc()
+			}
+		}
+		o.Observe(l.QueueTime.Seconds())
+	}
 
 	// litellm_requests_metric / spend / tokens: LiteLLM's success path, plus any failed request that was billed.
 	if success || l.Cost > 0 || l.TotalTokens > 0 {
@@ -671,6 +719,12 @@ func (lm *liteMetrics) observe(l *core.SpendLog) {
 	if !success {
 		p.failed.Inc()
 	}
+}
+
+func (lm *liteMetrics) queueSeries(key, alias, team, user, model, group, modelID, provider string) prometheus.Observer {
+	n := liteNone
+	// label order: liteQueueLabels
+	return lm.queueTime.WithLabelValues(n, key, alias, group, team, n, user, model, modelID, provider)
 }
 
 func (lm *liteMetrics) usageSeries(key, alias, team, user, model, group, modelID, provider string) *usageSeries {

@@ -234,11 +234,11 @@ runnable evidence.
 
 | Suite | Collected | Needs a real provider | Needs a CLI / external service | LiteLLM-only admin surface | Upstream skip / opt-in | `litellm-internal:cost-map` | Runnable on mock | Passed | Failed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `guardrails` | 31 | 9 (OpenAI moderation 5, Gemini 3, Vertex 1) | 7 (Bedrock ApplyGuardrail) | 4 (`/policies` 2, `custom_code` 2) | 1 | 0 | 10 | 2 | 8 |
-| `logging` | 28 | 0 | 26 (OTEL collector + Jaeger 11, Datadog 8, Langfuse 3, S3 3, GCS 1) | 0 | 0 | 0 | 2 | 1 | 1 |
+| `guardrails` | 31 | 9 → 6 (OpenAI moderation 5, Vertex 1; the 3 Gemini tool-call cases now run on the mock, see "Guardrails and logging: re-run") | 7 (Bedrock ApplyGuardrail) | 4 (`/policies` 2, `custom_code` 2) | 1 | 0 | 10 → 13 | 2 → 13 | 8 → 0 |
+| `logging` | 28 | 0 | 26 (OTEL collector + Jaeger 11, Datadog 8, Langfuse 3, S3 3, GCS 1) | 0 | 0 | 0 | 2 | 1 → 2 | 1 → 0 |
 | `claude_code` | 97 | 9 (Bedrock 5, Azure AI 2, Vertex 2) | 72 (the `claude` CLI) | 0 | 14 | 0 | 2 | 2 | 0 |
 | `codex` | 119 | 6 | 96 (`codex exec`) | 0 | 17 | 0 | 0 | – | – |
-| `llm_translation` | 540 | 417 | 8 (litellm SDK in-process 4, Zapier MCP token 3, live vLLM 1) | 0 | 22 | 18 | 75 (74 selected) | 60 | 13 (+1 errored in its own fixture's teardown) |
+| `llm_translation` | 540 | 417 → 410 (3 realtime client-secret cases now run on the mock, 4 translation-session cases are filed as `gap:realtime-translations`; see "llm_translation, router, quota_management: re-run") | 8 (litellm SDK in-process 4, Zapier MCP token 3, live vLLM 1) | 0 | 22 | 18 | 75 (74 selected) → 78 (all selected) | 60 → 78 | 13 (+1 errored in its own fixture's teardown) → 0 |
 | `mcp` | 9 | 0 | 9 (every case registers the real Datadog MCP server: `DD_API_KEY` / `DD_APP_KEY`) | 0 | 0 | 0 | 0 | – | – |
 | **total** | **824** | | | | | | **89 (88 selected)** | **65** | **22 (+1 error)** |
 
@@ -297,3 +297,101 @@ accepts anything) are filed as `needs-real-provider`. A run that includes the `c
 
 Not determined: whether the CLI-driven `claude_code` / `codex` cases could pass with the locally installed CLIs
 (not driven); the exact provider split inside two mixed `llm_translation` groups.
+
+## Guardrails and logging: re-run (2026-12-10, 08:39 PST / 16:39 UTC)
+
+Only the `guardrails` and `logging` modules of `selected.txt` were run for this section (private ports,
+`CONF_PORT=4300 CONF_MOCK_PORT=4310`, `CONF_ONLY` set to the eight module paths); the global numbers above are not
+changed by it and the full suite has not been re-run on this tree.
+
+| suite | before: passed / failed / run | after: passed / failed / run |
+|---|---:|---:|
+| `guardrails` | 2 / 8 / 10 | 13 / 0 / 13 |
+| `logging` | 1 / 1 / 2 | 2 / 0 / 2 |
+
+What changed in the gateway: the `tool_permission` and `block_code_execution` guardrail types; per-request guardrail
+selection (`guardrails`), key and team `metadata.guardrails`, the team / key exemption
+`metadata.disable_global_guardrails`; `guardrail_information` with `include_guardrail_response`; the
+`x-litellm-applied-guardrails` header; an English "Content blocked by guardrail" marker in block messages;
+`POST /v1/images/edits`; `litellm_request_queue_time_seconds`.
+
+What changed in the selection: the two `deselected.txt` lines for `test_pre_call_allows_permitted_tool` and
+`test_pre_call_allows_permitted_flat_tool[messages|responses]` (3 cases, previously `needs-real-provider`: "the model
+must call the permitted tool") were removed. `mockllm` now honours a forced tool choice the way a provider does
+(`tool_choice: "required"` / a named function on chat completions, `{"type": "any" | "tool"}` on messages: it calls the
+first declared / the named tool once), so these cases are satisfied without a real model. They pass.
+
+Notes for reading these passes:
+
+- `test_queue_time_histogram_records_an_observation` needs `logging.metrics_per_key: true` (already on in `config.yaml`
+  for the spend-surface case). stllm observes the time from arrival to the first upstream attempt; LiteLLM observes
+  arrival to the start of pre-call processing. The case only requires an observation on the key's series.
+- `test_blocks_execution_request_but_allows_explanation` and `test_flag_returns_guardrail_information…` poll for
+  propagation; on stllm the replica that takes `POST /guardrails` applies it at once, so they pass on the first call.
+- Block responses name the guardrail and the category but not the matched keyword (LiteLLM echoes it); the cases accept
+  either "content blocked" or the keyword.
+
+Still not runnable from this suite, unchanged: Bedrock guardrails (7, need AWS), OpenAI moderation (5) and the Vertex
+video case (1) need real providers, `/policies` (2) and `custom_code` (2) are not implemented, and
+`test_request_naming_an_unknown_guardrail_fails_closed` is skipped upstream (stllm answers 400 "Guardrail not found";
+covered by its own tests).
+
+## llm_translation, router, quota_management: re-run (2026-12-10, 08:39 PST / 16:39 UTC)
+
+Only the `llm_translation` modules of `selected.txt`, `router` and `quota_management` were run for this section, before
+and after the provider / pass-through / realtime work, on private ports (`CONF_PORT=4317 CONF_MOCK_PORT=4318`,
+`CONF_ONLY` set to those paths). The global numbers at the top of this document are not changed by it.
+
+| suite | before (07:53 PST / 15:53 UTC): passed / failed / skipped / run | after: passed / failed / skipped / run |
+|---|---:|---:|
+| `llm_translation` | 66 / 8 / 12 / 86 | 78 / 0 / 12 / 90 |
+| `quota_management/budgets` | 38 / 0 / 2 / 40 | 38 / 0 / 2 / 40 |
+| `quota_management/ratelimit` | 6 / 1 / 1 / 8 | 6 / 1 / 1 / 8 |
+| `quota_management/spend_tracking` | 59 / 0 / 1 / 60 | 59 / 0 / 1 / 60 |
+| `router` | 23 / 1 / 3 / 27 | 23 / 1 / 3 / 27 |
+| **these paths** | **192 / 10 / 19 / 221** | **204 / 2 / 19 / 225** |
+
+The two failures left are the ones described under "The 2 failures" above (`test_rpm_limit_resets_after_window`: the
+harness poll timeout; `test_5xx_trips_cooldown_then_recovers`: 502 instead of LiteLLM's 500 for an unreachable upstream).
+
+The eight `llm_translation` failures of the "before" run, and what made each pass:
+
+| Case | What changed in the gateway |
+|---|---|
+| `test_audio_transcriptions_e2e::test_missing_model_returns_error` | one wording for a missing model on every endpoint, JSON or multipart: "缺少必填参数 model (model is required; Invalid model name passed in model=None)" |
+| `test_custom_pricing_e2e::test_custom_pricing_is_billed_at_configured_rate[gemini]` | every priced spend row carries `metadata.cost_breakdown` (input / output / cache / reasoning components, rates, pricing source) |
+| `test_embedding_only_supported_endpoints_e2e::test_chat_completions_without_a_fallback_are_refused_by_the_gateway` | `model_info.supported_endpoints` + `enforce_supported_endpoints` (and non-chat `mode`s) are enforced before any upstream call, with LiteLLM's message |
+| `test_google_native_e2e::test_stream_generate_content_frames_sse_the_way_google_sdks_expect` | the Gemini API surface at the gateway root (`/v1beta/models/{model}:generateContent`, …), here translated to the mock's OpenAI-compatible upstream |
+| `test_passthrough_e2e::TestOpenAIPassthroughPrefix` (2: file upload, batch listing with a plain key) | no code path was relaxed by default: `general.passthrough_account_resources: any` is set in `config.yaml` (see below) |
+| `test_realtime_http_e2e::test_client_secret_missing_auth_is_denied`, `::test_calls_without_auth_is_denied` | the Realtime HTTP routes exist and authenticate (401) |
+
+Changes to the selection (`deselected.txt`), +4 cases run:
+
+- removed: `test_chat_completions_with_a_fallback_are_answered_by_the_fallback` (was `gap:supported-endpoints-gate`; the
+  gate exists, the embedding-only deployment refuses and the fallback answers), `test_create_client_secret`,
+  `test_top_level_null_is_dropped_and_nested_null_is_kept` and the `[openai]` parameter of
+  `test_transcription_session_runs_on_the_deployment_model` (were `needs-real-provider`). The last three are served by a
+  new `mockllm` fake of `POST /v1/realtime/client_secrets` that mints `ek_mock_…` secrets, echoes the session and rejects
+  a top-level `model` or a null at the top of the session. What these passes show is the gateway's side: authentication,
+  model mapping into the session, null handling, and that the caller receives a gateway token instead of the provider's
+  secret. They say nothing about the real provider's behaviour.
+- re-filed as `gap:realtime-translations` (4 cases): the translation-session cases. `/v1/realtime/translations/*` is not
+  implemented. One of them (`test_translation_session_on_the_realtime_route_is_rejected`) would pass — stllm answers 400
+  naming the translations endpoint — but only because translation sessions are refused altogether, so it stays out.
+- unchanged: `test_generate_content_returns_response_cost_header` stays under `litellm-internal:cost-map` (the route is
+  served; the model is registered without prices and the case wants a cost above zero).
+
+`config.yaml` gained two switches, both documented settings rather than test hooks:
+
+- `general.google_native_stream_default: sse`. The case sends `:streamGenerateContent` without `?alt=sse` and requires
+  `text/event-stream`. Google's API answers such a request with a streamed JSON array, and that is stllm's default; LiteLLM
+  always answers SSE. With the default the case fails on the content type only. Google's SDKs always send `alt=sse`.
+- `general.passthrough_account_resources: any`. Pass-through requests that name no model (files, batches, listings) act
+  on the provider account as a whole, so stllm admits only administrators by default; LiteLLM admits every key. `any` is
+  the setting for gateways whose provider accounts serve one tenant, which is what this stack is. With the default the
+  two `TestOpenAIPassthroughPrefix` cases fail with 403 — the deliberate difference described in the README.
+
+The 12 skipped `llm_translation` cases were re-read: every one is upstream's own unconditional skip ("stage red: product
+gap" markers on LiteLLM's side for 500-instead-of-400 validation cases and the pass-through header contract, an unknown
+response id returning 400, and two Vertex partner models the upstream project cannot reach). None is a gateway behaviour
+to fix; they cannot be made to run from here.

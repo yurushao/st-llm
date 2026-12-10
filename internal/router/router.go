@@ -99,6 +99,8 @@ type Request struct {
 	ContentPolicyFallbacks []string
 	// Strategy overrides the configured routing strategy for this request ("" or an unknown name = configured).
 	Strategy string
+	// OnAttempt, when set, is called right before every upstream attempt (capacity acquired, backoff slept).
+	OnAttempt func()
 }
 
 // strategyOf maps a routing_strategy name to its constant; ok is false for unknown names.

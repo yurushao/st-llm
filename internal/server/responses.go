@@ -409,14 +409,28 @@ func (rs *respCall) serveJSON(resp *provider.Response) {
 	}
 	cost := observe.Cost(dep.Pricing, usage, st.cfg.General.USDToCNY)
 
+	if checked, tv, okTools := st.checkResponseTools(out); !okTools { // tool_permission on the model's tool calls
+		st.refuseResponse(tv) // billed; neither returned nor remembered
+		st.finish(usage, cost, nil)
+		return
+	} else if tv != nil {
+		out = checked
+		if !rs.native {
+			var mobj map[string]any
+			if json.Unmarshal(out, &mobj) == nil {
+				obj = mobj
+			}
+		}
+	}
 	if st.guards.HasOutput() {
 		ctx := st.r.Context()
-		_, v := st.guards.CheckOutput(ctx, convert.ResponsesOutputText(out))
+		_, v := st.guards.CheckOutputRec(ctx, convert.ResponsesOutputText(out), st.gr.rec)
 		st.noteVerdict(v)
 		if v.Blocked {
 			// The upstream already consumed tokens: bill them, but do not return (or remember) the content.
 			st.a.metrics.GuardrailEvent(v.Guardrail, "block")
-			e := core.NewError(http.StatusBadRequest, core.CodeContentPolicy, "模型输出触发了内容安全策略, 已被拦截")
+			e := core.NewError(http.StatusBadRequest, core.CodeContentPolicy, guardBlockMessage(v, "模型输出触发了内容安全策略, 已被拦截"))
+			st.guardHeaders()
 			writeErr(st.w, st.r, e, st.format)
 			st.log.Status, st.log.HTTPStatus, st.log.ErrorCode, st.log.ErrorMessage = "blocked", e.Status, e.Code, e.Message
 			st.finish(usage, cost, nil)
@@ -440,7 +454,8 @@ func (rs *respCall) serveJSON(resp *provider.Response) {
 	st.ttft = time.Since(st.start)
 	st.log.ResponseID = truncate(id, maxResponseID)
 	setCostHeader(st.w, cost)
-	writeRaw(st.w, http.StatusOK, "", out)
+	st.guardHeaders()
+	writeRaw(st.w, http.StatusOK, "", st.attachGuardInfo(out)) // the report is not part of the stored response
 	rs.remember(id, obj, out)
 	if st.wantText() {
 		st.respText = convert.ResponsesOutputText(out)
@@ -494,6 +509,7 @@ func (rs *respCall) serveStream(src core.Stream) {
 		conv.UsageFallback = usageNow
 		out = conv
 	}
+	out = st.gateToolStream(out) // tool_permission on streamed tool calls; out itself without such a guardrail
 	defer out.Close()
 
 	// Read the first event before committing the status line, so an immediately failing stream
@@ -501,13 +517,25 @@ func (rs *respCall) serveStream(src core.Stream) {
 	first, err := out.Recv()
 	if err != nil && !errors.Is(err, io.EOF) {
 		e := core.AsError(err)
+		if st.log.Status == "blocked" { // refused by the tool-call gate: the upstream ran to its end and is billed
+			usage := usageNow()
+			st.guardHeaders()
+			writeErr(st.w, st.r, e, st.format)
+			st.log.HTTPStatus, st.log.ErrorCode, st.log.ErrorMessage = e.Status, e.Code, truncate(e.Message, 500)
+			st.finish(usage, observe.Cost(dep.Pricing, usage, st.cfg.General.USDToCNY), nil)
+			return
+		}
 		st.fail(e)
 		return
 	}
 
 	var checker *guardrail.StreamChecker
 	if st.guards.HasOutput() {
-		checker = st.guards.NewStreamChecker(st.r.Context())
+		checker = st.guards.NewStreamChecker(st.r.Context()).Report(st.guards, st.gr.rec)
+	}
+	if st.outputGuarded() {
+		st.gr.rec.ExpectOutput(st.guards)
+		st.guardHeaders()
 	}
 	sw := newSSEWriter(st.w)
 	sw.start()
@@ -542,8 +570,8 @@ func (rs *respCall) serveStream(src core.Stream) {
 	if rerr != nil && !errors.Is(rerr, io.EOF) && streamErr == nil && !blocked {
 		streamErr = core.AsError(rerr)
 	}
-	if checker != nil && !blocked && streamErr == nil {
-		if v := checker.Finish(); v.Blocked {
+	if checker != nil {
+		if v := checker.Finish(); v.Blocked && streamErr == nil { // Finish also hands the report to the recorder
 			blocked = true
 		}
 	}
@@ -566,6 +594,10 @@ func (rs *respCall) serveStream(src core.Stream) {
 			_ = sw.write(convert.ResponsesTerminalEvent("response.incomplete", r, rmeter.NextSequence()))
 		}
 		st.log.Status, st.log.HTTPStatus, st.log.ErrorCode = "blocked", 200, core.CodeContentPolicy
+	case streamErr != nil && streamErr.Status != 499 && st.log.Status == "blocked":
+		// Refused by the tool-call gate: a bare error event. The usual closing event would repeat the response
+		// object, and with it the tool calls that were just refused.
+		_ = sw.write(convert.ResponsesErrorEvent(streamErr, written))
 	case streamErr != nil && streamErr.Status != 499:
 		if conv != nil {
 			for _, tev := range conv.Abort(streamErr, "") {
@@ -594,7 +626,9 @@ func (rs *respCall) serveStream(src core.Stream) {
 		st.respText = text
 	}
 	if streamErr != nil {
-		st.log.Status = "failure"
+		if st.log.Status != "blocked" { // "blocked": the tool-call gate refused the stream
+			st.log.Status = "failure"
+		}
 		if streamErr.Status == 499 {
 			st.log.Status = "cancelled"
 		}

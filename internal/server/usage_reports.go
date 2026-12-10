@@ -929,16 +929,12 @@ func (a *App) spendCalculate(w http.ResponseWriter, r *http.Request) {
 		model, _ = resp["model"].(string)
 	}
 	if model == "" {
-		e := core.ErrBadRequest("缺少必填参数 model")
-		e.Param = "model"
-		fail(e)
+		fail(errMissingModel())
 		return
 	}
 	group, ok := a.router.Resolve(model)
 	if !ok {
-		e := core.NewError(http.StatusBadRequest, core.CodeModelNotFound, "模型 "+truncate(model, 128)+" 不存在或未配置")
-		e.Param = "model"
-		fail(e)
+		fail(errUnknownModel(model))
 		return
 	}
 	if err := a.auth.CheckModel(id, model, group); err != nil {
