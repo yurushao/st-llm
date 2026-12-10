@@ -9,3 +9,44 @@ router
 batches/test_batches_e2e.py::TestBatchFileContent::test_file_content_matches_upload
 batches/test_batches_e2e.py::TestOpenAIFiles::test_list_page_cursors_address_only_the_callers_own_files
 batches/test_batches_e2e.py::TestGeminiFiles::test_gemini_file_upload
+# guardrails, logging, llm_translation, claude_code: selected per module (2026-12-10 case-level triage). Only the
+# modules that hold at least one case an echo upstream can honestly serve are listed; inside them every case that
+# needs a real provider / the LiteLLM cost map is removed through deselected.txt, and upstream's own skips stay.
+# Whole-suite paths cannot be used: logging and llm_translation hold modules that import the litellm package (or
+# reportlab) and would abort collection. codex and mcp have no case that can run on the mock and are not selected.
+# guardrails: the cases that only need the /guardrails registry with the content filter, block_code_execution or
+# tool_permission (not selected: Bedrock guardrails, OpenAI moderation, /policies, custom_code, the Vertex video case).
+guardrails/test_apply_guardrail_e2e.py
+guardrails/test_block_code_execution_guardrail_e2e.py
+guardrails/test_guardrail_information_response_e2e.py
+guardrails/test_key_guardrail_image_edit_e2e.py
+guardrails/test_team_disable_global_guardrail_e2e.py
+guardrails/test_tool_permission_guardrail_e2e.py
+# logging: the two Prometheus /metrics cases (not selected: Datadog, S3, GCS, OTEL collector + Jaeger, Langfuse).
+logging/test_prometheus_cardinality_e2e.py
+logging/test_prometheus_queue_time_e2e.py
+# llm_translation: modules with cases that run against the mock (see deselected.txt for the cases left out).
+llm_translation/test_audio_speech_e2e.py
+llm_translation/test_audio_transcriptions_e2e.py
+llm_translation/test_chat_completions_contract_e2e.py
+llm_translation/test_chat_completions_regression_e2e.py
+llm_translation/test_completions_endpoint_e2e.py
+llm_translation/test_conversational_matrix_e2e.py
+llm_translation/test_credential_messages_e2e.py
+llm_translation/test_custom_pricing_e2e.py
+llm_translation/test_embedding_only_supported_endpoints_e2e.py
+llm_translation/test_embeddings_endpoint_e2e.py
+llm_translation/test_files_batches_contract_e2e.py
+llm_translation/test_google_native_e2e.py
+llm_translation/test_image_generation_e2e.py
+llm_translation/test_messages_e2e.py
+llm_translation/test_messages_prompt_caching_and_tool_search_e2e.py
+llm_translation/test_passthrough_e2e.py
+llm_translation/test_realtime_http_e2e.py
+llm_translation/test_reasoning_effort_e2e.py
+llm_translation/test_responses_e2e.py
+llm_translation/test_responses_retrieve_e2e.py
+# claude_code: the two HTTP-probe rows of the Anthropic column. Listed last on purpose: the suite's session fixture
+# registers every deployment of claude_code/test_config.yaml through /model/new and keeps them until the session ends.
+claude_code/count_tokens/test_anthropic.py
+claude_code/tool_search/test_anthropic.py

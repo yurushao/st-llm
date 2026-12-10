@@ -219,3 +219,81 @@ upstream and two are deselected as `litellm-internal`), runtime fallback managem
 rows under `litellm-internal-health-check` (1), the session view route (1), and — from the MCP gateway work, which
 is documented separately — the MCP server / toolset lifecycle cases (9 passing, 1 upstream skip). With `CONF_REDIS=1`
 the two Redis-backed rate-limit cases pass as well.
+
+## Case-level triage of the six remaining suites (2026-12-10, 06:13–06:49 PST / 14:13–14:49 UTC)
+
+The numbers above this section are from the earlier full runs and are **not** updated here; the selection changed
+after them (see "Effect on the selection"). This section records a case-by-case reading of `guardrails`, `logging`,
+`claude_code`, `codex`, `llm_translation` and `mcp` (824 collected cases) and a trial run of the runnable ones on
+private ports against the mock stack. The tree was moving while it ran (other work landed `/guardrails`, provider
+pass-through routes and Bedrock / Vertex registration during the session), so pass / fail is a snapshot.
+
+"Runnable on mock" means: pure HTTP against the proxy where an echo upstream with deterministic usage can satisfy
+the assertions. A case that would pass only because a route is missing or a check is absent is not counted as
+runnable evidence.
+
+| Suite | Collected | Needs a real provider | Needs a CLI / external service | LiteLLM-only admin surface | Upstream skip / opt-in | `litellm-internal:cost-map` | Runnable on mock | Passed | Failed |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `guardrails` | 31 | 9 (OpenAI moderation 5, Gemini 3, Vertex 1) | 7 (Bedrock ApplyGuardrail) | 4 (`/policies` 2, `custom_code` 2) | 1 | 0 | 10 | 2 | 8 |
+| `logging` | 28 | 0 | 26 (OTEL collector + Jaeger 11, Datadog 8, Langfuse 3, S3 3, GCS 1) | 0 | 0 | 0 | 2 | 1 | 1 |
+| `claude_code` | 97 | 9 (Bedrock 5, Azure AI 2, Vertex 2) | 72 (the `claude` CLI) | 0 | 14 | 0 | 2 | 2 | 0 |
+| `codex` | 119 | 6 | 96 (`codex exec`) | 0 | 17 | 0 | 0 | – | – |
+| `llm_translation` | 540 | 417 | 8 (litellm SDK in-process 4, Zapier MCP token 3, live vLLM 1) | 0 | 22 | 18 | 75 (74 selected) | 60 | 13 (+1 errored in its own fixture's teardown) |
+| `mcp` | 9 | 0 | 9 (every case registers the real Datadog MCP server: `DD_API_KEY` / `DD_APP_KEY`) | 0 | 0 | 0 | 0 | – | – |
+| **total** | **824** | | | | | | **89 (88 selected)** | **65** | **22 (+1 error)** |
+
+`llm_translation` real-provider cases by primary provider: OpenAI 120, Bedrock 61, Azure OpenAI 55, Anthropic 35,
+Bedrock Mantle 31, Ollama 26, Vertex 22, Gemini 17, Mistral 15, Together 14, Azure AI 12, Cohere 5, DeepSeek 3,
+Polly 1. Not collected at all: 11 opt-in `logging` cases, 31 opt-in `llm_translation` cases, and three modules that
+fail to import (`import litellm`, `reportlab`).
+
+### The failures of the runnable cases, by owner
+
+None is in the MCP gateway, SSO or the console-facing admin API. The fixes below are for the owners of those areas;
+nothing in their packages was changed for this triage.
+
+Observability / guardrails (10):
+
+| Case | What stllm does | What the case needs |
+|---|---|---|
+| `guardrails/test_block_code_execution_guardrail_e2e` (1) | `POST /guardrails` with `guardrail: block_code_execution` → 400 (type not implemented) | the guardrail type; a blocked reply containing "content blocked" with `completion_tokens` 0 |
+| `guardrails/test_tool_permission_guardrail_e2e` (3) | same 400 for `guardrail: tool_permission` | `rules`, `default_action`, `on_disallowed_action=block`; 400 naming the denied tool and "guardrail" (chat), "Violated guardrail policy" (messages / responses) |
+| `guardrails/test_guardrail_information_response_e2e` (1) | 200 without `guardrail_information` when `include_guardrail_response: true` | one entry `{guardrail_name, guardrail_status: "success", duration}` |
+| `guardrails/test_team_disable_global_guardrail_e2e` (2) | blocks with a Chinese-only message; ignores team `metadata.disable_global_guardrails` | message containing "content blocked" or the matched keyword; honour the team flag for `default_on` guardrails |
+| `guardrails/test_key_guardrail_image_edit_e2e` (1) | key `metadata.guardrails` stored but not enforced | enforce key-attached guardrails (the case then also needs `POST /v1/images/edits`) |
+| `logging/test_prometheus_queue_time_e2e` (1) | no `litellm_request_queue_time_seconds` in `/metrics` | that histogram with an `api_key_alias` label |
+| `llm_translation/test_custom_pricing_e2e[gemini]` (1) | spend correct (0.0033), row has no `metadata.cost_breakdown` | `metadata.cost_breakdown.{input_cost, output_cost}` on the `/spend/logs` row |
+
+Provider adapters / pass-through (12):
+
+| Case | What stllm does | What the case needs |
+|---|---|---|
+| `llm_translation/test_audio_transcriptions_e2e::test_missing_model_returns_error` (1) | 400 "缺少必填参数 model" | body containing "model=none", "invalid model" or "model is required" |
+| `llm_translation/test_embedding_only_supported_endpoints_e2e` (1) | `model_info.supported_endpoints` stored, not enforced | 400 "… is not supported by model=<name>. Supported endpoints: /v1/embeddings" |
+| `llm_translation/test_google_native_e2e` (1) | `POST /v1beta/models/{model}:streamGenerateContent` → 404 | the Gemini-native streaming surface (SSE, no `[DONE]`) |
+| `llm_translation/test_passthrough_e2e` Anthropic / OpenAI-prefix cost logging (3) | 200, but the spend row is keyed `req-…` with `call_type: passthrough:<provider>` | row found by the upstream id (`msg_…` / `chatcmpl-…`) with `call_type == "pass_through_endpoint"` |
+| `llm_translation/test_passthrough_e2e` `/openai_passthrough/v1/*` (4) | 404 | the prefix for files, batches, responses and embeddings, with usage-accurate spend rows |
+| `llm_translation/test_realtime_http_e2e` (2) | unauthenticated `POST /v1/realtime/client_secrets` and `/calls` → 404 | 401 / 403 (the routes, or the auth gate before the 404) |
+
+The errored case: `llm_translation/test_messages_e2e::test_messages_returns_completion` passes its call; its
+fixture's teardown then fails `/model/new` because `AWS_ACCESS_KEY_ID` is not set (environment, not the gateway).
+
+### Effect on the selection
+
+`selected.txt` gained 30 module paths (6 `guardrails`, 2 `logging`, 20 `llm_translation`, 2 `claude_code`);
+`deselected.txt` gained 124 entries (`needs-real-provider` 115, `litellm-internal:cost-map` 7,
+`gap:supported-endpoints-gate` 1, `out-of-scope:needs-vllm-server` 1). `codex` and `mcp` have no runnable case and
+are not selected. Collected / deselected / selected went from 363 / 91 / 272 to 642 / 270 / 372; the 272 previously
+selected node ids are unchanged (verified by collection, not by re-running them). The 100 newly selected cases are
+the 88 runnable ones plus 12 that skip themselves upstream. The 22 failing runnable cases were left selected on
+purpose — they are real compatibility gaps — so the next full run will report them as failures until the fixes
+above land.
+
+Judgement calls a reader may want to flip: the four cases for guardrail types stllm rejects by design
+(`block_code_execution`, `tool_permission`) and the nine cases whose route does not exist are kept as failures
+rather than filed under `gap:*`; ten request-validation cases whose 4xx comes from the real provider (the mock
+accepts anything) are filed as `needs-real-provider`. A run that includes the `claude_code` cases writes
+`compat-results.json` and `compat-rate-limit-summary.json` into `$LITELLM_SRC/tests/e2e`.
+
+Not determined: whether the CLI-driven `claude_code` / `codex` cases could pass with the locally installed CLIs
+(not driven); the exact provider split inside two mixed `llm_translation` groups.
