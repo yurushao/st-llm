@@ -69,6 +69,7 @@ type Config struct {
 	MCP         MCPSettings        `yaml:"mcp_settings"` // MCP gateway tuning (see mcp.go)
 	AutoRouters []*autoroute.Spec  `yaml:"-"`            // model_list entries whose model is "auto_router/..." (see autoroute.go)
 	OTel        OTel               `yaml:"otel"`         // OpenTelemetry OTLP/HTTP export (see otel.go)
+	Realtime    Realtime           `yaml:"realtime"`     // OpenAI Realtime API surface (see dataplane.go)
 	// Secrets resolves secret manager references (secret_managers:, see secrets.go); nil when none is declared.
 	// SecretsVersion is its version when this config was resolved (a later change triggers a reload).
 	Secrets        *secretmgr.Registry `yaml:"-"`
@@ -117,6 +118,8 @@ type General struct {
 	// AllowLoopbackModelEndpoints lets models added through the admin API point at loopback/link-local addresses.
 	// Off by default (SSRF protection); config-file models are never restricted.
 	AllowLoopbackModelEndpoints bool `yaml:"allow_loopback_model_endpoints"`
+	// Switches of the vendor-shaped client surfaces (pass-through, Google-native); see dataplane.go.
+	DataPlaneExt `yaml:",inline"`
 	// DefaultBatchModel is the model group used by /v1/files and /v1/batches when the request names no target
 	// (model / target_model_names / custom_llm_provider).
 	DefaultBatchModel string `yaml:"default_batch_model"`
@@ -211,6 +214,8 @@ type ModelInfo struct {
 	// InternalServerErrorAllowedFails, RateLimitErrorAllowedFails, AuthenticationErrorAllowedFails,
 	// BadRequestErrorAllowedFails, ContentPolicyViolationErrorAllowedFails.
 	AllowedFailsPolicy map[string]int `yaml:"allowed_fails_policy" json:"allowed_fails_policy"`
+	// Endpoint gating and Realtime audio prices; see endpoints.go.
+	EndpointInfo `yaml:",inline"`
 }
 
 type Router struct {
@@ -302,6 +307,9 @@ type Guardrail struct {
 	Tencent          GuardrailTencent          `yaml:"tencent"`
 	Presidio         GuardrailPresidio         `yaml:"presidio"`
 	OpenAIModeration GuardrailOpenAIModeration `yaml:"openai_moderation"`
+	// Built-in agent controls (type: tool_permission | block_code_execution); see guardrail_builtin.go.
+	GuardrailToolPermission `yaml:",inline"`
+	GuardrailCodeExecution  `yaml:",inline"`
 }
 
 type GuardrailPattern struct {
@@ -671,7 +679,8 @@ func (c *Config) applyDefaults() {
 		c.Logging.MetricsMaxSeries = DefaultMetricsMaxSeries
 	}
 	c.JWTAuth.applyDefaults()
-	c.applyExtDefaults() // otel, cache.semantic
+	c.applyExtDefaults()       // otel, cache.semantic
+	c.applyDataPlaneDefaults() // realtime, pass-through / Google-native switches
 }
 
 func (c *Config) build() error {
@@ -821,6 +830,9 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 			d.StreamIdle = r.StreamIdle.D()
 		}
 	}
+	if err := applyEndpointInfo(d, info); err != nil { // supported_endpoints / mode gating, audio prices (endpoints.go)
+		return nil, err
+	}
 	pr := &d.Pricing
 	if pr.Currency == "" {
 		pr.Currency = "CNY"
@@ -911,6 +923,7 @@ func (c *Config) validate() error {
 		switch g.Type {
 		case "pii", "keyword", "regex", "webhook":
 		case "aliyun_text_moderation", "tencent_text_moderation", "presidio", "openai_moderation":
+		case "tool_permission", "block_code_execution":
 		default:
 			return fmt.Errorf("guardrail %s: 不支持的 type %q", g.Name, g.Type)
 		}
@@ -924,6 +937,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("logging.metrics_max_series 必须在 1 到 %d 之间 (0 或留空 = 默认 %d)", MaxMetricsMaxSeries, DefaultMetricsMaxSeries)
 	}
 	if err := c.validateAutoRouters(); err != nil {
+		return err
+	}
+	if err := c.validateDataPlane(); err != nil { // realtime, pass-through / Google-native switches
 		return err
 	}
 	if err := c.validateExt(); err != nil { // otel, cache.semantic
