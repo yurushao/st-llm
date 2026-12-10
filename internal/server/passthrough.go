@@ -363,7 +363,9 @@ func (a *App) servePassthrough(st *state, pc *passCall) {
 	// A request that names no model (file, batch, cache, stored-response and listing APIs) acts on resources of
 	// the provider account as a whole: the gateway cannot tell which caller owns them, so only administrators
 	// may send one. (The gateway's own /v1/files and /v1/batches keep per-key ownership.)
-	if pc.model == "" && !st.id.IsMaster && st.id.Role != core.RoleAdmin {
+	// general.passthrough_account_resources widens that for deployments where one provider account serves one
+	// tenant; see passthrough_access.go.
+	if pc.model == "" && !st.passAccountResourcesAllowed() {
 		st.fail(core.ErrForbidden(core.CodePermissionDenied, "未指定模型的直通请求 (文件、批处理、缓存、列表等账号级资源) 仅限管理员密钥 (model-less pass-through requests require an admin key)"))
 		return
 	}
@@ -386,6 +388,7 @@ func (a *App) servePassthrough(st *state, pc *passCall) {
 
 	// Input guardrails: blocking ones block; masking ones rewrite the text fields of the vendor body (the body
 	// is then re-serialized, otherwise it is forwarded byte for byte).
+	st.gr.noRewrite = true // the vendor body is forwarded as received: a disallowed tool is refused, never stripped
 	if pc.body != nil {
 		var masked map[string]any
 		okGuard := st.applyInputGuardrails(func(fn func(string) string) {
@@ -401,8 +404,8 @@ func (a *App) servePassthrough(st *state, pc *passCall) {
 				pc.body, pc.raw = masked, b
 			}
 		}
-	} else {
-		st.guards = st.a.guard.Load().Select(st.id.Guardrails)
+	} else if !st.selectGuards() {
+		return
 	}
 	st.est = int64(len(pc.raw) / 4)
 	if !st.rateLimit() {
@@ -593,7 +596,7 @@ func (st *state) relayVendorResponse(pc *passCall, resp *provider.PassResponse, 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	meter := newPassMeter(pc, ct, resp.Header)
 	var checker *guardrail.StreamChecker
-	outputGuard := st.guards.HasOutput() && pc.billable
+	outputGuard := (st.guards.HasOutput() || st.guards.HasToolOutput()) && pc.billable
 	h := st.w.Header()
 	copyVendorHeaders(h, resp.Header)
 
@@ -632,8 +635,17 @@ func (st *state) relayVendorResponse(pc *passCall, resp *provider.PassResponse, 
 		}
 		meter.Write(body)
 		meter.flush()
-		_, v := st.guards.CheckOutput(st.r.Context(), meter.text.String())
+		_, v := st.guards.CheckOutputRec(st.r.Context(), meter.text.String(), st.gr.rec)
 		st.noteVerdict(v)
+		// tool_permission on the tool calls of a non-streamed vendor body (a streamed one cannot be inspected
+		// here: on these routes the guardrail holds on the tools the request declares, see checkDeclaredTools).
+		if _, tv, okTools := st.checkResponseTools(body); !okTools || tv != nil {
+			if okTools { // "rewrite" cannot be applied to a vendor-format body: withhold it instead
+				st.noteToolBlock(tv)
+			}
+			v.Blocked, v.Guardrail = true, tv.Denied[0].Guardrail
+			v.Message = truncate(tv.Error(), 1500)
+		}
 		if v.Blocked || v.Masked > 0 { // masking a vendor-format body is not supported: withhold it instead
 			st.a.metrics.GuardrailEvent(v.Guardrail, "block")
 			for k := range h {
@@ -641,7 +653,8 @@ func (st *state) relayVendorResponse(pc *passCall, resp *provider.PassResponse, 
 					h.Del(k)
 				}
 			}
-			writeErr(st.w, st.r, core.NewError(http.StatusBadRequest, core.CodeContentPolicy, "模型输出触发了内容安全策略, 已被拦截"), st.format)
+			st.guardHeaders()
+			writeErr(st.w, st.r, core.NewError(http.StatusBadRequest, core.CodeContentPolicy, guardBlockMessage(v, "模型输出触发了内容安全策略, 已被拦截")), st.format)
 			finish(nil, true)
 			return
 		}

@@ -312,7 +312,7 @@ func (op *mcpReadOp) admit(ctx context.Context) *mcpCallErr {
 		}
 		op.ticket = t
 	}
-	op.guards = a.guard.Load().Select(op.c.id.Guardrails)
+	op.guards = a.guardsFor(op.c.id)
 	return nil
 }
 

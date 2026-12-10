@@ -639,7 +639,7 @@ func (st *state) helperLimit(ctx context.Context) (ratelimit.Ticket, error) {
 // helperText applies the caller's input guardrails to text that is about to leave the gateway in a helper
 // call: what a guardrail masks for the model must be masked for the embedding / classifier model too.
 func (st *state) helperText(ctx context.Context, text string) (string, error) {
-	guards := st.a.guard.Load().Select(st.id.Guardrails)
+	guards := st.a.guardsFor(st.id)
 	if !guards.HasInput() {
 		return text, nil
 	}

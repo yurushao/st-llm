@@ -15,6 +15,7 @@ var callTypes = map[string]string{
 	core.EndpointChat: "acompletion", core.EndpointMessages: "anthropic_messages", core.EndpointCompletions: "atext_completion",
 	core.EndpointEmbeddings: "aembedding", core.EndpointImages: "aimage_generation", core.EndpointRerank: "arerank",
 	core.EndpointSpeech: "aspeech", core.EndpointTranscription: "atranscription", core.EndpointResponses: "aresponses",
+	core.EndpointImageEdits: "aimage_edit",
 }
 
 // spendLogView renders one request record with both the native field names (used by the console) and the
@@ -50,6 +51,13 @@ func spendLogView(l *core.SpendLog) map[string]any {
 		meta["error_information"] = map[string]any{
 			"error_code": strconv.Itoa(l.HTTPStatus), "error_class": l.ErrorCode, "error_message": l.ErrorMessage,
 		}
+	}
+	if l.CostBreakdown != nil { // where LiteLLM keeps it (metadata.cost_breakdown); also at the top level as cost_breakdown
+		meta["cost_breakdown"] = l.CostBreakdown
+	}
+	if len(l.GuardrailInfo) > 0 { // LiteLLM's metadata.guardrail_information (and applied_guardrails: the names)
+		meta["guardrail_information"] = l.GuardrailInfo
+		meta["applied_guardrails"] = guardInfoNames(l.GuardrailInfo)
 	}
 	tags := l.Tags
 	if tags == nil {

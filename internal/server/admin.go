@@ -413,6 +413,10 @@ func (a *App) keyGenerate(w http.ResponseWriter, r *http.Request, id *auth.Ident
 	if err := a.applyKeyPatch(r.Context(), p, k, id); err != nil {
 		return err
 	}
+	guardCtl, err := applyGuardControls(id, "key", p, nil, &k.Metadata) // global administrators only
+	if err != nil {
+		return err
+	}
 	var plain string
 	if err := pget(p, "key", &plain); err != nil {
 		return err
@@ -434,6 +438,7 @@ func (a *App) keyGenerate(w http.ResponseWriter, r *http.Request, id *auth.Ident
 	}
 	a.auth.Invalidate("key", k.Hash)
 	a.audit(r, id, "key.generate", "key", k.Hash, map[string]any{"alias": k.Alias, "team_id": k.TeamID, "user_id": k.UserID, "role": k.Role, "project_id": k.ProjectID})
+	a.auditGuardControls(r, id, "key", k.Hash, guardCtl, k.Metadata)
 	out := keyView(k)
 	out["key"] = plain
 	writeJSON(w, 200, out)
@@ -465,7 +470,12 @@ func (a *App) updateKey(r *http.Request, id *auth.Identity, p patch) (*core.KeyR
 	if k.Role != core.RoleUser && k.Role != "" && !id.IsMaster {
 		return nil, core.ErrForbidden(core.CodePermissionDenied, "只有主密钥可以修改管理角色的密钥")
 	}
+	metaBefore := shallowCopy(k.Metadata) // a snapshot: the patch is decoded into the same map
 	if err := a.applyKeyPatch(r.Context(), p, k, id); err != nil {
+		return nil, err
+	}
+	guardCtl, err := applyGuardControls(id, "key", p, metaBefore, &k.Metadata) // global administrators only
+	if err != nil {
 		return nil, err
 	}
 	if p.has("budget_limits") {
@@ -484,6 +494,7 @@ func (a *App) updateKey(r *http.Request, id *auth.Identity, p patch) (*core.KeyR
 		}
 	}
 	a.audit(r, id, "key.update", "key", hash, map[string]any{"fields": patchKeys(fields)})
+	a.auditGuardControls(r, id, "key", hash, guardCtl, k.Metadata)
 	return k, nil
 }
 
@@ -861,6 +872,10 @@ func (a *App) teamNew(w http.ResponseWriter, r *http.Request, id *auth.Identity)
 	if err := a.applyTeamPatch(p, t); err != nil {
 		return err
 	}
+	guardCtl, err := applyGuardControls(id, "team", p, nil, &t.Metadata) // global administrators only
+	if err != nil {
+		return err
+	}
 	members, err := initialMembers(p)
 	if err != nil {
 		return err
@@ -878,6 +893,7 @@ func (a *App) teamNew(w http.ResponseWriter, r *http.Request, id *auth.Identity)
 		return err
 	}
 	a.audit(r, id, "team.new", "team", t.ID, map[string]any{"alias": t.Alias, "members": len(members)})
+	a.auditGuardControls(r, id, "team", t.ID, guardCtl, t.Metadata)
 	writeJSON(w, 200, teamView(t))
 	return nil
 }
@@ -895,7 +911,12 @@ func (a *App) teamUpdate(w http.ResponseWriter, r *http.Request, id *auth.Identi
 	if err != nil {
 		return err
 	}
+	metaBefore := shallowCopy(t.Metadata) // a snapshot: the patch is decoded into the same map
 	if err := a.applyTeamPatch(p, t); err != nil {
+		return err
+	}
+	guardCtl, err := applyGuardControls(id, "team", p, metaBefore, &t.Metadata) // global administrators only
+	if err != nil {
 		return err
 	}
 	if err := a.applyTeamOrg(r.Context(), p, t, id); err != nil {
@@ -911,6 +932,7 @@ func (a *App) teamUpdate(w http.ResponseWriter, r *http.Request, id *auth.Identi
 	}
 	a.auth.Invalidate("team", tid)
 	a.audit(r, id, "team.update", "team", tid, map[string]any{"fields": patchKeys(p)})
+	a.auditGuardControls(r, id, "team", tid, guardCtl, t.Metadata)
 	tv := teamView(t)
 	tv["data"] = teamView(t) // LiteLLM nests the updated team under "data"
 	writeJSON(w, 200, tv)

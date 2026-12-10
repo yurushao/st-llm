@@ -82,6 +82,7 @@ type App struct {
 	otelSink *observe.OTelSink        // the `otel:` exporter (nil = off)
 	sem      cache.SemanticIndex      // semantic cache index (nil = off); see semantic.go
 	guardReg guardrailRegistry        // guardrails registered at runtime (/guardrails); see guardrails_admin.go
+	rt       realtimeState            // live Realtime API sessions; see realtime.go
 
 	httpSrv  *http.Server
 	bg       sync.WaitGroup
@@ -482,6 +483,7 @@ func (a *App) Serve() error {
 // Shutdown drains in-flight requests (including streams) then flushes billing records.
 func (a *App) Shutdown(ctx context.Context) error {
 	a.draining.Store(true)
+	a.shutdownRealtime(ctx) // hijacked WebSocket sessions are not http.Server's to drain; see realtime.go
 	var first error
 	if a.httpSrv != nil {
 		if err := a.httpSrv.Shutdown(ctx); err != nil {
@@ -567,6 +569,7 @@ func (a *App) Handler() http.Handler {
 	llm("/completions", a.handleGeneric(core.EndpointCompletions))
 	llm("/embeddings", a.handleGeneric(core.EndpointEmbeddings))
 	llm("/images/generations", a.handleGeneric(core.EndpointImages))
+	llm("/images/edits", a.handleImageEdit) // multipart; see images_edit.go
 	llm("/rerank", a.handleGeneric(core.EndpointRerank))
 	llm("/audio/speech", a.handleGeneric(core.EndpointSpeech))
 	llm("/audio/transcriptions", a.handleGeneric(core.EndpointTranscription))
@@ -575,9 +578,11 @@ func (a *App) Handler() http.Handler {
 	// Azure OpenAI SDK shape: /openai/deployments/{model}/chat/completions
 	mux.HandleFunc("POST /openai/deployments/{deployment}/chat/completions", a.handleChat(core.FormatOpenAI))
 	mux.HandleFunc("POST /openai/deployments/{deployment}/embeddings", a.handleGeneric(core.EndpointEmbeddings))
-	a.registerExtensions(mux)  // /responses, /files, /batches
-	a.registerPassthrough(mux) // vendor pass-through: /gemini, /vertex_ai, /bedrock, /anthropic, /openai, /azure (passthrough.go)
-	a.registerMCP(mux)         // /mcp, /mcp-rest, /v1/mcp/* (MCP gateway)
+	a.registerExtensions(mux)   // /responses, /files, /batches
+	a.registerPassthrough(mux)  // vendor pass-through: /gemini, /vertex_ai, /bedrock, /anthropic, /openai, /azure (passthrough.go)
+	a.registerGoogleNative(mux) // Gemini API shape at the root: /v1beta/models/{model}:generateContent ... (google_native.go)
+	a.registerRealtime(mux)     // OpenAI Realtime API: /v1/realtime (WebSocket), client_secrets, calls (realtime.go)
+	a.registerMCP(mux)          // /mcp, /mcp-rest, /v1/mcp/* (MCP gateway)
 
 	// health
 	mux.HandleFunc("GET /health/liveliness", a.handleLive)

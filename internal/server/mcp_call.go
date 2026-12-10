@@ -419,7 +419,7 @@ func (g *mcpGateway) callTool(ctx context.Context, c *mcpCaller, public string, 
 		}
 	}
 
-	guards := a.guard.Load().Select(c.id.Guardrails)
+	guards := a.guardsFor(c.id)
 	note := func(v guardrail.Verdict) {
 		if v.Masked > 0 {
 			a.metrics.GuardrailEvent("mask", "mask")
@@ -441,6 +441,28 @@ func (g *mcpGateway) callTool(ctx context.Context, c *mcpCaller, public string, 
 		}
 		log.Status = "blocked"
 		return &mcpCallErr{kind: "blocked", err: core.NewError(http.StatusBadRequest, core.CodeContentPolicy, msg)}
+	}
+	// tool_permission: an MCP tools/call is a tool call. The tool is judged under its public name
+	// ("<server>-<tool>") with the arguments as the caller sent them; a deny rule for its bare name or for its
+	// server refuses it too. A guardrail of either stage applies, and "rewrite" has nothing to rewrite here —
+	// the call is refused.
+	if guards.HasToolAny() {
+		ref := guardrail.ToolRef{Name: public, Type: "mcp", IsCall: true, Args: string(bytes.TrimSpace(rawArgs)),
+			Alt: []string{s.rec.Alias + mcpToolSeparator + tool}, DenyAlt: []string{tool, s.rec.Alias}}
+		if ref.Args == "" || ref.Args == "null" {
+			ref.Args = "{}"
+		}
+		if tv := guards.CheckToolsAnyStage([]guardrail.ToolRef{ref}); !tv.Allowed() {
+			d := tv.Denied[0]
+			a.metrics.GuardrailEvent(d.Guardrail, "block")
+			a.alerter.Notify(core.Alert{
+				Type: "guardrail", Level: "warn", Title: "工具权限护栏拦截了一次 MCP 工具调用",
+				Body:      fmt.Sprintf("护栏: %s\n规则: %s\n密钥: %s\n工具: %s", d.Guardrail, d.RuleID, c.id.KeyAlias, public),
+				DedupeKey: "guardrail:" + d.Guardrail + ":" + c.id.KeyHash,
+			})
+			log.Status = "blocked"
+			return finish(nil, &mcpCallErr{kind: "blocked", err: toolDeniedError(&tv)})
+		}
 	}
 	if guards.HasInput() && !cfg.MCP.SkipArgumentGuardrails {
 		var verdicts []guardrail.Verdict
