@@ -314,6 +314,9 @@ func (r *Router) runGroup(ctx context.Context, snap *snapshot, g *group, model s
 		}
 		*attempts++
 		upstream := g.upstreamModel(e.dep, model)
+		if req.OnAttempt != nil {
+			req.OnAttempt()
+		}
 		start := r.now()
 		err := fn(ctx, e.dep, upstream)
 		end := r.now()

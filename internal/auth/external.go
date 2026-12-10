@@ -246,6 +246,7 @@ func (id *Identity) bindTeam(t extTeam) {
 	id.Aliases = t.te.rec.ModelAliases
 	id.TeamID = t.te.rec.ID
 	id.TeamModels = t.te.rec.Models
+	id.TeamMetadata = t.te.rec.Metadata
 	id.TeamRPM, id.TeamTPM = t.te.rec.RPM, t.te.rec.TPM
 	id.CNOnly = id.ext.baseCNOnly || t.te.rec.CNOnly
 }

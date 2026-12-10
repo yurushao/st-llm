@@ -94,10 +94,13 @@ type Identity struct {
 	core.Principal
 	KeyModels  []string
 	TeamModels []string
-	TeamRole   string    // the key owner's role in the key's team ("" when not a member); see identity.go
-	EndUser    string    // customer the request is attributed to, set by AttachEndUser
-	RegionOnly string    // when set, only deployments of exactly this region may serve (customer region restriction)
-	budgets    []*budget // key, team, user (those that exist)
+	// TeamMetadata is the metadata of the bound team (nil without a team): read-only, shared with the
+	// cache. The data plane reads the guardrail controls from it (guardrails, disable_global_guardrails).
+	TeamMetadata map[string]any
+	TeamRole     string    // the key owner's role in the key's team ("" when not a member); see identity.go
+	EndUser      string    // customer the request is attributed to, set by AttachEndUser
+	RegionOnly   string    // when set, only deployments of exactly this region may serve (customer region restriction)
+	budgets      []*budget // key, team, user (those that exist)
 	// modelBudgets are the key's per-model limits, enforced by CheckModelBudget (identity.go).
 	modelBudgets map[string]core.ModelBudget
 	ext          *externalState // set only for identities built by IdentityFor (JWT/OIDC); see external.go
@@ -284,7 +287,12 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 			return id, err
 		}
 	}
-	hash := s.suite.HashKey(token)
+	return s.identityForKeyHash(ctx, s.suite.HashKey(token), clientIP)
+}
+
+// identityForKeyHash builds the identity of a stored virtual key from its hash, applying every check a
+// presented key goes through: blocked, expired, IP allow-list, team / organization / project / owner state.
+func (s *Service) identityForKeyHash(ctx context.Context, hash, clientIP string) (*Identity, error) {
 	ke, err := s.loadKey(ctx, hash)
 	if err != nil {
 		return nil, err
@@ -322,6 +330,7 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 				return nil, core.ErrForbidden(core.CodeKeyBlocked, "该 API Key 所属团队已被禁用")
 			}
 			id.TeamModels = te.rec.Models
+			id.TeamMetadata = te.rec.Metadata
 			id.TeamRPM, id.TeamTPM = te.rec.RPM, te.rec.TPM
 			id.CNOnly = id.CNOnly || te.rec.CNOnly
 			id.budgets = append(id.budgets, all(te.bud, te.wins)...)
