@@ -74,10 +74,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .nav a[aria-current="page"] { background: var(--side-active); color: var(--side-ink-strong); font-weight: 600; }
 .nav a[aria-current="page"]::before { content: ""; position: absolute; left: -8px; top: 7px; bottom: 7px; width: 3px; background: var(--side-mark); border-radius: 0 2px 2px 0; }
 .nav a:focus-visible { outline-color: var(--side-mark); }
-.nav .sep { height: 1px; background: var(--side-line); margin: 8px 10px; }
+.nav-h { font-size: 11px; letter-spacing: .1em; color: var(--side-ink); opacity: .62; padding: 12px 10px 4px; }
 .ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .side-foot { padding: 12px 18px 14px; border-top: 1px solid var(--side-line); font-size: 12px; display: grid; gap: 4px; }
-.side-foot .row { display: flex; align-items: center; gap: 7px; }
+.side-foot .row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.side-who { display: grid; gap: 1px; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--side-line); min-width: 0; }
+.side-who:last-child { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
+.side-who b { color: var(--side-ink-strong); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok-fill); flex: none; }
 .dot.bad { background: var(--bad-fill); border-radius: 1px; }
 .dot.warn { background: var(--warn-fill); border-radius: 1px; transform: rotate(45deg); }
@@ -146,6 +149,8 @@ textarea.in { height: auto; padding: 7px 10px; resize: vertical; line-height: 1.
 .badge.bad::before { border-radius: 1px; }
 .badge.accent { background: var(--accent-soft); color: var(--accent-text); }
 .badge.line { background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.chip.ag { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent); }
+.chip.wide { max-width: 260px; }
 .chip { display: inline-block; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; padding: 1px 6px; border-radius: 3px; background: var(--surface-3); color: var(--ink-2); font: 12px/1.5 var(--mono); margin: 1px 4px 1px 0; }
 
 /* ---------- tables ---------- */
@@ -245,6 +250,12 @@ table.t { width: 100%; border-collapse: collapse; }
 .pick { border: 1px solid var(--line-strong); border-radius: 5px; max-height: 148px; overflow-y: auto; padding: 6px 10px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
 .pick .check { min-width: 0; } .pick .check span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
 .pick-empty { grid-column: 1 / -1; color: var(--ink-3); }
+.pick-h { grid-column: 1 / -1; font-size: 12px; color: var(--accent-text); padding-top: 6px; margin-top: 2px; border-top: 1px dashed var(--line-strong); }
+.pick .check.ag span { color: var(--accent-text); font-weight: 600; }
+.mb { display: grid; gap: 6px; }
+.mb-row { display: grid; grid-template-columns: minmax(0, 1fr) 112px 150px auto; gap: 6px; align-items: center; }
+.sec-h { display: flex; align-items: center; gap: 10px; }
+.sec-h > span:first-child { flex: 1; }
 .inline { display: flex; gap: 8px; }
 .secret { font: 13px/1.5 var(--mono); background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: 5px; padding: 10px 12px; overflow-wrap: anywhere; user-select: all; }
 .callout { border-radius: 5px; padding: 9px 12px; background: var(--warn-soft); color: var(--warn); margin-top: 12px; }
@@ -274,6 +285,9 @@ pre.code.nowrap { white-space: pre; overflow-wrap: normal; }
 .login-form .btn { height: 38px; }
 .login-form .in { height: 38px; font-family: var(--mono); }
 .login-err { color: var(--bad); min-height: 20px; }
+.login-or { display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 12px; }
+.login-or::before, .login-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+a.btn:hover { text-decoration: none; }
 .login-theme { position: absolute; top: 16px; right: 16px; }
 
 @media (max-width: 1180px) {
@@ -290,7 +304,7 @@ pre.code.nowrap { white-space: pre; overflow-wrap: normal; }
   .nav { flex-direction: row; overflow-x: auto; padding: 6px 8px; }
   .nav a { white-space: nowrap; }
   .nav a[aria-current="page"]::before { left: 10px; right: 10px; top: auto; bottom: 0; width: auto; height: 2px; }
-  .nav .sep, .side-foot { display: none; }
+  .nav-h, .side-foot { display: none; }
   .top { padding: 0 16px; position: static; }
   .page { padding: 16px; }
   .cols-3, .cols-2 { grid-template-columns: minmax(0, 1fr); }
@@ -303,6 +317,7 @@ pre.code.nowrap { white-space: pre; overflow-wrap: normal; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi { border-right: 1px solid var(--line) !important; border-bottom: 1px solid var(--line); }
   .form { grid-template-columns: minmax(0, 1fr); }
+  .mb-row { grid-template-columns: minmax(0, 1fr) 90px; }
   .kv { grid-template-columns: minmax(0, 1fr); gap: 2px; } .kv dd { margin-bottom: 8px; }
   .top .hide-s { display: none; }
 }
@@ -376,6 +391,9 @@ const ICONS = {
   refresh: ['M13.500 8a5.500 5.500 0 1 1-1.600-3.900', 'M13.500 2.500v3h-3'],
   copy: ['M5.500 5.500h8v8h-8z', 'M10.500 5.500v-3h-8v8h3'],
   pulse: ['M1.500 8h3l2-5 3 10 2-5h3'],
+  customers: ['M2.500 14V3h7v11', 'M9.500 7h4v7', 'M1.500 14h13', 'M5 6h2M5 9h2M5 12h2'],
+  budgets: ['M2 5h11.500v8.500H2z', 'M2 5l8-2.500V5', 'M10.500 9.250h3'],
+  groups: ['M2 2.500h5v4H2zM9 2.500h5v4H9zM5.500 10h5v4h-5z', 'M4.500 6.500v1.750h7V6.500M8 8.250V10'],
 };
 function icon(name) {
   return sv('svg', { class: 'ico', viewBox: '0 0 16 16', 'aria-hidden': 'true' }, (ICONS[name] || []).map(d => sv('path', { d })));
@@ -447,23 +465,38 @@ function fmtSpan(s) {
   return m ? '每 ' + m[1] + ' ' + SPAN_UNITS[m[2]] : s;
 }
 const REGION = { cn: '境内', global: '境外', private: '私有' };
-const ROLE = { master: '主密钥', admin: '管理员', viewer: '只读', user: '普通' };
+const ROLE = { master: '主密钥', admin: '管理员', viewer: '只读', user: '普通', team_admin: '团队管理员' };
+const TEAM_ROLE = { admin: '团队管理员', user: '成员' };
+const USER_ROLE = { proxy_admin: '全局管理员', proxy_admin_viewer: '全局只读', internal_user: '内部用户', internal_user_viewer: '内部只读用户' };
+const TA_FIELD = { team_alias: '团队名称', rpm_limit: 'RPM', tpm_limit: 'TPM', max_budget: '预算上限', raise_max_budget: '允许提高预算上限', budget_duration: '预算周期', metadata: '元数据' };
+const CUST_REGION = { cn: '境内与私有部署', private: '仅私有部署' };
 const MODE = { chat: '对话', completion: '补全', embedding: '向量', image: '图像', rerank: '重排', audio: '语音' };
-const LOG_STATUS = { success: ['成功', 'ok'], failure: ['失败', 'bad'], blocked: ['已拦截', 'warn'] };
+const LOG_STATUS = { success: ['成功', 'ok'], failure: ['失败', 'bad'], blocked: ['已拦截', 'warn'], cancelled: ['已取消', ''] };
 const ACTIONS = {
-  'key.generate': '创建密钥', 'key.update': '修改密钥', 'key.delete': '删除密钥', 'key.regenerate': '轮换密钥', 'key.block': '禁用密钥', 'key.unblock': '启用密钥',
-  'team.new': '创建团队', 'team.update': '修改团队', 'team.delete': '删除团队',
-  'user.new': '创建用户', 'user.update': '修改用户', 'user.delete': '删除用户',
+  'key.generate': '创建密钥', 'key.update': '修改密钥', 'key.delete': '删除密钥', 'key.regenerate': '轮换密钥', 'key.block': '禁用密钥', 'key.unblock': '启用密钥', 'key.reset_spend': '清零密钥已用额度',
+  'team.new': '创建团队', 'team.update': '修改团队', 'team.delete': '删除团队', 'team.block': '禁用团队', 'team.unblock': '启用团队', 'team.reset_spend': '清零团队已用额度',
+  'team.member_add': '添加团队成员', 'team.member_update': '修改团队成员', 'team.member_delete': '移除团队成员',
+  'user.new': '创建用户', 'user.update': '修改用户', 'user.delete': '删除用户', 'user.reset_spend': '清零用户已用额度',
+  'access_group.new': '创建访问组', 'access_group.update': '修改访问组', 'access_group.delete': '删除访问组',
+  'customer.new': '创建客户', 'customer.update': '修改客户', 'customer.delete': '删除客户', 'customer.block': '禁用客户', 'customer.unblock': '启用客户',
+  'budget.new': '创建预算模板', 'budget.update': '修改预算模板', 'budget.delete': '删除预算模板',
   'model.new': '添加模型', 'model.update': '修改模型', 'model.delete': '删除模型', 'config.reload': '重载配置',
+  'settings.update': '修改系统设置', 'sso.login': '企业账号登录',
 };
 function shortHash(s) { s = String(s || ''); return s.length > 14 ? s.slice(0, 12) + '…' : s; }
 function badge(text, cls) { return h('span', { class: 'badge ' + (cls || '') }, text); }
+// LiteLLM-shaped rows report some booleans as the strings "True" / "False".
+function isTrue(v) { return v === true || v === 'True' || v === 'true' || v === 1; }
 function regionBadge(r) { return h('span', { class: 'badge plain ' + (r === 'cn' ? 'accent' : r === 'global' ? 'line' : '') }, REGION[r] || r || '—'); }
 
 // ---------- state / api ----------
 const SS_KEY = 'stllm_admin_key';
 const BASE = location.pathname.replace(/\/ui(\/.*)?$/, '');
-const S = { key: null, status: null, role: '', canWrite: false, isMaster: false };
+const SS_TEAM = 'stllm_ta_team';
+// ta: set when the caller is a team administrator only: { team, info, access, multi }
+const S = { key: null, status: null, role: '', canWrite: false, isMaster: false, ta: null, who: '', whoSub: '' };
+const isSSO = k => /^stsso1\./.test(k || '');
+function msg401(k) { return isSSO(k) ? '会话已过期，请重新登录' : '登录已失效，请重新输入管理密钥'; }
 try { S.key = sessionStorage.getItem(SS_KEY); } catch (e) {}
 
 function qs(o) {
@@ -487,13 +520,14 @@ async function api(method, path, body, opt) {
     const msg = (data && data.error && typeof data.error.message === 'string' && data.error.message) || ('请求失败 (HTTP ' + res.status + ')');
     const err = new Error(msg);
     err.status = res.status;
-    if (res.status === 401 && !(opt && opt.login)) { err.auth = true; logout('登录已失效，请重新输入管理密钥'); }
+    if (res.status === 401 && !(opt && opt.login)) { err.auth = true; logout(msg401(S.key)); }
     throw err;
   }
   return data;
 }
 const GET = (p, q) => api('GET', p + qs(q || {}));
 const POST = (p, b) => api('POST', p, b || {});
+const canKeys = () => S.canWrite || !!S.ta; // team administrators manage the keys and members of their team
 
 function toast(msg, isErr) {
   const box = document.getElementById('toasts');
@@ -641,21 +675,55 @@ function jsonVal(el, label) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(label + ' 必须是 JSON 对象');
   return o;
 }
-// models multi-select: known groups as checkboxes + free text for wildcards
-function modelPicker(groups, selected) {
+// models multi-select: known groups as checkboxes + free text for wildcards; access groups (a name that
+// grants every model in the group) are listed apart so they cannot be mistaken for a model.
+function modelPicker(groups, selected, agroups, noFree) {
   const set = new Set(selected || []);
-  const all = [...new Set([...(groups || []), ...set])];
+  const ag = agroups || [];
+  const agNames = ag.map(g => g.access_group);
+  const all = [...new Set([...(groups || []), ...set])].filter(m => !agNames.includes(m));
   const box = h('div', { class: 'pick' });
+  const pickBox = (m, cls, title) => { const c = checkbox(m, set.has(m), { onchange: e => { e.target.checked ? set.add(m) : set.delete(m); } }); if (cls) c.classList.add(cls); if (title) c.title = title; return c; };
   function paint() {
-    mount(box, all.length ? all.map(m => checkbox(m, set.has(m), { onchange: e => { e.target.checked ? set.add(m) : set.delete(m); } }))
-      : h('div', { class: 'pick-empty' }, '尚未配置模型，可在下方手动输入'));
+    mount(box, all.length ? all.map(m => pickBox(m)) : h('div', { class: 'pick-empty' }, noFree ? '尚未配置模型' : '尚未配置模型，可在下方手动输入'),
+      ag.length ? [h('div', { class: 'pick-h' }, '访问组（勾选后授予组内全部模型）'), ag.map(g => pickBox(g.access_group, 'ag', '访问组，包含：' + (g.model_names || []).join('、')))] : null);
   }
   const add = inp({ placeholder: '手动添加，支持通配符，如 qwen-*', 'aria-label': '手动添加模型或通配符' });
-  const doAdd = () => { listVal(add).forEach(m => { if (!all.includes(m)) all.push(m); set.add(m); }); add.value = ''; paint(); };
+  const doAdd = () => { listVal(add).forEach(m => { if (!all.includes(m) && !agNames.includes(m)) all.push(m); set.add(m); }); add.value = ''; paint(); };
   add.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } });
   paint();
-  const el = h('div', { style: 'display:grid;gap:6px' }, box, h('div', { class: 'inline' }, add, h('button', { class: 'btn', type: 'button', onclick: doAdd }, '添加')));
-  return { el, get: () => { doAdd(); return all.filter(m => set.has(m)); } };
+  const el = h('div', { style: 'display:grid;gap:6px' }, box, noFree ? null : h('div', { class: 'inline' }, add, h('button', { class: 'btn', type: 'button', onclick: doAdd }, '添加')));
+  return { el, get: () => { if (!noFree) doAdd(); return all.concat(agNames).filter(m => set.has(m)); } };
+}
+// per-model budgets of a key: model -> { budget_limit, time_period }
+function modelBudgetEditor(groups, value) {
+  const rows = [];
+  const dl = h('datalist', { id: 'dl' + (++uid) }, (groups || []).map(g => h('option', { value: g })));
+  const list = h('div', { class: 'mb' });
+  const empty = h('div', { class: 'hint' }, '未设置。按模型限制这把密钥的花费，与密钥总预算同时生效。');
+  function addRow(m, v) {
+    v = v || {};
+    const r = { model: inp({ value: m || '', list: dl.id, placeholder: '模型名称', 'aria-label': '模型' }),
+      limit: num({ value: v.budget_limit == null ? '' : v.budget_limit, step: 'any', placeholder: '上限 ¥', 'aria-label': '预算上限（元）' }), period: budgetDurationSel(v.time_period) };
+    r.period.setAttribute('aria-label', '预算周期');
+    r.el = h('div', { class: 'mb-row' }, r.model, r.limit, r.period, h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': '移除这一行', title: '移除', onclick: () => { rows.splice(rows.indexOf(r), 1); r.el.remove(); empty.hidden = rows.length > 0; } }, icon('close')));
+    rows.push(r); list.appendChild(r.el); empty.hidden = true;
+    return r;
+  }
+  Object.keys(value || {}).sort().forEach(m => addRow(m, value[m]));
+  const el = h('div', { style: 'display:grid;gap:6px' }, list, empty, dl, h('div', null, h('button', { class: 'btn sm', type: 'button', onclick: () => addRow().model.focus() }, icon('plus'), '添加模型预算')));
+  return { el, get: () => {
+    const out = {};
+    for (const r of rows) {
+      const m = r.model.value.trim(), v = numVal(r.limit);
+      if (!m && v == null) continue;
+      if (!m) throw new Error('按模型预算：请填写模型名称');
+      if (v == null || !(v >= 0)) throw new Error('按模型预算：请为 ' + m + ' 填写非负的预算上限');
+      if (out[m]) throw new Error('按模型预算：模型 ' + m + ' 重复');
+      out[m] = { budget_limit: v, time_period: r.period.value };
+    }
+    return out;
+  } };
 }
 function budgetDurationSel(cur) {
   const opts = [['', '不重置（一次性预算）'], ['1d', '每日'], ['7d', '每周'], ['1mo', '每月']];
@@ -776,9 +844,10 @@ function budgetCell(spend, max, duration) {
     h('span', { class: 'num' }, fmtCNY(spend), h('span', { class: 'muted' }, ' / ' + fmtCNY(max).replace(/\.00$/, '') + (duration ? ' ' + fmtSpan(duration) : ''))),
     h('div', { class: 'meter-track', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(Math.min(1, ratio) * 100)), 'aria-label': '预算使用' }, fill));
 }
+function modelChip(m) { return h('span', { class: 'chip' + (AG.has(m) ? ' ag' : ''), title: AG.has(m) ? '访问组：' + m : m }, m); }
 function modelsCell(models) {
   if (!models || !models.length) return h('span', { class: 'muted' }, '全部模型');
-  return [models.slice(0, 2).map(m => h('span', { class: 'chip', title: m }, m)), models.length > 2 ? h('span', { class: 'muted nowrap', title: models.join('\n') }, '+' + (models.length - 2)) : null];
+  return [models.slice(0, 2).map(modelChip), models.length > 2 ? h('span', { class: 'muted nowrap', title: models.join('\n') }, '+' + (models.length - 2)) : null];
 }
 function limitCell(rpm, tpm) {
   if (!rpm && !tpm) return h('span', { class: 'muted' }, '不限');
@@ -786,28 +855,48 @@ function limitCell(rpm, tpm) {
 }
 
 // ---------- shared lookups ----------
-async function allTeams() { try { return ((await GET('/team/list', { limit: 1000 })) || {}).data || []; } catch (e) { if (e.auth) throw e; return []; } }
-async function allUsers() { try { return ((await GET('/user/list', { limit: 1000 })) || {}).data || []; } catch (e) { if (e.auth) throw e; return []; } }
-async function allKeys() { try { return ((await GET('/key/list', { limit: 1000 })) || {}).data || []; } catch (e) { if (e.auth) throw e; return []; } }
+// A team administrator cannot reach the global list routes: its lookups are answered from its own team.
+async function allTeams() { if (S.ta) return S.ta.info ? [S.ta.info] : []; try { return ((await GET('/team/list', { limit: 1000 })) || {}).data || []; } catch (e) { if (e.auth) throw e; return []; } }
+async function allUsers() { if (S.ta) return []; try { return ((await GET('/user/list', { limit: 1000 })) || {}).data || []; } catch (e) { if (e.auth) throw e; return []; } }
+async function allKeys() { try { return ((await GET('/key/list', { limit: 1000, team_id: S.ta ? S.ta.team : '' })) || {}).data || []; } catch (e) { if (e.auth) throw e; return []; } }
 async function modelGroups() {
-  try { return [...new Set((((await GET('/model/info')) || {}).data || []).map(m => m.model_name))]; }
+  try {
+    if (S.ta) {
+      const tm = (S.ta.info && S.ta.info.models) || [];
+      return tm.length ? tm : ((((await GET('/v1/models')) || {}).data || []).map(m => m.id));
+    }
+    return [...new Set((((await GET('/model/info')) || {}).data || []).map(m => m.model_name))];
+  }
   catch (e) { if (e.auth) throw e; return []; }
 }
+const AG = new Set(); // known access-group names, to tell them apart from model names wherever models are shown
+async function accessGroups() {
+  if (S.ta) return [];
+  try { const l = ((await GET('/access_group/list')) || {}).access_groups || []; AG.clear(); l.forEach(g => AG.add(g.access_group)); return l; }
+  catch (e) { if (e.auth) throw e; return []; }
+}
+async function allBudgets() { try { return (await GET('/budget/list')) || []; } catch (e) { if (e.auth) throw e; return []; } }
 function teamName(teams, id) { const t = teams.find(x => x.team_id === id); return t && t.team_alias ? t.team_alias : id; }
 
 // =====================================================================
 // Pages
 // =====================================================================
+// sec: navigation section heading shown above the entry. ta: visible to a team administrator. taOnly: only to one.
 const PAGES = [
   { id: 'overview', title: '概览', icon: 'overview', render: pageOverview },
-  { id: 'keys', title: 'API 密钥', icon: 'keys', render: pageKeys },
+  { id: 'myteam', title: '我的团队', icon: 'teams', render: pageMyTeam, ta: true, taOnly: true },
+  { id: 'keys', title: 'API 密钥', icon: 'keys', render: pageKeys, sec: '访问与配额', ta: true },
   { id: 'teams', title: '团队', icon: 'teams', render: pageTeams },
   { id: 'users', title: '用户', icon: 'users', render: pageUsers },
-  { id: 'models', title: '模型', icon: 'models', render: pageModels, sep: true },
-  { id: 'logs', title: '调用日志', icon: 'logs', render: pageLogs, sep: true },
+  { id: 'customers', title: '终端客户', icon: 'customers', render: pageCustomers },
+  { id: 'budgets', title: '预算模板', icon: 'budgets', render: pageBudgets },
+  { id: 'models', title: '模型', icon: 'models', render: pageModels, sec: '模型' },
+  { id: 'groups', title: '模型访问组', icon: 'groups', render: pageGroups },
+  { id: 'logs', title: '调用日志', icon: 'logs', render: pageLogs, sec: '观测', ta: true },
   { id: 'audit', title: '审计日志', icon: 'audit', render: pageAudit },
-  { id: 'system', title: '系统', icon: 'system', render: pageSystem, sep: true },
+  { id: 'system', title: '系统', icon: 'system', render: pageSystem, sec: '系统' },
 ];
+const visiblePages = () => PAGES.filter(p => S.ta ? p.ta : !p.taOnly);
 
 // ---------- login ----------
 function renderLogin(message) {
@@ -815,16 +904,17 @@ function renderLogin(message) {
   const key = inp({ type: 'password', id: 'login-key', placeholder: 'sk-…', autocomplete: 'off', required: true });
   const err = h('div', { class: 'login-err', role: 'alert' }, message || '');
   const btn = h('button', { class: 'btn primary', type: 'submit' }, '登录');
+  const ssoBox = h('div', { hidden: true, style: 'display:grid;gap:14px' });
   const form = h('form', { class: 'login-form', onsubmit: async e => {
     e.preventDefault();
     const k = key.value.trim();
     if (!k) { err.textContent = '请输入管理密钥'; key.focus(); return; }
     btn.disabled = true; btn.textContent = '正在验证…'; err.textContent = '';
     try {
-      const st = await api('GET', '/admin/status', undefined, { key: k, login: true });
+      await signIn(k);
       S.key = k;
       try { sessionStorage.setItem(SS_KEY, k); } catch (x) {}
-      applyStatus(st);
+      identify();
       route();
     } catch (ex) {
       err.textContent = ex.status === 401 ? '密钥无效，请检查后重试' : ex.message;
@@ -833,10 +923,16 @@ function renderLogin(message) {
     }
   } },
     h('h1', null, '登录控制台'),
-    h('p', { class: 'sub' }, '使用主密钥，或具有管理员 / 只读角色的密钥登录。'),
+    h('p', { class: 'sub' }, '使用主密钥、具有管理员 / 只读角色的密钥，或团队管理员名下的密钥登录。'),
     h('div', { class: 'field' }, h('label', { for: 'login-key' }, '管理密钥'), key),
-    btn, err,
-    h('p', { class: 'sub' }, '密钥只保存在当前浏览器标签页的会话中，关闭标签页或退出登录后即清除。'));
+    btn, err, ssoBox,
+    h('p', { class: 'sub' }, '凭据只保存在当前浏览器标签页的会话中，关闭标签页或退出登录后即清除。'));
+  // Offer single sign-on only when the gateway says it is configured. The link target is fixed, never server-supplied.
+  api('GET', '/sso/config', undefined, { key: '-', login: true }).then(c => {
+    if (!c || c.enabled !== true || !ssoBox.isConnected) return;
+    mount(ssoBox, h('div', { class: 'login-or' }, '或'), h('a', { class: 'btn', id: 'sso-login', href: BASE + '/sso/login' }, '使用企业账号登录 (SSO)'));
+    ssoBox.hidden = false;
+  }).catch(() => {});
   mount(document.getElementById('app'), h('div', { class: 'login' },
     h('div', { class: 'login-side' },
       h('div', null, h('div', { class: 'brand-name' }, brandMark(), 'stllm'), h('p', null, '企业大模型统一接入网关：一套接口接入境内外与私有化模型，密钥、预算、限流与审计集中管理。')),
@@ -845,8 +941,9 @@ function renderLogin(message) {
   key.focus();
 }
 function logout(message) {
-  S.key = null; S.status = null; S.role = ''; S.canWrite = false; S.isMaster = false;
-  try { sessionStorage.removeItem(SS_KEY); } catch (e) {}
+  S.key = null; S.status = null; S.role = ''; S.canWrite = false; S.isMaster = false; S.ta = null; S.who = ''; S.whoSub = '';
+  AG.clear();
+  try { sessionStorage.removeItem(SS_KEY); sessionStorage.removeItem(SS_TEAM); } catch (e) {}
   renderLogin(message);
 }
 function applyStatus(st) {
@@ -854,6 +951,67 @@ function applyStatus(st) {
   S.role = S.status.role || '';
   S.isMaster = S.role === 'master';
   S.canWrite = S.isMaster || S.role === 'admin';
+  S.ta = null;
+}
+function applyTA(r, multi) {
+  const info = (r && r.team_info) || null;
+  S.status = { ta: true }; S.role = 'team_admin'; S.isMaster = false; S.canWrite = false;
+  S.ta = { team: info ? info.team_id : '', info, access: (info && info.caller_edit_access) || {}, multi: !!multi };
+}
+// Works out what the credential is. A global authority can read /admin/status. Anything else may still be a
+// team administrator, which the gateway reveals through /team/info (caller_edit_access); there is no route
+// listing the teams a caller administers, so an administrator of several teams has to name the team.
+async function signIn(key) {
+  const opt = { key, login: true };
+  let denied;
+  try { applyStatus(await api('GET', '/admin/status', undefined, opt)); return; }
+  catch (e) { if (e.status !== 403) throw e; denied = e; }
+  let stored = '';
+  try { stored = sessionStorage.getItem(SS_TEAM) || ''; } catch (e) {}
+  const tries = stored ? [stored, ''] : [''];
+  let r = null, multi = !!stored;
+  for (let i = 0; i < tries.length && !r; i++) {
+    try { r = await api('GET', '/team/info' + qs({ team_id: tries[i] }), undefined, opt); }
+    catch (e) {
+      if (e.status === 401) throw e;
+      if (e.status === 400 && tries[i] === '') { // administers several teams: try the team the key itself belongs to
+        multi = true;
+        try { const ki = await api('GET', '/key/info', undefined, opt); const t = ki && ki.info && ki.info.team_id; if (t && !tries.includes(t)) tries.push(t); }
+        catch (x) { if (x.status === 401) throw x; }
+      }
+    }
+  }
+  if (!r && !multi) throw denied;
+  applyTA(r, multi);
+}
+// Who is signed in, for the sidebar. /admin/status only reports the role, so the name comes from the session
+// token's own claims (SSO) or from the key's self-service /key/info.
+async function identify() {
+  const k = S.key;
+  S.who = ''; S.whoSub = '';
+  const st = S.status || {};
+  if (S.isMaster) S.who = '主密钥';
+  else if (isSSO(k)) {
+    try {
+      const c = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(k.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')), ch => ch.charCodeAt(0))));
+      S.who = String(c.email || c.sub || ''); S.whoSub = c.email && c.sub ? String(c.sub) : '';
+    } catch (e) {}
+    if (!S.who) S.who = '企业账号';
+  } else {
+    try {
+      const r = await api('GET', '/key/info', undefined, { key: k, login: true });
+      if (S.key !== k) return;
+      const i = (r && r.info) || {};
+      S.who = i.key_alias || i.key_name || ''; S.whoSub = i.user_id || '';
+    } catch (e) {}
+  }
+  paintWho();
+}
+function paintWho() {
+  const el = document.getElementById('who');
+  if (!el) return;
+  mount(el, h('b', { title: S.who || null }, S.who || '—'),
+    h('span', null, S.isMaster ? '全部管理权限' : (isSSO(S.key) ? '企业账号 · ' : '') + (ROLE[S.role] || S.role || '未知') + (S.whoSub ? ' · ' + S.whoSub : '')));
 }
 
 // ---------- shell + routing ----------
@@ -868,8 +1026,8 @@ function parseHash() {
 }
 function renderShell(page) {
   const st = S.status || {};
-  const nav = h('nav', { class: 'nav', 'aria-label': '主导航' }, PAGES.map(p => [
-    p.sep ? h('div', { class: 'sep', role: 'presentation' }) : null,
+  const nav = h('nav', { class: 'nav', 'aria-label': '主导航' }, visiblePages().map(p => [
+    p.sec && !S.ta ? h('div', { class: 'nav-h', role: 'presentation' }, p.sec) : null,
     h('a', { href: '#/' + p.id, 'aria-current': p.id === page.id ? 'page' : null }, icon(p.icon), p.title)]));
   const content = h('main', { class: 'page', id: 'page' });
   const shell = h('div', { class: 'shell' },
@@ -877,8 +1035,9 @@ function renderShell(page) {
       h('div', { class: 'brand' }, h('div', { class: 'brand-name' }, brandMark(), 'stllm'), h('div', { class: 'brand-sub' }, '模型网关控制台')),
       nav,
       h('div', { class: 'side-foot' },
-        h('div', { class: 'row' }, h('span', { class: 'dot' + (st.db_ok ? '' : ' bad') }), st.db_ok ? '数据库正常' : '数据库异常'),
-        h('div', { class: 'row mono' }, '版本 ' + (st.version || '—')))),
+        h('div', { class: 'side-who', id: 'who', title: '当前登录身份' }),
+        S.ta ? null : h('div', { class: 'row' }, h('span', { class: 'dot' + (st.db_ok ? '' : ' bad') }), st.db_ok ? '数据库正常' : '数据库异常'),
+        S.ta ? null : h('div', { class: 'row mono' }, '版本 ' + (st.version || '—')))),
     h('div', { class: 'main' },
       h('header', { class: 'top' },
         h('h1', null, page.title),
@@ -887,7 +1046,9 @@ function renderShell(page) {
         h('button', { class: 'btn', type: 'button', 'aria-label': '退出登录', onclick: () => logout('') }, icon('logout'), h('span', { class: 'hide-s' }, '退出登录'))),
       content));
   mount(document.getElementById('app'), shell);
-  if (!S.canWrite) content.appendChild(h('div', { class: 'readonly-note' }, '当前为只读身份：可以查看全部数据，但不能创建、修改或删除。'));
+  paintWho();
+  if (S.ta) content.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '当前身份为团队管理员：只能管理自己担任管理员的团队的成员、密钥与用量，全局页面不可用。'));
+  else if (!S.canWrite) content.appendChild(h('div', { class: 'readonly-note' }, '当前为只读身份：可以查看全部数据，但不能创建、修改或删除。'));
   return content;
 }
 async function route() {
@@ -896,19 +1057,22 @@ async function route() {
   if (!S.key) { renderLogin(''); return; }
   if (!S.status) {
     mount(document.getElementById('app'), stateBox('loading', '正在连接网关…'));
-    try { applyStatus(await GET('/admin/status')); }
+    const k = S.key;
+    try { await signIn(k); }
     catch (e) {
-      if (e.auth || seq !== pageSeq) return;
+      if (seq !== pageSeq || S.key !== k) return;
+      if (e.status === 401) { logout(msg401(k)); return; }
       if (e.status === 403) { logout(e.message); return; }
       mount(document.getElementById('app'), stateBox('err', '无法连接网关', e.message, h('div', { class: 'inline' },
         h('button', { class: 'btn primary', type: 'button', onclick: route }, '重试'), h('button', { class: 'btn', type: 'button', onclick: () => logout('') }, '退出登录'))));
       return;
     }
     if (seq !== pageSeq) return;
+    identify();
   }
   const { id, params } = parseHash();
-  const page = PAGES.find(p => p.id === id);
-  if (!page) { location.replace('#/overview'); return; }
+  const page = visiblePages().find(p => p.id === id);
+  if (!page) { location.replace('#/' + visiblePages()[0].id); return; }
   document.title = page.title + ' - stllm 控制台';
   const root = renderShell(page);
   try { await page.render(root, params, () => seq === pageSeq); }
@@ -1009,7 +1173,7 @@ function barList(rows, label, emptyText) {
   return h('div', { class: 'bars' }, rows.map(r => {
     const fill = h('div', { class: 'bar-fill' });
     fill.style.width = Math.max(0, r.cost / max * 100).toFixed(1) + '%';
-    return h('div', { class: 'bar-row', title: fmtInt(r.requests) + ' 次请求，' + fmtCompact(r.total_tokens) + ' tokens' },
+    return h('div', { class: 'bar-row', title: fmtInt(r.requests) + ' 次请求' + (r.total_tokens == null ? '' : '，' + fmtCompact(r.total_tokens) + ' tokens') },
       h('div', { class: 'bar-head' }, h('span', { class: 'bar-name' }, label(r)), h('span', { class: 'bar-val' }, fmtCNY(r.cost))),
       h('div', { class: 'bar-track' }, fill));
   }));
@@ -1037,7 +1201,7 @@ async function pageOverview(root, params, alive) {
     const tq = { start_date: addDays(today, -(trendDays - 1)), end_date: today };
     mount(body, h('div', { class: 'panel' }, stateBox('loading', '正在加载统计数据…')));
     const jobs = [GET('/spend/summary', q), GET('/spend/summary', Object.assign({ group_by: 'day' }, tq)), GET('/spend/summary', Object.assign({ group_by: 'model' }, q)),
-      GET('/spend/summary', Object.assign({ group_by: 'team' }, q)), GET('/spend/summary', Object.assign({ group_by: 'key' }, q)), GET('/admin/status'), allTeams(), allKeys()];
+      GET('/spend/summary', Object.assign({ group_by: 'team' }, q)), GET('/spend/summary', Object.assign({ group_by: 'key' }, q)), GET('/admin/status'), allTeams(), allKeys(), GET('/spend/tags', q)];
     const res = await Promise.allSettled(jobs);
     if (my !== seq || !alive()) return;
     if (res.some(r => r.status === 'rejected' && r.reason && r.reason.auth)) return;
@@ -1106,10 +1270,13 @@ async function pageOverview(root, params, alive) {
     const top = (i, label, empty) => val(i) ? barList(rowsOf(i).slice().sort((a, b) => b.cost - a.cost).slice(0, 6), label, empty) : stateBox('err', '加载失败', errOf(i));
     const rangeLabel = RANGES.find(r => r[0] === range)[1];
     const listPanel = (title, content) => h('section', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, title), h('span', { class: 'sub' }, rangeLabel + '，按费用')), h('div', { class: 'panel-b' }, content));
-    body.appendChild(h('div', { class: 'grid cols-3' },
+    // request tags (/spend/tags): shown only when the gateway offers the report
+    const tagRows = Array.isArray(val(8)) ? val(8).map(t => ({ group: t.individual_request_tag, cost: Number(t.total_spend) || 0, requests: t.log_count || 0 })).sort((a, b) => b.cost - a.cost).slice(0, 6) : null;
+    body.appendChild(h('div', { class: 'grid ' + (tagRows ? 'cols-2' : 'cols-3') },
       listPanel('模型排行', top(2, r => r.group || '（未知模型）')),
       listPanel('团队排行', top(3, r => r.group ? teamName(teams, r.group) : '（未归属团队）')),
-      listPanel('密钥排行', top(4, r => { const k = keyMap[r.group]; return k ? (k.key_alias || k.key_prefix) : (r.group ? shortHash(r.group) : '（主密钥或已删除）'); }))));
+      listPanel('密钥排行', top(4, r => { const k = keyMap[r.group]; return k ? (k.key_alias || k.key_prefix) : r.group === 'master' ? '主密钥' : (r.group ? (/^[0-9a-f]{32,}$/.test(r.group) ? shortHash(r.group) : r.group) : '（主密钥或已删除）'); })),
+      tagRows ? listPanel('标签排行', barList(tagRows, r => h('a', { href: '#/logs?tag=' + encodeURIComponent(r.group), title: '查看带有这个标签的调用' }, r.group), '所选时间范围内没有带标签的调用')) : null));
   }
   await load();
 }
@@ -1137,30 +1304,39 @@ function keyColumns(teams, actions) {
   if (actions) cols.push({ title: '操作', cls: 'actions', cell: actions });
   return cols;
 }
+async function resetSpend(kind, body, name, onDone) {
+  const what = { key: '密钥', team: '团队', user: '用户' }[kind];
+  if (!(await confirmDlg({ title: '清零已用额度', message: '把' + what + '“' + name + '”在当前预算周期内的已用额度清零？', detail: '只影响预算判断：清零后可立即继续使用。累计费用和调用日志保持不变。', confirmText: '清零' }))) return;
+  try { await POST('/' + kind + '/reset_spend', body); toast('已清零' + what + '的已用额度'); if (onDone) onDone(); } catch (e) { fail(e); }
+}
 async function pageKeys(root, params, alive) {
-  const teams = await allTeams();
+  if (S.ta && !S.ta.team) { location.replace('#/myteam'); return; }
+  const [teams] = await Promise.all([allTeams(), accessGroups()]);
   if (!alive()) return;
   const search = inp({ type: 'search', placeholder: '按别名或密钥前缀搜索', value: params.search || '' });
-  const teamSel = sel([['', '全部团队']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), params.team_id || '');
+  const teamSel = sel([['', '全部团队']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), S.ta ? S.ta.team : (params.team_id || ''), { disabled: !!S.ta });
   const list = listView({
-    columns: keyColumns(teams, S.canWrite ? k => {
+    columns: keyColumns(teams, k => {
+      if (!canKeys()) return h('button', { class: 'link', type: 'button', onclick: () => keyDetail(k.token, k, teams) }, '详情');
       const locked = k.role && k.role !== 'user' && !S.isMaster;
-      const tip = locked ? '管理角色的密钥只能由主密钥修改' : null;
+      const tip = locked ? (S.ta ? '管理角色的密钥不能由团队管理员修改' : '管理角色的密钥只能由主密钥修改') : null;
       return [
         h('button', { class: 'link', type: 'button', disabled: locked, title: tip, onclick: () => keyForm(k, list.reload) }, '编辑'),
-        menuBtn('更多', [{ label: k.blocked ? '启用' : '禁用', onclick: () => toggleKey(k) }, { label: '轮换密钥', disabled: locked, title: tip, onclick: () => rotateKey(k) },
-          { label: '查看调用日志', onclick: () => { location.hash = '#/logs?api_key=' + encodeURIComponent(k.token); } }, { label: '删除', danger: true, disabled: locked, title: tip, onclick: () => deleteKey(k) }])];
-    } : null),
+        menuBtn('更多', [{ label: '详情', onclick: () => keyDetail(k.token, k, teams) }, { label: k.blocked ? '启用' : '禁用', onclick: () => toggleKey(k) }, { label: '轮换密钥', disabled: locked, title: tip, onclick: () => rotateKey(k) },
+          S.canWrite ? { label: '清零已用额度', onclick: () => resetSpend('key', { key: k.token }, label(k), list.reload) } : null,
+          { label: '查看调用日志', onclick: () => { location.hash = '#/logs?api_key=' + encodeURIComponent(k.token); } }, { label: '删除', danger: true, disabled: locked, title: tip, onclick: () => deleteKey(k) }].filter(Boolean))];
+    }),
     fetch: (limit, offset) => GET('/key/list', { search: search.value.trim(), team_id: teamSel.value, limit, offset }),
+    onRow: k => keyDetail(k.token, k, teams),
     emptyTitle: '没有符合条件的密钥',
     emptyDesc: '为应用或员工创建密钥后，可以分别设置模型范围、预算和限流。',
-    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => keyForm(null, list.reload) }, '创建密钥') : null,
+    emptyAction: () => canKeys() ? h('button', { class: 'btn primary', type: 'button', onclick: () => keyForm(null, list.reload) }, '创建密钥') : null,
   });
   search.addEventListener('input', debounce(() => list.reset(), 300));
   teamSel.addEventListener('change', () => list.reset());
   root.appendChild(h('div', { class: 'toolbar' },
     h('label', { class: 'f w' }, h('span', null, '搜索'), search), h('label', { class: 'f' }, h('span', null, '团队'), teamSel), h('span', { class: 'grow' }),
-    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => keyForm(null, list.reload) }, icon('plus'), '创建密钥') : null));
+    canKeys() ? h('button', { class: 'btn primary', type: 'button', onclick: () => keyForm(null, list.reload) }, icon('plus'), '创建密钥') : null));
   root.appendChild(list.el);
   list.reload();
   const label = k => k.key_alias || k.key_prefix || shortHash(k.token);
@@ -1173,22 +1349,67 @@ async function pageKeys(root, params, alive) {
     try { const r = await POST('/key/regenerate', { key: k.token }); list.reload(); showSecret('新密钥已生成', r.key, '别名：' + (r.key_alias || '未命名')); } catch (e) { fail(e); }
   }
   async function deleteKey(k) {
-    if (!(await confirmDlg({ title: '删除密钥', message: '确定删除密钥“' + label(k) + '”吗？', detail: '删除后无法恢复，使用这把密钥的请求会立即被拒绝。历史调用日志会保留。', confirmText: '删除', danger: true }))) return;
+    if (!(await confirmDlg({ title: '删除密钥', message: '确定删除密钥“' + label(k) + '”吗？', detail: '删除后无法恢复，使用这把密钥的请求会立即被拒绝。历史调用日志会保留，删除前的配置仍可在“调用日志”中通过该密钥追溯。', confirmText: '删除', danger: true }))) return;
     try { await POST('/key/delete', { keys: [k.token] }); toast('已删除密钥'); list.reload(); } catch (e) { fail(e); }
   }
 }
+// Key detail. ref is a key hash; row is the list row when there is one. Administrators read /key/info, which
+// also answers for a deleted key with its last state (status "deleted"); a team administrator may only read
+// its own key there, so it is shown the row it already has.
+async function keyDetail(ref, row, teams) {
+  const body = h('div', null, stateBox('loading', '正在加载…'));
+  openOverlay('drawer', { title: '密钥详情', body, wide: true });
+  let k = row || null;
+  if (!S.ta) {
+    try { const r = await GET('/key/info', { key: ref }); if (r && r.info) k = r.info; }
+    catch (e) {
+      if (e.auth) return;
+      if (!k) { mount(body, stateBox('err', e.status === 404 ? '找不到这把密钥' : '加载失败', e.status === 404 ? '密钥不存在，且没有保留删除记录。' : e.message)); return; }
+    }
+  }
+  if (!k) { mount(body, stateBox('err', '找不到这把密钥')); return; }
+  teams = teams || [];
+  const gone = k.status === 'deleted';
+  const mb = k.model_max_budget || {}, mbNames = Object.keys(mb).sort();
+  const chips = (list, empty) => list && list.length ? list.map(x => h('span', { class: 'chip wide', title: x }, x)) : empty;
+  mount(body,
+    gone ? h('div', { class: 'callout bad', role: 'status', style: 'margin:0 0 14px' }, '这把密钥已被删除' + (validTime(k.deleted_at) ? '（' + fmtTime(k.deleted_at) + (k.deleted_by ? '，操作者 ' + (k.deleted_by === 'master' ? '主密钥' : k.deleted_by) : '') + '）' : '') + '，不能再用于调用。下面是删除前的最后状态，仅供追溯。') : null,
+    kvList([
+      ['别名', k.key_alias || h('span', { class: 'muted' }, '未命名')], ['密钥前缀', h('span', { class: 'mono' }, k.key_prefix || k.key_name)], ['密钥摘要', h('span', { class: 'mono' }, k.token || ref)],
+      ['状态', gone ? badge('已删除', 'bad') : keyStatus(k)], ['角色', ROLE[k.role] || k.role || ROLE.user],
+      ['团队', k.team_id ? teamName(teams, k.team_id) + (teamName(teams, k.team_id) !== k.team_id ? '（' + k.team_id + '）' : '') : ''], ['用户', k.user_id ? h('span', { class: 'mono' }, k.user_id) : ''],
+      ['模型范围', k.models && k.models.length ? k.models.map(modelChip) : h('span', { class: 'muted' }, '全部模型')], ['数据驻留', k.cn_only ? '仅限境内模型' : '不限制'],
+      ['已用 / 预算', budgetCell(k.spend, k.max_budget, k.budget_duration)], ['下次预算重置', fmtTime(k.budget_reset_at)], ['累计费用', fmtCNY(k.total_spend)],
+      ['RPM / TPM', limitCell(k.rpm_limit, k.tpm_limit)], ['最大并发请求', k.max_parallel_requests || '不限'],
+      ['过期时间', validTime(k.expires) ? fmtTime(k.expires) : '永不过期'], ['IP 白名单', chips(k.allowed_ips, '不限制')], ['安全护栏', chips(k.guardrails, '')],
+      ['创建时间', fmtTime(k.created_at)], ['创建者', k.created_by === 'master' ? '主密钥' : k.created_by], ['最近使用', fmtTime(k.last_used_at)],
+      k.metadata && Object.keys(k.metadata).length ? ['元数据', h('pre', { class: 'code' }, JSON.stringify(k.metadata, null, 2))] : null]),
+    h('div', { class: 'kv-sec' }, '按模型预算'),
+    mbNames.length ? h('div', { class: 'panel' }, buildTable([{ title: '模型', cell: m => h('span', { class: 'mono' }, m) }, { title: '预算上限', cls: 'r num', cell: m => fmtCNY(mb[m].budget_limit) }, { title: '周期', cell: m => fmtSpan(mb[m].time_period) }], mbNames))
+      : h('p', { class: 'sub' }, '没有按模型设置预算。'),
+    h('p', { style: 'margin-top:14px' }, h('a', { href: '#/logs?api_key=' + encodeURIComponent(k.token || ref) }, '查看这把密钥的调用日志')));
+}
 async function keyForm(k, onDone) {
-  let groups, teams, users;
-  try { [groups, teams, users] = await Promise.all([modelGroups(), allTeams(), allUsers()]); } catch (e) { return fail(e); }
+  let groups, teams, users, agroups, members = [];
+  try {
+    [groups, teams, users, agroups] = await Promise.all([modelGroups(), allTeams(), allUsers(), accessGroups()]);
+    // a team administrator may only assign a key to a member of the team
+    if (S.ta) members = (((await GET('/team/info', { team_id: S.ta.team })) || {}).team_info || {}).members_with_roles || [];
+  } catch (e) { return fail(e); }
+  const ta = !!S.ta;
   const edit = !!k;
-  k = k || {};
+  k = k || (ta ? { team_id: S.ta.team } : {});
   const guards = (S.status && S.status.guardrails) || [];
   const alias = inp({ value: k.key_alias || '', maxlength: '128', placeholder: '例如：客服机器人-生产' });
   const team = sel([['', '不归属团队']].concat(teams.map(t => [t.team_id, t.team_alias ? t.team_alias + '（' + t.team_id + '）' : t.team_id])), k.team_id || '');
   if (k.team_id && !teams.some(t => t.team_id === k.team_id)) { team.appendChild(h('option', { value: k.team_id }, k.team_id)); team.value = k.team_id; }
+  if (ta) team.disabled = true;
   const dl = h('datalist', { id: 'dl' + (++uid) }, users.map(u => h('option', { value: u.user_id }, u.user_alias || '')));
-  const user = inp({ value: k.user_id || '', list: dl.id, placeholder: '用户 ID，可留空' });
-  const picker = modelPicker(groups, k.models);
+  const user = ta ? sel([['', '不指定用户']].concat(members.map(m => [m.user_id, m.user_id + (m.user_email ? '（' + m.user_email + '）' : '')])), k.user_id || '') : inp({ value: k.user_id || '', list: dl.id, placeholder: '用户 ID，可留空' });
+  if (ta && k.user_id && !members.some(m => m.user_id === k.user_id)) { user.appendChild(h('option', { value: k.user_id }, k.user_id)); user.value = k.user_id; }
+  const picker = modelPicker(groups, k.models, agroups);
+  const mbudget = modelBudgetEditor(groups, k.model_max_budget);
+  const normMB = o => { const out = {}; Object.keys(o || {}).sort().forEach(m => { out[m] = { budget_limit: Number(o[m].budget_limit) || 0, time_period: o[m].time_period || '' }; }); return out; };
   const budget = num({ value: k.max_budget == null ? '' : k.max_budget, step: 'any', placeholder: '留空表示不限' });
   const bdur = budgetDurationSel(k.budget_duration);
   const rpm = num({ value: k.rpm_limit || '', step: '1', placeholder: '不限' });
@@ -1213,18 +1434,19 @@ async function keyForm(k, onDone) {
     fields: [
       h('h3', null, '归属'),
       field('别名', alias, '用于在列表和日志中识别这把密钥', true),
-      field('团队', team), field('用户', h('div', null, user, dl)),
+      field('团队', team), ta ? field('用户', user, '只能选择团队成员') : field('用户', h('div', null, user, dl)),
       h('h3', null, '可用模型'),
-      field('模型范围', picker.el, '不勾选任何模型表示可使用全部模型', true),
-      field('数据驻留', cn, null, true),
+      field('模型范围', picker.el, ta ? '不能超出团队的模型范围；不勾选表示使用团队的全部模型' : '不勾选任何模型表示可使用全部模型', true),
+      ta ? null : field('数据驻留', cn, null, true),
       h('h3', null, '预算与限流'),
-      field('预算上限（¥）', budget), field('预算周期', bdur, edit ? '修改周期会重新开始计算重置时间' : null),
+      field('预算上限（¥）', budget, ta ? '不能超过团队预算' : null), field('预算周期', bdur, edit ? '修改周期会重新开始计算重置时间' : null),
       field('每分钟请求数 RPM', rpm), field('每分钟 Token 数 TPM', tpm),
       field('最大并发请求', par),
       field('有效期', h('div', { style: 'display:grid;gap:6px' }, dur, durCustom), '从现在起计算'),
+      ta ? null : field('按模型预算', mbudget.el, '每一行限制这把密钥在某个模型上的花费（¥）与周期', true),
       h('h3', null, '安全'),
       field('IP 白名单', ips, null, true),
-      field('安全护栏', gbox, '默认启用的护栏始终生效；这里选择额外为这把密钥开启的护栏', true),
+      ta ? null : field('安全护栏', gbox, '默认启用的护栏始终生效；这里选择额外为这把密钥开启的护栏', true),
       S.isMaster ? field('角色', role, '管理员与只读角色的密钥可以登录本控制台', true) : null,
       h('h3', null, '高级'),
       edit ? null : field('自定义密钥', custom, null, true),
@@ -1237,16 +1459,20 @@ async function keyForm(k, onDone) {
         key_alias: alias.value.trim(), team_id: team.value, user_id: user.value.trim(), models: picker.get(),
         max_budget: numVal(budget), budget_duration: bdur.value, rpm_limit: numVal(rpm) || 0, tpm_limit: numVal(tpm) || 0,
         max_parallel_requests: numVal(par) || 0, allowed_ips: listVal(ips), cn_only: cn.box.checked, guardrails: [...gset], metadata: metaV || {},
+        model_max_budget: mbudget.get(),
       };
       if (S.isMaster) next.role = role.value;
+      // fields a team administrator is not allowed to send (the gateway refuses them by name)
+      if (ta) { delete next.cn_only; delete next.guardrails; delete next.model_max_budget; }
       let body;
       if (edit) {
         body = changed(next, { key_alias: k.key_alias || '', team_id: k.team_id || '', user_id: k.user_id || '', models: k.models || [], max_budget: k.max_budget == null ? null : k.max_budget,
           budget_duration: k.budget_duration || '', rpm_limit: k.rpm_limit || 0, tpm_limit: k.tpm_limit || 0, max_parallel_requests: k.max_parallel_requests || 0,
-          allowed_ips: k.allowed_ips || [], cn_only: !!k.cn_only, guardrails: k.guardrails || [], metadata: k.metadata || {}, role: k.role || 'user' });
+          allowed_ips: k.allowed_ips || [], cn_only: !!k.cn_only, guardrails: k.guardrails || [], metadata: k.metadata || {}, role: k.role || 'user', model_max_budget: normMB(k.model_max_budget) });
       } else {
         body = {};
-        for (const f in next) { const v = next[f]; if (v === '' || v === 0 || v === null || v === false || (Array.isArray(v) && !v.length) || (f === 'metadata' && !metaV) || (f === 'role' && v === 'user')) continue; body[f] = v; }
+        for (const f in next) { const v = next[f]; if (v === '' || v === 0 || v === null || v === false || (Array.isArray(v) && !v.length) || (f === 'metadata' && !metaV) || (f === 'role' && v === 'user') || (f === 'model_max_budget' && !Object.keys(v).length)) continue; body[f] = v; }
+        if (ta) body.team_id = S.ta.team;
         if (custom.value.trim()) body.key = custom.value.trim();
       }
       if (dur.value !== 'keep' && (edit || dur.value !== '')) body.duration = dur.value === 'custom' ? durCustom.value.trim() : dur.value;
@@ -1265,7 +1491,9 @@ async function keyForm(k, onDone) {
 }
 
 // ---------- 团队 ----------
-async function pageTeams(root) {
+async function pageTeams(root, params, alive) {
+  await accessGroups();
+  if (!alive()) return;
   const list = listView({
     columns: [
       { title: '团队', cell: t => [h('div', { class: 'cell-main' }, t.team_alias || t.team_id), h('div', { class: 'cell-sub mono' }, t.team_id)] },
@@ -1276,17 +1504,17 @@ async function pageTeams(root) {
       { title: '状态', cell: t => t.blocked ? badge('已禁用', 'bad') : badge('正常', 'ok') },
       { title: '创建时间', cell: t => h('span', { class: 'num nowrap' }, fmtTime(t.created_at)) },
       { title: '操作', cls: 'actions', cell: t => [
-        h('button', { class: 'link', type: 'button', onclick: () => teamDetail(t.team_id) }, '详情'),
+        h('button', { class: 'link', type: 'button', onclick: () => teamDetail(t.team_id, list.reload) }, '详情'),
         S.canWrite ? h('button', { class: 'link', type: 'button', onclick: () => teamForm(t, list.reload) }, '编辑') : null,
-        S.canWrite ? h('button', { class: 'link danger', type: 'button', onclick: () => del(t) }, '删除') : null] },
+        S.canWrite ? menuBtn('更多', [{ label: '清零已用额度', onclick: () => resetSpend('team', { team_id: t.team_id }, t.team_alias || t.team_id, list.reload) }, { label: '删除', danger: true, onclick: () => del(t) }]) : null] },
     ],
     fetch: (limit, offset) => GET('/team/list', { limit, offset }),
-    onRow: t => teamDetail(t.team_id),
+    onRow: t => teamDetail(t.team_id, list.reload),
     emptyTitle: '还没有团队',
     emptyDesc: '团队对应部门或项目，团队下的密钥共享同一份预算和限流。',
     emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => teamForm(null, list.reload) }, '创建团队') : null,
   });
-  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '团队对应部门或项目，团队下的密钥共享预算与限流。点击某一行查看团队的密钥。'), h('span', { class: 'grow' }),
+  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '团队对应部门或项目，团队下的密钥共享预算与限流。点击某一行查看团队的成员与密钥。'), h('span', { class: 'grow' }),
     S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => teamForm(null, list.reload) }, icon('plus'), '创建团队') : null));
   root.appendChild(list.el);
   async function del(t) {
@@ -1296,13 +1524,17 @@ async function pageTeams(root) {
   await list.reload();
 }
 async function teamForm(t, onDone) {
-  let groups;
-  try { groups = await modelGroups(); } catch (e) { return fail(e); }
+  let groups, agroups;
+  try { [groups, agroups] = await Promise.all([modelGroups(), accessGroups()]); } catch (e) { return fail(e); }
   const edit = !!t;
   t = t || {};
+  // A team administrator edits only the settings a global administrator delegated (caller_edit_access).
+  const acc = S.ta ? (t.caller_edit_access || S.ta.access || {}) : null;
+  const allowed = new Set((acc && acc.editable_fields) || []);
+  const can = f => !acc || allowed.has(f);
   const id = inp({ value: t.team_id || '', disabled: edit, placeholder: '留空自动生成，如 team-rd', maxlength: '128' });
   const alias = inp({ value: t.team_alias || '', placeholder: '例如：研发中心' });
-  const picker = modelPicker(groups, t.models);
+  const picker = modelPicker(groups, t.models, agroups);
   const budget = num({ value: t.max_budget == null ? '' : t.max_budget, step: 'any', placeholder: '留空表示不限' });
   const bdur = budgetDurationSel(t.budget_duration);
   const rpm = num({ value: t.rpm_limit || '', step: '1', placeholder: '不限' });
@@ -1314,17 +1546,21 @@ async function teamForm(t, onDone) {
   formDrawer({
     title: edit ? '编辑团队' : '创建团队', saveText: edit ? '保存修改' : '创建团队',
     fields: [
-      field('团队 ID', id, edit ? '创建后不可修改' : '只能包含字母、数字和 _ . : @ -'), field('团队名称', alias),
-      field('模型范围', picker.el, '不勾选任何模型表示可使用全部模型', true),
-      field('预算上限（¥）', budget), field('预算周期', bdur, edit ? '修改周期会重新开始计算重置时间' : null),
-      field('每分钟请求数 RPM', rpm), field('每分钟 Token 数 TPM', tpm),
-      field('数据驻留', cn, null, true), field('状态', blocked, null, true),
-      field('元数据（JSON）', meta, null, true),
+      acc ? h('div', { class: 'callout info field wide', style: 'margin:0' }, '团队管理员只能修改全局管理员开放的设置：' + [...allowed].map(f => TA_FIELD[f] || f).join('、') + '。') : null,
+      field('团队 ID', id, edit ? '创建后不可修改' : '只能包含字母、数字和 _ . : @ -'), can('team_alias') ? field('团队名称', alias) : null,
+      can('models') ? field('模型范围', picker.el, '不勾选任何模型表示可使用全部模型', true) : null,
+      can('max_budget') ? field('预算上限（¥）', budget, acc ? (acc.may_raise_max_budget ? '可以调整，但不能移除预算' : '只能调低；提高或移除预算需由全局管理员操作') : null) : null,
+      can('budget_duration') ? field('预算周期', bdur, edit ? '修改周期会重新开始计算重置时间' : null) : null,
+      can('rpm_limit') ? field('每分钟请求数 RPM', rpm) : null, can('tpm_limit') ? field('每分钟 Token 数 TPM', tpm) : null,
+      can('cn_only') ? field('数据驻留', cn, null, true) : null, can('blocked') ? field('状态', blocked, null, true) : null,
+      can('metadata') ? field('元数据（JSON）', meta, null, true) : null,
     ],
     onSubmit: async () => {
       const metaV = jsonVal(meta, '元数据');
-      const next = { team_alias: alias.value.trim(), models: picker.get(), max_budget: numVal(budget), budget_duration: bdur.value, rpm_limit: numVal(rpm) || 0, tpm_limit: numVal(tpm) || 0,
+      const all = { team_alias: alias.value.trim(), models: picker.get(), max_budget: numVal(budget), budget_duration: bdur.value, rpm_limit: numVal(rpm) || 0, tpm_limit: numVal(tpm) || 0,
         cn_only: cn.box.checked, blocked: blocked.box.checked, metadata: metaV || {} };
+      const next = {};
+      for (const f in all) if (can(f)) next[f] = all[f];
       if (edit) {
         const body = changed(next, { team_alias: t.team_alias || '', models: t.models || [], max_budget: t.max_budget == null ? null : t.max_budget, budget_duration: t.budget_duration || '',
           rpm_limit: t.rpm_limit || 0, tpm_limit: t.tpm_limit || 0, cn_only: !!t.cn_only, blocked: !!t.blocked, metadata: t.metadata || {} });
@@ -1346,22 +1582,129 @@ async function teamForm(t, onDone) {
 function kvList(pairs) {
   return h('dl', { class: 'kv' }, pairs.filter(Boolean).map(p => [h('dt', null, p[0]), h('dd', null, p[1] == null || p[1] === '' ? h('span', { class: 'muted' }, '—') : p[1])]));
 }
-async function teamDetail(teamId) {
-  const body = h('div', null, stateBox('loading', '正在加载…'));
+function teamDetail(teamId, onChange) {
+  const body = h('div');
   openOverlay('drawer', { title: '团队详情', body, wide: true });
-  try {
-    const r = await GET('/team/info', { team_id: teamId });
-    const t = r.team_info || {}, keys = r.keys || [];
+  return teamPanel(teamId, body, onChange);
+}
+// Team view shared by the detail drawer and a team administrator's "我的团队" page: settings, members, keys.
+async function teamPanel(teamId, body, onChange) {
+  const changedNow = () => { load(); if (onChange) onChange(); };
+  async function load() {
+    let r;
+    try { r = await GET('/team/info', { team_id: teamId }); }
+    catch (e) { if (!e.auth) mount(body, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: load }, '重试'))); return; }
+    if (!body.isConnected) return;
+    const t = r.team_info || {}, keys = r.keys || [], acc = t.caller_edit_access || {};
+    if (S.ta && S.ta.team === t.team_id) { S.ta.info = t; S.ta.access = acc; }
+    const fields = acc.editable_fields || [];
+    const canEdit = S.canWrite || (S.ta && acc.kind === 'team_admin' && fields.length > 0);
+    const byUser = {};
+    (r.team_memberships || []).forEach(m => { byUser[m.user_id] = m; });
+    const members = (t.members_with_roles || []).map(m => Object.assign({}, byUser[m.user_id], m));
+    const name = t.team_alias || t.team_id;
+    const memberCols = [
+      { title: '用户', cell: m => h('span', { class: 'mono' }, m.user_id) },
+      { title: '邮箱', cell: m => m.user_email || null },
+      { title: '角色', cell: m => h('span', { class: 'badge plain ' + (m.role === 'admin' ? 'accent' : '') }, TEAM_ROLE[m.role] || m.role) },
+      { title: '已用 / 团队内预算', cell: m => budgetCell(m.spend, m.max_budget_in_team == null ? null : m.max_budget_in_team, (m.litellm_budget_table || {}).budget_duration) },
+      { title: '累计费用', cls: 'r num', cell: m => fmtCNY(m.total_spend) },
+    ];
+    if (canKeys()) memberCols.push({ title: '操作', cls: 'actions', cell: m => [
+      h('button', { class: 'link', type: 'button', onclick: () => memberForm(t, m, changedNow) }, '编辑'),
+      h('button', { class: 'link danger', type: 'button', onclick: () => removeMember(m) }, '移除')] });
+    async function removeMember(m) {
+      const mine = keys.filter(k => k.user_id === m.user_id).length;
+      if (!(await confirmDlg({ title: '移除团队成员', message: '确定把“' + m.user_id + '”移出团队“' + name + '”吗？',
+        detail: '移除后，该成员在这个团队中持有的密钥会被立即吊销（删除）' + (mine ? '，共 ' + mine + ' 把' : '') + '，使用这些密钥的请求会被拒绝。用户本身不会被删除。', confirmText: '移除并吊销密钥', danger: true }))) return;
+      try { const d = await POST('/team/member_delete', { team_id: t.team_id, user_id: m.user_id }); toast('已移除成员' + (d && d.deleted_keys ? '，并吊销其 ' + d.deleted_keys + ' 把密钥' : '')); changedNow(); } catch (e) { fail(e); }
+    }
     mount(body,
+      h('div', { class: 'toolbar', style: 'margin-bottom:14px' }, h('span', { class: 'grow' }),
+        canEdit ? h('button', { class: 'btn sm', type: 'button', onclick: () => teamForm(t, changedNow) }, '编辑团队设置') : null,
+        S.canWrite ? h('button', { class: 'btn sm', type: 'button', onclick: () => resetSpend('team', { team_id: t.team_id }, name, changedNow) }, '清零已用额度') : null),
       kvList([['团队名称', t.team_alias], ['团队 ID', h('span', { class: 'mono' }, t.team_id)], ['状态', t.blocked ? badge('已禁用', 'bad') : badge('正常', 'ok')],
         ['已用 / 预算', budgetCell(t.spend, t.max_budget, t.budget_duration)], ['下次预算重置', fmtTime(t.budget_reset_at)], ['累计费用', fmtCNY(t.total_spend)],
-        ['模型范围', modelsCell(t.models)], ['数据驻留', t.cn_only ? '仅限境内模型' : '不限制'], ['RPM / TPM', limitCell(t.rpm_limit, t.tpm_limit)], ['创建时间', fmtTime(t.created_at)],
+        ['模型范围', t.models && t.models.length ? t.models.map(modelChip) : h('span', { class: 'muted' }, '全部模型')], ['数据驻留', t.cn_only ? '仅限境内模型' : '不限制'], ['RPM / TPM', limitCell(t.rpm_limit, t.tpm_limit)], ['创建时间', fmtTime(t.created_at)],
+        S.ta ? ['你的权限', '管理成员与团队密钥' + (acc.kind === 'team_admin' && fields.length ? '；可修改团队设置：' + fields.map(f => TA_FIELD[f] || f).join('、') + (acc.may_raise_max_budget ? '（可提高预算上限）' : '') : '；不能修改团队设置')] : null,
         t.metadata && Object.keys(t.metadata).length ? ['元数据', h('pre', { class: 'code' }, JSON.stringify(t.metadata, null, 2))] : null]),
-      h('div', { class: 'kv-sec' }, '团队的密钥（' + keys.length + '）'),
-      keys.length ? h('div', { class: 'panel' }, buildTable(keyColumns([t], null).filter(c => c.title !== '团队' && c.title !== 'RPM / TPM'), keys))
+      h('div', { class: 'kv-sec sec-h' }, h('span', null, '团队成员（' + members.length + '）'),
+        canKeys() ? h('button', { class: 'btn sm', type: 'button', onclick: () => memberForm(t, null, changedNow) }, icon('plus'), '添加成员') : null),
+      members.length ? h('div', { class: 'panel' }, buildTable(memberCols, members))
+        : stateBox('empty', '这个团队还没有成员', '添加成员后，可以为其设置团队内预算；团队管理员可以管理本团队的成员与密钥。'),
+      h('div', { class: 'kv-sec sec-h' }, h('span', null, '团队的密钥（' + keys.length + '）'),
+        canKeys() ? h('a', { class: 'btn sm', href: '#/keys?team_id=' + encodeURIComponent(t.team_id) }, '管理密钥') : null),
+      keys.length ? h('div', { class: 'panel' }, buildTable(keyColumns([t], null).filter(c => c.title !== '团队' && c.title !== 'RPM / TPM'), keys, k => keyDetail(k.token, k, [t])))
         : stateBox('empty', '这个团队还没有密钥', '在“API 密钥”页面创建密钥时选择这个团队。'),
       h('p', { style: 'margin-top:14px' }, h('a', { href: '#/logs?team_id=' + encodeURIComponent(t.team_id || teamId) }, '查看这个团队的调用日志')));
-  } catch (e) { if (!e.auth) mount(body, stateBox('err', '加载失败', e.message)); }
+  }
+  mount(body, stateBox('loading', '正在加载…'));
+  await load();
+}
+async function memberForm(t, m, onDone) {
+  const edit = !!m;
+  m = m || {};
+  let users = [];
+  if (!edit) { try { users = await allUsers(); } catch (e) { return fail(e); } }
+  const cur = m.litellm_budget_table || {};
+  const by = sel([['user_id', '按用户 ID'], ['user_email', '按邮箱']], 'user_id');
+  const dl = h('datalist', { id: 'dl' + (++uid) }, users.map(u => h('option', { value: u.user_id }, u.user_alias || u.user_email || '')));
+  const who = inp({ value: m.user_id || '', disabled: edit, list: dl.id, maxlength: '254', placeholder: '用户 ID，如工号 E10086' });
+  by.addEventListener('change', () => { const mail = by.value === 'user_email'; who.placeholder = mail ? 'name@company.com' : '用户 ID，如工号 E10086'; mail ? who.removeAttribute('list') : who.setAttribute('list', dl.id); });
+  const role = sel([['user', '成员'], ['admin', '团队管理员（可管理本团队的成员与密钥）']], m.role || 'user');
+  const budget = num({ value: m.max_budget_in_team == null ? '' : m.max_budget_in_team, step: 'any', placeholder: '留空表示不限' });
+  const bdur = budgetDurationSel(cur.budget_duration);
+  formDrawer({
+    title: edit ? '编辑团队成员' : '添加团队成员', saveText: edit ? '保存修改' : '添加成员',
+    fields: [
+      edit ? field('用户', who, null, true) : [field('查找方式', by), field('用户', h('div', null, who, dl), '找不到对应用户时会自动创建一个普通用户')],
+      field('团队内角色', role, null, true),
+      field('团队内预算（¥）', budget, S.ta ? '该成员在这个团队内可花费的上限，不能超过团队预算' : '该成员在这个团队内可花费的上限'),
+      edit ? field('预算周期', bdur, '修改周期会重新开始计算重置时间') : null,
+    ],
+    onSubmit: async () => {
+      if (edit) {
+        const body = changed({ role: role.value, max_budget_in_team: numVal(budget), budget_duration: bdur.value },
+          { role: m.role || 'user', max_budget_in_team: m.max_budget_in_team == null ? null : m.max_budget_in_team, budget_duration: cur.budget_duration || '' });
+        if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
+        body.team_id = t.team_id; body.user_id = m.user_id;
+        await POST('/team/member_update', body);
+        toast('已保存成员修改');
+      } else {
+        const v = who.value.trim();
+        if (!v) throw new Error(by.value === 'user_email' ? '请填写邮箱' : '请填写用户 ID');
+        const body = { team_id: t.team_id, member: { role: role.value } };
+        body.member[by.value] = v;
+        if (numVal(budget) != null) body.max_budget_in_team = numVal(budget);
+        await POST('/team/member_add', body);
+        toast('已添加成员');
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+// A team administrator's home: its team, inline. The gateway offers no list of the teams a caller administers,
+// so an administrator of several teams switches by entering the team ID.
+async function pageMyTeam(root) {
+  const ta = S.ta;
+  if (ta.multi) {
+    const tid = inp({ value: ta.team, placeholder: '团队 ID', 'aria-label': '团队 ID' });
+    const go = async () => {
+      const v = tid.value.trim();
+      if (!v) { tid.focus(); return; }
+      try {
+        const r = await GET('/team/info', { team_id: v });
+        try { sessionStorage.setItem(SS_TEAM, v); } catch (e) {}
+        applyTA(r, true); route();
+      } catch (e) { fail(e); }
+    };
+    tid.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    root.appendChild(h('div', { class: 'toolbar' }, h('label', { class: 'f w' }, h('span', null, '切换团队（你是多个团队的管理员）'), tid), h('button', { class: 'btn', type: 'button', onclick: go }, '切换')));
+  }
+  if (!ta.team) { root.appendChild(h('div', { class: 'panel' }, stateBox('empty', '请先选择要管理的团队', '你是多个团队的管理员。在上方输入其中一个团队的 ID 后继续。'))); return; }
+  const box = h('div', { class: 'panel-b' });
+  root.appendChild(h('section', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, (ta.info && (ta.info.team_alias || ta.info.team_id)) || ta.team)), box));
+  await teamPanel(ta.team, box);
 }
 
 // ---------- 用户 ----------
@@ -1370,7 +1713,8 @@ async function pageUsers(root, params, alive) {
   if (!alive()) return;
   const list = listView({
     columns: [
-      { title: '用户', cell: u => [h('div', { class: 'cell-main' }, u.user_alias || u.user_id), h('div', { class: 'cell-sub mono' }, u.user_id)] },
+      { title: '用户', cell: u => [h('div', { class: 'cell-main' }, u.user_alias || u.user_id), h('div', { class: 'cell-sub mono' }, u.user_id),
+        u.user_role === 'proxy_admin' || u.user_role === 'proxy_admin_viewer' ? h('span', { class: 'badge plain accent' }, USER_ROLE[u.user_role]) : null] },
       { title: '邮箱', cell: u => u.user_email || null },
       { title: '团队', cell: u => u.team_id ? h('span', { title: u.team_id }, teamName(teams, u.team_id)) : null },
       { title: '已用 / 预算', cell: u => budgetCell(u.spend, u.max_budget, u.budget_duration) },
@@ -1380,7 +1724,7 @@ async function pageUsers(root, params, alive) {
       { title: '操作', cls: 'actions', cell: u => [
         h('button', { class: 'link', type: 'button', onclick: () => userDetail(u.user_id, teams) }, '详情'),
         S.canWrite ? h('button', { class: 'link', type: 'button', onclick: () => userForm(u, teams, list.reload) }, '编辑') : null,
-        S.canWrite ? h('button', { class: 'link danger', type: 'button', onclick: () => del(u) }, '删除') : null] },
+        S.canWrite ? menuBtn('更多', [{ label: '清零已用额度', onclick: () => resetSpend('user', { user_id: u.user_id }, u.user_alias || u.user_id, list.reload) }, { label: '删除', danger: true, onclick: () => del(u) }]) : null] },
     ],
     fetch: (limit, offset) => GET('/user/list', { limit, offset }),
     onRow: u => userDetail(u.user_id, teams),
@@ -1408,18 +1752,21 @@ function userForm(u, teams, onDone) {
   const budget = num({ value: u.max_budget == null ? '' : u.max_budget, step: 'any', placeholder: '留空表示不限' });
   const bdur = budgetDurationSel(u.budget_duration);
   const blocked = checkbox('禁用用户（其名下密钥的请求都会被拒绝）', u.blocked);
+  const urole = sel([['internal_user', '内部用户（默认）'], ['internal_user_viewer', '内部只读用户'], ['proxy_admin_viewer', '全局只读（其密钥可查看控制台）'], ['proxy_admin', '全局管理员（其密钥可管理控制台）']], u.user_role || 'internal_user');
   formDrawer({
     title: edit ? '编辑用户' : '创建用户', saveText: edit ? '保存修改' : '创建用户',
     fields: [
       field('用户 ID', id, edit ? '创建后不可修改' : '只能包含字母、数字和 _ . : @ -'), field('姓名', alias),
       field('邮箱', email), field('团队', team),
       field('预算上限（¥）', budget), field('预算周期', bdur, edit ? '修改周期会重新开始计算重置时间' : null),
+      S.isMaster ? field('全局角色', urole, '授予全局角色后，该用户名下的密钥即具有对应的控制台权限；团队管理员请在团队详情的成员列表中设置', true) : null,
       field('状态', blocked, null, true),
     ],
     onSubmit: async () => {
       const next = { user_alias: alias.value.trim(), user_email: email.value.trim(), team_id: team.value, max_budget: numVal(budget), budget_duration: bdur.value, blocked: blocked.box.checked };
+      if (S.isMaster && (edit || urole.value !== 'internal_user')) next.user_role = urole.value;
       if (edit) {
-        const body = changed(next, { user_alias: u.user_alias || '', user_email: u.user_email || '', team_id: u.team_id || '', max_budget: u.max_budget == null ? null : u.max_budget, budget_duration: u.budget_duration || '', blocked: !!u.blocked });
+        const body = changed(next, { user_alias: u.user_alias || '', user_email: u.user_email || '', team_id: u.team_id || '', max_budget: u.max_budget == null ? null : u.max_budget, budget_duration: u.budget_duration || '', blocked: !!u.blocked, user_role: u.user_role || 'internal_user' });
         if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
         body.user_id = u.user_id;
         await POST('/user/update', body);
@@ -1440,9 +1787,10 @@ async function userDetail(userId, teams) {
   openOverlay('drawer', { title: '用户详情', body, wide: true });
   try {
     const r = await GET('/user/info', { user_id: userId });
-    const u = r.user_info || {}, keys = r.keys || [];
+    const u = r.user_info || {}, keys = r.keys || [], ms = r.team_memberships || [];
     mount(body,
-      kvList([['姓名', u.user_alias], ['用户 ID', h('span', { class: 'mono' }, u.user_id)], ['邮箱', u.user_email], ['团队', u.team_id ? teamName(teams, u.team_id) : ''],
+      kvList([['姓名', u.user_alias], ['用户 ID', h('span', { class: 'mono' }, u.user_id)], ['邮箱', u.user_email], ['全局角色', USER_ROLE[u.user_role] || u.user_role], ['默认团队', u.team_id ? teamName(teams, u.team_id) : ''],
+        ['团队成员身份', ms.length ? ms.map(m => h('div', null, teamName(teams, m.team_id) + ' ', h('span', { class: 'badge plain ' + (m.role === 'admin' ? 'accent' : '') }, TEAM_ROLE[m.role] || m.role))) : '未加入任何团队'],
         ['状态', u.blocked ? badge('已禁用', 'bad') : badge('正常', 'ok')], ['已用 / 预算', budgetCell(u.spend, u.max_budget, u.budget_duration)], ['下次预算重置', fmtTime(u.budget_reset_at)],
         ['累计费用', fmtCNY(u.total_spend)], ['创建时间', fmtTime(u.created_at)]]),
       h('div', { class: 'kv-sec' }, '名下的密钥（' + keys.length + '）'),
@@ -1450,6 +1798,260 @@ async function userDetail(userId, teams) {
         : stateBox('empty', '这位用户名下还没有密钥', '在“API 密钥”页面创建密钥时填写这个用户 ID。'),
       h('p', { style: 'margin-top:14px' }, h('a', { href: '#/logs?user_id=' + encodeURIComponent(u.user_id || userId) }, '查看这位用户的调用日志')));
   } catch (e) { if (!e.auth) mount(body, stateBox('err', '加载失败', e.message)); }
+}
+
+// ---------- 终端客户 ----------
+// Customers are the end users of the applications behind the gateway, identified by the request's `user`
+// field. /customer/list answers a bare array without search or totals, so filtering and paging happen here.
+async function pageCustomers(root, params, alive) {
+  let cache = null, budgets = [], bmap = {};
+  const search = inp({ type: 'search', placeholder: '按客户 ID 或名称搜索' });
+  const state = sel([['', '全部状态'], ['ok', '正常'], ['blocked', '已禁用']], '');
+  const limitOf = c => { const b = c.budget_id && bmap[c.budget_id]; return b ? [b.max_budget, b.budget_duration] : [c.max_budget, c.budget_duration]; };
+  const name = c => c.alias || c.user_id;
+  const logsOf = c => () => { location.hash = '#/logs?end_user=' + encodeURIComponent(c.user_id); };
+  const list = listView({
+    columns: [
+      { title: '客户', cell: c => [h('div', { class: 'cell-main' }, name(c)), c.alias ? h('div', { class: 'cell-sub mono' }, c.user_id) : null] },
+      { title: '已用 / 预算', cell: c => { const l = limitOf(c); return budgetCell(c.spend, l[0] == null ? null : l[0], l[1]); } },
+      { title: '累计费用', cls: 'r num', cell: c => fmtCNY(c.total_spend) },
+      { title: '预算来源', cell: c => c.budget_id ? [h('span', { class: 'chip', title: '预算模板：' + c.budget_id }, c.budget_id), bmap[c.budget_id] ? null : h('span', { class: 'badge plain warn', title: '引用的预算模板已被删除，这位客户当前不受预算限制' }, '模板已删除')] : (c.max_budget != null ? '单独设置' : h('span', { class: 'muted' }, '未设预算')) },
+      { title: '可用区域', cell: c => c.allowed_model_region ? h('span', { class: 'badge plain accent' }, CUST_REGION[c.allowed_model_region] || c.allowed_model_region) : h('span', { class: 'muted' }, '不限制') },
+      { title: '默认模型', cell: c => c.default_model ? h('span', { class: 'mono' }, c.default_model) : null },
+      { title: '状态', cell: c => c.blocked ? badge('已禁用', 'bad') : badge('正常', 'ok') },
+      { title: '创建时间', cell: c => h('span', { class: 'num nowrap' }, fmtTime(c.created_at)) },
+    ].concat(S.canWrite ? [{ title: '操作', cls: 'actions', cell: c => [
+      h('button', { class: 'link', type: 'button', onclick: () => customerForm(c, budgets, reload) }, '编辑'),
+      menuBtn('更多', [{ label: c.blocked ? '启用' : '禁用', onclick: () => toggle(c) }, { label: '查看调用日志', onclick: logsOf(c) }, { label: '删除', danger: true, onclick: () => del(c) }])] }]
+      : [{ title: '操作', cls: 'actions', cell: c => h('button', { class: 'link', type: 'button', onclick: logsOf(c) }, '调用日志') }]),
+    fetch: async (limit, offset) => {
+      if (!cache) { const r = await Promise.all([GET('/customer/list'), allBudgets()]); cache = r[0] || []; budgets = r[1]; bmap = {}; budgets.forEach(b => { bmap[b.budget_id] = b; }); }
+      const q = search.value.trim().toLowerCase();
+      const rows = cache.filter(c => (!q || String(c.user_id).toLowerCase().includes(q) || String(c.alias || '').toLowerCase().includes(q))
+        && (!state.value || (state.value === 'blocked') === !!c.blocked) && (!params.budget_id || c.budget_id === params.budget_id));
+      return { data: rows.slice(offset, offset + limit), total: rows.length };
+    },
+    emptyTitle: '没有符合条件的客户',
+    emptyDesc: '终端客户是你的应用所服务的用户，由请求中的 user 字段标识。为客户建档后可以设置预算、限制可用区域或禁用。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => customerForm(null, budgets, reload) }, '添加客户') : null,
+  });
+  const reload = () => { cache = null; return list.reload(); };
+  search.addEventListener('input', debounce(() => list.reset(), 200));
+  state.addEventListener('change', () => list.reset());
+  root.appendChild(h('div', { class: 'toolbar' },
+    h('label', { class: 'f w' }, h('span', null, '搜索'), search), h('label', { class: 'f' }, h('span', null, '状态'), state), h('span', { class: 'grow' }),
+    h('button', { class: 'btn', type: 'button', onclick: reload }, icon('refresh'), '刷新'),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => customerForm(null, budgets, reload) }, icon('plus'), '添加客户') : null));
+  if (params.budget_id) root.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '仅显示引用预算模板 ', h('span', { class: 'mono' }, params.budget_id), ' 的客户。', h('a', { href: '#/customers' }, '查看全部')));
+  root.appendChild(list.el);
+  async function toggle(c) {
+    if (!c.blocked && !(await confirmDlg({ title: '禁用客户', message: '禁用后，请求中 user 为“' + c.user_id + '”的调用会被拒绝。可以随时重新启用。', confirmText: '禁用', danger: true }))) return;
+    try { await POST(c.blocked ? '/customer/unblock' : '/customer/block', { user_ids: [c.user_id] }); toast(c.blocked ? '已启用客户' : '已禁用客户'); reload(); } catch (e) { fail(e); }
+  }
+  async function del(c) {
+    if (!(await confirmDlg({ title: '删除客户', message: '确定删除客户“' + name(c) + '”吗？', detail: '删除后，这位客户的预算、区域限制和禁用状态一并移除；其后续请求不再受这些限制。历史调用日志会保留。', confirmText: '删除', danger: true }))) return;
+    try { await POST('/customer/delete', { user_ids: [c.user_id] }); toast('已删除客户'); reload(); } catch (e) { fail(e); }
+  }
+  await list.reload();
+}
+async function customerForm(c, budgets, onDone) {
+  let groups;
+  try { groups = await modelGroups(); } catch (e) { return fail(e); }
+  const edit = !!c;
+  c = c || {};
+  const id = inp({ value: c.user_id || '', disabled: edit, maxlength: '128', placeholder: '与请求 user 字段一致，如 cust-10086' });
+  const alias = inp({ value: c.alias || '', maxlength: '128', placeholder: '例如：华东某银行' });
+  const mode = sel([['none', '不设预算'], ['own', '单独设置额度'], ['tpl', '使用预算模板']], c.budget_id ? 'tpl' : (c.max_budget != null ? 'own' : 'none'));
+  const budget = num({ value: c.max_budget == null ? '' : c.max_budget, step: 'any', placeholder: '例如 500' });
+  const bdur = budgetDurationSel(c.budget_id ? '' : c.budget_duration);
+  const tplOpts = budgets.map(b => [b.budget_id, b.budget_id + '（' + (b.max_budget == null ? '不限额' : fmtCNY(b.max_budget).replace(/\.00$/, '')) + '，' + fmtSpan(b.budget_duration) + '）']);
+  if (c.budget_id && !budgets.some(b => b.budget_id === c.budget_id)) tplOpts.push([c.budget_id, c.budget_id + '（模板已不存在）']);
+  const tpl = sel(tplOpts.length ? tplOpts : [['', '还没有预算模板']], c.budget_id || (tplOpts[0] || [''])[0]);
+  const fBudget = field('预算上限（¥）', budget), fDur = field('预算周期', bdur), fTpl = field('预算模板', tpl, '额度与周期跟随模板；修改模板会影响所有引用它的客户', true);
+  const sync = () => { fBudget.hidden = fDur.hidden = mode.value !== 'own'; fTpl.hidden = mode.value !== 'tpl'; };
+  mode.addEventListener('change', sync);
+  sync();
+  const region = sel([['', '不限制'], ['cn', CUST_REGION.cn], ['private', CUST_REGION.private]], c.allowed_model_region || '');
+  const dl = h('datalist', { id: 'dl' + (++uid) }, groups.map(g => h('option', { value: g })));
+  const dmodel = inp({ value: c.default_model || '', list: dl.id, maxlength: '128', placeholder: '可留空' });
+  const blocked = checkbox('禁用客户（其请求会被拒绝）', c.blocked);
+  const meta = h('textarea', { class: 'in mono', rows: '3', spellcheck: 'false', placeholder: '{"contract": "HT-2026-018"}' });
+  meta.value = c.metadata && Object.keys(c.metadata).length ? JSON.stringify(c.metadata, null, 2) : '';
+  formDrawer({
+    title: edit ? '编辑客户' : '添加客户', saveText: edit ? '保存修改' : '添加客户',
+    fields: [
+      field('客户 ID', id, edit ? '创建后不可修改' : '应用在请求的 user 字段中传入的值'), field('客户名称', alias),
+      h('h3', null, '预算'),
+      field('预算方式', mode, null, true), fBudget, fDur, fTpl,
+      h('h3', null, '限制'),
+      field('可用区域', region, '限制这位客户的请求只能由对应区域的部署处理'), field('默认模型', h('div', null, dmodel, dl), '记录在客户档案中的默认模型'),
+      field('状态', blocked, null, true),
+      field('元数据（JSON）', meta, null, true),
+    ],
+    onSubmit: async () => {
+      const metaV = jsonVal(meta, '元数据');
+      const next = { alias: alias.value.trim(), allowed_model_region: region.value, default_model: dmodel.value.trim(), blocked: blocked.box.checked, metadata: metaV || {} };
+      // max_budget and budget_id are mutually exclusive; with a template the window follows the template
+      if (mode.value === 'tpl') {
+        if (!tpl.value) throw new Error('还没有预算模板，请先在“预算模板”页面创建');
+        next.max_budget = null; next.budget_id = tpl.value;
+      } else {
+        next.budget_id = '';
+        next.max_budget = mode.value === 'own' ? numVal(budget) : null;
+        next.budget_duration = mode.value === 'own' ? bdur.value : '';
+        if (mode.value === 'own' && next.max_budget == null) throw new Error('请填写预算上限，或把预算方式改为“不设预算”');
+      }
+      if (edit) {
+        const body = changed(next, { alias: c.alias || '', allowed_model_region: c.allowed_model_region || '', default_model: c.default_model || '', blocked: !!c.blocked, metadata: c.metadata || {},
+          budget_id: c.budget_id || '', max_budget: c.max_budget == null ? null : c.max_budget, budget_duration: c.budget_duration || '' });
+        if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
+        body.user_id = c.user_id;
+        await POST('/customer/update', body);
+        toast('已保存客户修改');
+      } else {
+        const uidV = id.value.trim();
+        if (!uidV) throw new Error('请填写客户 ID');
+        const body = { user_id: uidV };
+        for (const f in next) { const v = next[f]; if (v === '' || v === null || v === false || (f === 'metadata' && !metaV)) continue; body[f] = v; }
+        await POST('/customer/new', body);
+        toast('已添加客户');
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+
+// ---------- 预算模板 ----------
+async function pageBudgets(root) {
+  let cache = null, usage = {};
+  const list = listView({
+    columns: [
+      { title: '预算模板', cell: b => h('span', { class: 'cell-main mono' }, b.budget_id) },
+      { title: '预算上限', cls: 'r num', cell: b => b.max_budget == null ? h('span', { class: 'muted' }, '不限') : fmtCNY(b.max_budget) },
+      { title: '预警额度', cls: 'r num', cell: b => b.soft_budget == null ? null : fmtCNY(b.soft_budget) },
+      { title: '周期', cell: b => fmtSpan(b.budget_duration) },
+      { title: '下次重置', cell: b => validTime(b.budget_reset_at) ? h('span', { class: 'num nowrap' }, fmtTime(b.budget_reset_at)) : null },
+      { title: 'RPM / TPM', cell: b => limitCell(b.rpm_limit, b.tpm_limit) },
+      { title: '并发', cls: 'r num', cell: b => b.max_parallel_requests || null },
+      { title: '引用客户', cls: 'r num', cell: b => usage[b.budget_id] ? h('a', { href: '#/customers?budget_id=' + encodeURIComponent(b.budget_id) }, usage[b.budget_id] + ' 个') : '0' },
+      { title: '更新时间', cell: b => h('span', { class: 'num nowrap' }, fmtTime(b.updated_at || b.created_at)) },
+    ].concat(S.canWrite ? [{ title: '操作', cls: 'actions', cell: b => [
+      h('button', { class: 'link', type: 'button', onclick: () => budgetForm(b, reload) }, '编辑'), h('button', { class: 'link danger', type: 'button', onclick: () => del(b) }, '删除')] }] : []),
+    fetch: async (limit, offset) => {
+      if (!cache) {
+        const r = await Promise.all([GET('/budget/list'), GET('/customer/list').catch(e => { if (e.auth) throw e; return []; })]);
+        cache = r[0] || []; usage = {};
+        (r[1] || []).forEach(c => { if (c.budget_id) usage[c.budget_id] = (usage[c.budget_id] || 0) + 1; });
+      }
+      return { data: cache.slice(offset, offset + limit), total: cache.length };
+    },
+    emptyTitle: '还没有预算模板',
+    emptyDesc: '预算模板是一组可复用的额度与周期。在“终端客户”中引用模板后，客户的预算跟随模板统一调整。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => budgetForm(null, reload) }, '创建预算模板') : null,
+  });
+  const reload = () => { cache = null; return list.reload(); };
+  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '预算模板是可复用的额度与周期，供“终端客户”引用；修改模板会影响所有引用它的客户。'), h('span', { class: 'grow' }),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => budgetForm(null, reload) }, icon('plus'), '创建预算模板') : null));
+  root.appendChild(list.el);
+  async function del(b) {
+    const n = usage[b.budget_id] || 0;
+    if (!(await confirmDlg({ title: '删除预算模板', message: '确定删除预算模板“' + b.budget_id + '”吗？', detail: n ? '有 ' + n + ' 个客户正在引用这个模板。请先在“终端客户”中为他们改用其他预算方式，否则这些客户的预算设置会失去依据。' : '删除后无法恢复。', confirmText: '删除', danger: true }))) return;
+    try { await POST('/budget/delete', { id: b.budget_id }); toast('已删除预算模板'); reload(); } catch (e) { fail(e); }
+  }
+  await list.reload();
+}
+function budgetForm(b, onDone) {
+  const edit = !!b;
+  b = b || {};
+  const id = inp({ value: b.budget_id || '', disabled: edit, maxlength: '128', placeholder: '留空自动生成，如 budget-standard' });
+  const max = num({ value: b.max_budget == null ? '' : b.max_budget, step: 'any', placeholder: '留空表示不限' });
+  const soft = num({ value: b.soft_budget == null ? '' : b.soft_budget, step: 'any', placeholder: '可留空' });
+  const bdur = budgetDurationSel(b.budget_duration);
+  const rpm = num({ value: b.rpm_limit || '', step: '1', placeholder: '不限' }), tpm = num({ value: b.tpm_limit || '', step: '1', placeholder: '不限' });
+  const par = num({ value: b.max_parallel_requests || '', step: '1', placeholder: '不限' });
+  formDrawer({
+    title: edit ? '编辑预算模板' : '创建预算模板', saveText: edit ? '保存修改' : '创建预算模板',
+    fields: [
+      field('模板 ID', id, edit ? '创建后不可修改' : '只能包含字母、数字和 _ . : @ -', true),
+      field('预算上限（¥）', max), field('预算周期', bdur),
+      field('预警额度（¥）', soft, '低于预算上限的提醒线（soft_budget）'), field('最大并发请求', par),
+      field('每分钟请求数 RPM', rpm), field('每分钟 Token 数 TPM', tpm),
+    ],
+    onSubmit: async () => {
+      const next = { max_budget: numVal(max), soft_budget: numVal(soft), budget_duration: bdur.value, rpm_limit: numVal(rpm) || 0, tpm_limit: numVal(tpm) || 0, max_parallel_requests: numVal(par) || 0 };
+      if (edit) {
+        const body = changed(next, { max_budget: b.max_budget == null ? null : b.max_budget, soft_budget: b.soft_budget == null ? null : b.soft_budget, budget_duration: b.budget_duration || '',
+          rpm_limit: b.rpm_limit || 0, tpm_limit: b.tpm_limit || 0, max_parallel_requests: b.max_parallel_requests || 0 });
+        if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
+        body.budget_id = b.budget_id;
+        await POST('/budget/update', body);
+        toast('已保存预算模板');
+      } else {
+        const body = {};
+        for (const f in next) { const v = next[f]; if (v === '' || v === null || v === 0) continue; body[f] = v; }
+        if (id.value.trim()) body.budget_id = id.value.trim();
+        await POST('/budget/new', body);
+        toast('已创建预算模板');
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+
+// ---------- 模型访问组 ----------
+async function pageGroups(root, params, alive) {
+  const box = h('section', { class: 'panel' });
+  const create = () => groupForm(null, load);
+  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '访问组是一组模型的名字。在密钥或团队的“模型范围”中勾选访问组，即授予组内全部模型；调整访问组后立即对引用它的密钥和团队生效。'), h('span', { class: 'grow' }),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: create }, icon('plus'), '创建访问组') : null));
+  root.appendChild(box);
+  // The list does not say whether a group is stored (editable here) or comes from deployment tags (404 on write).
+  const tagged = e => e.status === 404 ? new Error('这个访问组由模型部署的 access_groups 标签定义，不能在这里修改；请调整对应模型的配置。') : e;
+  async function del(g) {
+    if (!(await confirmDlg({ title: '删除访问组', message: '确定删除访问组“' + g.access_group + '”吗？', detail: '仍在模型范围中引用它的密钥和团队，将不再通过这个访问组获得模型权限。', confirmText: '删除', danger: true }))) return;
+    try { await api('DELETE', '/access_group/' + encodeURIComponent(g.access_group) + '/delete'); toast('已删除访问组'); load(); } catch (e) { fail(tagged(e)); }
+  }
+  async function load() {
+    mount(box, stateBox('loading', '正在加载…'));
+    let rows;
+    try { rows = ((await GET('/access_group/list')) || {}).access_groups || []; }
+    catch (e) { if (e.auth || !alive()) return; mount(box, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: load }, '重试'))); return; }
+    if (!alive()) return;
+    AG.clear(); rows.forEach(g => AG.add(g.access_group));
+    if (!rows.length) { mount(box, stateBox('empty', '还没有访问组', '把常一起授权的模型编成一组，例如“境内对话模型”，之后只需在密钥或团队上勾选这个组。', S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: create }, '创建访问组') : null)); return; }
+    mount(box, buildTable([
+      { title: '访问组', cell: g => h('span', { class: 'chip ag wide', title: g.access_group }, g.access_group) },
+      { title: '包含的模型', cell: g => (g.model_names || []).length ? g.model_names.map(m => h('span', { class: 'chip wide', title: m }, m)) : null },
+      { title: '模型数', cls: 'r num', cell: g => String((g.model_names || []).length) },
+      { title: '部署数', cls: 'r num', cell: g => String(g.deployment_count || 0) },
+    ].concat(S.canWrite ? [{ title: '操作', cls: 'actions', cell: g => [
+      h('button', { class: 'link', type: 'button', onclick: () => groupForm(g, load, tagged) }, '编辑'), h('button', { class: 'link danger', type: 'button', onclick: () => del(g) }, '删除')] }] : []), rows));
+  }
+  await load();
+}
+async function groupForm(g, onDone, tagged) {
+  let groups;
+  try { groups = await modelGroups(); } catch (e) { return fail(e); }
+  const edit = !!g;
+  g = g || {};
+  const name = inp({ value: g.access_group || '', disabled: edit, maxlength: '128', placeholder: '例如 cn-chat' });
+  const picker = modelPicker(groups, g.model_names, null, true);
+  formDrawer({
+    title: edit ? '编辑访问组' : '创建访问组', saveText: edit ? '保存修改' : '创建访问组',
+    fields: [
+      field('访问组名称', name, edit ? '创建后不可修改' : '只能包含字母、数字和 _ . : @ -，不能与模型同名', true),
+      field('包含的模型', picker.el, '至少选择一个模型', true),
+    ],
+    onSubmit: async () => {
+      const models = picker.get();
+      if (!edit && !name.value.trim()) throw new Error('请填写访问组名称');
+      if (!models.length) throw new Error('请至少选择一个模型');
+      if (edit) { try { await api('PUT', '/access_group/' + encodeURIComponent(g.access_group) + '/update', { model_names: models }); } catch (e) { throw tagged ? tagged(e) : e; } }
+      else await POST('/access_group/new', { access_group: name.value.trim(), model_names: models });
+      toast(edit ? '已保存访问组' : '已创建访问组');
+      if (onDone) onDone();
+    },
+  });
 }
 
 // ---------- 模型 ----------
@@ -1581,6 +2183,7 @@ async function modelForm(m, onDone) {
   const currency = sel([['CNY', '人民币 ¥'], ['USD', '美元 $（按汇率折算为人民币计费）']], String(I.currency || 'CNY').toUpperCase());
   const maxIn = num({ value: I.max_input_tokens || '', step: '1', placeholder: '不限' }), maxOut = num({ value: I.max_output_tokens || '', step: '1', placeholder: '不限' });
   const tags = inp({ value: (I.tags || []).join(', '), placeholder: '用逗号分隔，可留空' });
+  const agTags = inp({ value: (I.access_groups || []).join(', '), placeholder: '用逗号分隔，可留空' });
 
   let lastAuto = edit ? null : '';
   function onProvider(user) {
@@ -1616,7 +2219,7 @@ async function modelForm(m, onDone) {
       field('输入价格', cin), field('输出价格', cout),
       field('缓存读取价格', ccache), field('计价货币', currency),
       field('最大输入 tokens', maxIn), field('最大输出 tokens', maxOut),
-      field('标签', tags, null, true),
+      field('标签', tags), field('所属访问组', agTags, edit ? '填写后覆盖这个部署的访问组标签；留空保持不变。当前归属见“模型访问组”页面' : '把这个部署的模型归入访问组，用逗号分隔'),
     ],
     onSubmit: async () => {
       if (!name.value.trim()) throw new Error('请填写模型名称');
@@ -1625,14 +2228,14 @@ async function modelForm(m, onDone) {
       const params = { model: provider.value + '/' + upstream.value.trim(), api_base: base.value.trim(), api_version: version.value.trim(), rpm: numVal(rpm) || 0, tpm: numVal(tpm) || 0,
         max_parallel_requests: numVal(par) || 0, weight: numVal(weight) || 0, order: numVal(order) || 0, timeout: timeout.value.trim() };
       const info = { mode: mode.value, input_cost_per_mtok: numVal(cin) || 0, output_cost_per_mtok: numVal(cout) || 0, cache_read_cost_per_mtok: numVal(ccache) || 0, currency: currency.value,
-        max_input_tokens: numVal(maxIn) || 0, max_output_tokens: numVal(maxOut) || 0, tags: listVal(tags) };
+        max_input_tokens: numVal(maxIn) || 0, max_output_tokens: numVal(maxOut) || 0, tags: listVal(tags), access_groups: listVal(agTags) };
       let body;
       if (edit) {
         const p2 = changed(params, { model: P.model, api_base: P.api_base || '', api_version: P.api_version || '', rpm: P.rpm || 0, tpm: P.tpm || 0, max_parallel_requests: P.max_parallel_requests || 0,
           weight: P.weight || 0, order: P.order || 0, timeout: P.timeout || '' });
         if (p2.timeout === '') p2.timeout = '0s';
         const i2 = changed(info, { mode: I.mode || 'chat', input_cost_per_mtok: I.input_cost_per_mtok || 0, output_cost_per_mtok: I.output_cost_per_mtok || 0, cache_read_cost_per_mtok: I.cache_read_cost_per_mtok || 0,
-          currency: String(I.currency || 'CNY').toUpperCase(), max_input_tokens: I.max_input_tokens || 0, max_output_tokens: I.max_output_tokens || 0, tags: I.tags || [] });
+          currency: String(I.currency || 'CNY').toUpperCase(), max_input_tokens: I.max_input_tokens || 0, max_output_tokens: I.max_output_tokens || 0, tags: I.tags || [], access_groups: I.access_groups || [] });
         if (region.value) p2.region = region.value;
         if (format.value) p2.format = format.value;
         if (apiKey.value) p2.api_key = apiKey.value;
@@ -1657,7 +2260,29 @@ async function modelForm(m, onDone) {
 // ---------- 调用日志 ----------
 function localInputValue(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
 function logStatus(l) { const s = LOG_STATUS[l.status] || [l.status || '未知', '']; return badge(s[0], s[1]); }
+// Callers that signed in with an enterprise identity (IdP-issued JWT or a console SSO session) have no key:
+// the gateway records them under the pseudo hash "jwt:…" and the alias "sso:<user id>".
+function isExtCaller(l) { return /^jwt:/.test(l.key_hash || '') || /^sso:/.test(l.key_alias || ''); }
+function callerName(l) {
+  if (isExtCaller(l)) return [h('span', { class: 'badge plain line', title: '通过企业身份（JWT / SSO）调用，没有使用 API 密钥', style: 'margin-right:5px' }, '企业身份'), String(l.key_alias || '').replace(/^sso:/, '') || l.user_id || ''];
+  if (!l.key_hash && l.key_alias === 'master') return '主密钥';
+  return l.key_alias || (l.key_hash ? h('span', { class: 'mono' }, shortHash(l.key_hash)) : h('span', { class: 'muted' }, '—'));
+}
+// The gateway's own request id (the X-Request-Id header). Rows in LiteLLM's shape carry the response id in
+// request_id and the gateway id in gateway_request_id / litellm_call_id.
+function gatewayId(l) { return l.gateway_request_id || l.litellm_call_id || l.request_id || ''; }
+function logTags(l) { return Array.isArray(l.tags) ? l.tags : Array.isArray(l.request_tags) ? l.request_tags : []; }
+// The id of the upstream/gateway response object (chatcmpl-…, resp_…, msg_…), when the body was stored.
+function responseId(l) {
+  if (l.response_id) return String(l.response_id);
+  if (l.gateway_request_id && l.request_id && l.request_id !== l.gateway_request_id) return String(l.request_id);
+  const t = l.response_body || (typeof l.response === 'string' ? l.response : '');
+  if (!t) return '';
+  try { const o = JSON.parse(t); return o && typeof o.id === 'string' ? o.id : ''; }
+  catch (e) { const m = /"id"\s*:\s*"((?:resp|chatcmpl|msg|cmpl)[-_][^"\\]{1,120})"/.exec(t); return m ? m[1] : ''; }
+}
 async function pageLogs(root, params, alive) {
+  if (S.ta && !S.ta.team) { location.replace('#/myteam'); return; }
   const [teams, keys, groups] = await Promise.all([allTeams(), allKeys(), modelGroups()]);
   if (!alive()) return;
   const keyOpts = [['', '全部密钥']].concat(keys.map(k => [k.token, (k.key_alias || '未命名') + '  ' + (k.key_prefix || '')]));
@@ -1667,9 +2292,13 @@ async function pageLogs(root, params, alive) {
   const model = sel([['', '全部模型']].concat(groups.map(g => [g, g])), params.model || '');
   if (params.model && !groups.includes(params.model)) { model.appendChild(h('option', { value: params.model }, params.model)); model.value = params.model; }
   const key = sel(keyOpts, params.api_key || '');
-  const team = sel([['', '全部团队']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), params.team_id || '');
-  const status = sel([['', '全部状态'], ['success', '成功'], ['failure', '失败'], ['blocked', '已拦截']], params.status || '');
-  const rid = inp({ type: 'search', placeholder: '完整的请求 ID', value: params.request_id || '' });
+  const team = sel([['', '全部团队']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), S.ta ? S.ta.team : (params.team_id || ''), { disabled: !!S.ta });
+  const status = sel([['', '全部状态'], ['success', '成功'], ['failure', '失败'], ['blocked', '已拦截'], ['cancelled', '已取消']], params.status || '');
+  const rid = inp({ type: 'search', placeholder: '请求 ID 或响应 ID', value: params.request_id || '' });
+  const endUser = inp({ type: 'search', placeholder: '客户 ID（user 字段）', value: params.end_user || '' });
+  const tagDl = h('datalist', { id: 'dl' + (++uid) });
+  const tag = inp({ type: 'search', placeholder: '完整的标签', value: params.tag || '', list: tagDl.id });
+  if (!S.ta) GET('/global/spend/all_tag_names').then(r => { mount(tagDl, ((r && r.tag_names) || []).slice(0, 500).map(t => h('option', { value: t }))); }).catch(() => {});
   const userId = params.user_id || '';
   function timeRange() {
     const now = Date.now();
@@ -1682,20 +2311,22 @@ async function pageLogs(root, params, alive) {
   const list = listView({
     pageSize: 50,
     columns: [
-      { title: '时间', cell: l => h('span', { class: 'num nowrap' }, fmtTime(l.start_time)) },
+      { title: '时间', cell: l => validTime(l.start_time) ? h('div', { class: 'num nowrap' }, fmtTime(l.start_time).slice(11), h('div', { class: 'cell-sub' }, fmtTime(l.start_time).slice(0, 10))) : null },
       { title: '模型', cell: l => [h('div', { class: 'cell-main mono' }, l.model_group || '—'), l.provider ? h('div', { class: 'cell-sub mono' }, l.provider + (l.upstream_model ? '/' + l.upstream_model : '')) : null] },
-      { title: '密钥 / 团队', cell: l => [h('div', null, l.key_alias || (l.key_hash ? h('span', { class: 'mono' }, shortHash(l.key_hash)) : h('span', { class: 'muted' }, '—'))), l.team_id ? h('div', { class: 'cell-sub' }, teamName(teams, l.team_id)) : null] },
+      { title: '调用方 / 团队', cell: l => [h('div', null, callerName(l)), l.team_id ? h('div', { class: 'cell-sub' }, teamName(teams, l.team_id)) : null] },
+      { title: '终端客户', cls: 'clip', cell: l => l.end_user ? h('span', { title: l.end_user }, l.end_user) : null },
       { title: '状态', cell: l => [logStatus(l), l.status !== 'success' && l.http_status ? h('span', { class: 'cell-sub num' }, ' ' + l.http_status) : null] },
       { title: 'Tokens 入 / 出', cls: 'r num', cell: l => h('span', { class: 'nowrap' }, fmtInt(l.prompt_tokens) + ' / ' + fmtInt(l.completion_tokens)) },
-      { title: '费用', cls: 'r num', cell: l => fmtCNY(l.cost, true) },
+      { title: '费用', cls: 'r num', cell: l => h('span', { class: 'nowrap' }, fmtCNY(l.cost, true)) },
       { title: '延迟 / 首字', cls: 'r num', cell: l => h('span', { class: 'nowrap' }, fmtMs(l.latency_ms) + ' / ' + fmtMs(l.ttft_ms)) },
-      { title: '缓存 / 重试 / 回退', cell: l => {
-        const retries = Math.max(0, (l.attempts || 1) - 1);
-        if (!retries && !l.fallback_from && !(l.cache_hit === true || l.cache_hit === 'True')) return null;
-        return [(l.cache_hit === true || l.cache_hit === 'True') ? h('span', { class: 'badge plain accent', style: 'margin-right:4px' }, '缓存命中') : null, retries ? h('span', { class: 'badge plain warn' }, '重试 ' + retries + ' 次') : null, l.fallback_from ? h('div', { class: 'cell-sub', title: '原请求模型：' + l.fallback_from }, '回退自 ' + l.fallback_from) : null];
+      { title: '标签 / 缓存 / 重试', cell: l => {
+        const retries = Math.max(0, (l.attempts || 1) - 1), tags = logTags(l), hit = isTrue(l.cache_hit);
+        if (!retries && !l.fallback_from && !hit && !tags.length) return null;
+        return [tags.slice(0, 2).map(t => h('span', { class: 'chip', title: '标签：' + t }, t)), tags.length > 2 ? h('span', { class: 'muted nowrap', title: tags.join('\n') }, '+' + (tags.length - 2) + ' ') : null,
+          hit ? h('span', { class: 'badge plain accent', style: 'margin-right:4px' }, '缓存命中') : null, retries ? h('span', { class: 'badge plain warn' }, '重试 ' + retries + ' 次') : null, l.fallback_from ? h('div', { class: 'cell-sub', title: '原请求模型：' + l.fallback_from }, '回退自 ' + l.fallback_from) : null];
       } },
     ],
-    fetch: (limit, offset) => { const [s, e] = timeRange(); return GET('/spend/logs', { start_date: s, end_date: e, model: model.value, api_key: key.value, team_id: team.value, user_id: userId, status: status.value, request_id: rid.value.trim(), limit, offset }); },
+    fetch: (limit, offset) => { const [s, e] = timeRange(); return GET('/spend/logs', { start_date: s, end_date: e, model: model.value, api_key: key.value, team_id: team.value, user_id: userId, status: status.value, request_id: rid.value.trim(), end_user: endUser.value.trim(), tag: tag.value.trim(), limit, offset }); },
     onRow: logDetail,
     emptyTitle: '没有符合条件的调用记录', emptyDesc: '调整筛选条件，或等待应用通过网关发起请求。',
   });
@@ -1707,12 +2338,13 @@ async function pageLogs(root, params, alive) {
     apply();
   });
   [from, to, model, key, team, status].forEach(x => x.addEventListener('change', apply));
-  rid.addEventListener('input', debounce(apply, 350));
+  [rid, endUser, tag].forEach(x => x.addEventListener('input', debounce(apply, 350)));
   const reset = h('button', { class: 'btn', type: 'button', onclick: () => { if (location.hash !== '#/logs') location.hash = '#/logs'; else route(); } }, '重置');
   root.appendChild(h('div', { class: 'toolbar' },
     h('label', { class: 'f' }, h('span', null, '时间范围'), rangeSel), fromF, toF,
     h('label', { class: 'f' }, h('span', null, '模型'), model), h('label', { class: 'f' }, h('span', null, '密钥'), key),
     h('label', { class: 'f' }, h('span', null, '团队'), team), h('label', { class: 'f' }, h('span', null, '状态'), status),
+    h('label', { class: 'f' }, h('span', null, '终端客户'), endUser), h('label', { class: 'f' }, h('span', null, '标签'), tag, tagDl),
     h('label', { class: 'f w' }, h('span', null, '请求 ID'), rid),
     reset, h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: () => list.reload() }, icon('refresh'), '刷新')));
   if (userId) root.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '仅显示用户 ', h('span', { class: 'mono' }, userId), ' 的调用。点击“重置”查看全部。'));
@@ -1721,10 +2353,11 @@ async function pageLogs(root, params, alive) {
 
   function logDetail(l) {
     const pretty = s => { try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; } };
+    const rid2 = responseId(l), ext = isExtCaller(l), tags = logTags(l);
     const bodySec = (title, text) => text ? [h('div', { class: 'kv-sec', style: 'display:flex;align-items:center;gap:10px' }, h('span', { style: 'flex:1' }, title), copyBtn(() => text)), h('pre', { class: 'code', tabindex: '0' }, pretty(text))] : null;
     openOverlay('drawer', { title: '调用详情', wide: true, body: [
       kvList([
-        ['请求 ID', h('span', { class: 'mono' }, l.request_id)],
+        ['请求 ID', h('span', { class: 'mono' }, gatewayId(l))],
         ['状态', [logStatus(l), l.http_status ? h('span', { class: 'num' }, '  HTTP ' + l.http_status) : null]],
         l.error_code || l.error_message ? ['错误', h('div', null, l.error_code ? h('div', { class: 'mono' }, l.error_code) : null, h('div', { style: 'color:var(--bad)' }, l.error_message))] : null,
         ['开始时间', fmtTime(l.start_time)], ['结束时间', fmtTime(l.end_time)],
@@ -1734,13 +2367,18 @@ async function pageLogs(root, params, alive) {
         ['上游', h('span', { class: 'mono' }, (l.provider || '') + (l.upstream_model ? '/' + l.upstream_model : ''))],
         ['部署 ID', h('span', { class: 'mono' }, l.deployment_id)],
         ['尝试次数', (l.attempts || 0) + ' 次' + (l.fallback_from ? '，由 ' + l.fallback_from + ' 回退而来' : '')],
-        ['缓存', (l.cache_hit === true || l.cache_hit === 'True') ? '命中' : '未命中'],
+        ['缓存', isTrue(l.cache_hit) ? '命中' : '未命中'],
+        rid2 ? ['响应 ID', h('span', { class: 'mono' }, rid2)] : null,
       ]),
       h('div', { class: 'kv-sec' }, '用量与费用'),
       kvList([['输入 tokens', fmtInt(l.prompt_tokens)], ['输出 tokens', fmtInt(l.completion_tokens)], ['缓存读取 tokens', fmtInt(l.cache_read_tokens)], ['合计 tokens', fmtInt(l.total_tokens)], ['费用', fmtCNY(l.cost, true)]]),
       h('div', { class: 'kv-sec' }, '调用方'),
-      kvList([['密钥', [l.key_alias || h('span', { class: 'muted' }, '未命名'), l.key_hash ? h('div', { class: 'cell-sub mono' }, l.key_hash) : null]], ['团队', l.team_id ? teamName(teams, l.team_id) + '（' + l.team_id + '）' : ''], ['用户', l.user_id], ['终端用户', l.end_user],
-        ['来源 IP', h('span', { class: 'mono' }, l.client_ip)], ['User-Agent', l.user_agent], ['标签', l.tags && l.tags.length ? l.tags.map(t => h('span', { class: 'chip' }, t)) : ''], ['计费日', l.day]]),
+      kvList([
+        ext ? ['身份', [h('div', null, '企业身份（JWT / SSO），未使用 API 密钥'), h('div', { class: 'cell-sub mono' }, l.key_hash)]]
+          : ['密钥', [!l.key_hash && l.key_alias === 'master' ? '主密钥' : l.key_alias || h('span', { class: 'muted' }, l.key_hash ? '未命名' : '未识别'), l.key_hash ? h('div', { class: 'cell-sub mono' }, l.key_hash) : null,
+            !S.ta && /^[0-9a-f]{32,}$/.test(l.key_hash || '') ? h('button', { class: 'link', type: 'button', style: 'margin-left:-4px', onclick: () => keyDetail(l.key_hash, null, teams) }, '查看密钥（含已删除）') : null]],
+        ['团队', l.team_id ? teamName(teams, l.team_id) + '（' + l.team_id + '）' : ''], ['用户', l.user_id ? h('span', { class: 'mono' }, l.user_id) : ''], ['终端客户', l.end_user],
+        ['来源 IP', h('span', { class: 'mono' }, l.client_ip)], ['User-Agent', l.user_agent], ['标签', tags.length ? tags.map(t => h('span', { class: 'chip wide', title: t }, t)) : ''], ['计费日', l.day]]),
       bodySec('请求内容', l.request_body), bodySec('响应内容', l.response_body),
       !l.request_body && !l.response_body ? h('p', { class: 'sub', style: 'margin-top:16px' }, '这条记录没有保存请求与响应内容。需要时可在配置文件中开启 store_prompts。') : null,
     ] });
@@ -1786,7 +2424,12 @@ async function pageAudit(root) {
 async function pageSystem(root, params, alive) {
   mount(root, h('div', { class: 'panel' }, stateBox('loading', '正在加载系统状态…')));
   let groups = [];
-  try { const [st, g] = await Promise.all([GET('/admin/status'), modelGroups()]); applyStatus(st); groups = g; }
+  let sso = null, uiSet = null;
+  try {
+    const [st, g, sc, us] = await Promise.all([GET('/admin/status'), modelGroups(),
+      GET('/sso/config').catch(e => { if (e.auth) throw e; return null; }), GET('/get/ui_settings').catch(e => { if (e.auth) throw e; return null; })]);
+    applyStatus(st); groups = g; sso = sc; uiSet = us;
+  }
   catch (e) { if (e.auth || !alive()) return; mount(root, h('div', { class: 'panel' }, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: route }, '重试')))); return; }
   if (!alive()) return;
   clear(root);
@@ -1797,13 +2440,18 @@ async function pageSystem(root, params, alive) {
   const SCOPE = { global: '全局共享', team: '按团队隔离', key: '按密钥隔离' };
   const panel = (title, content, extra) => h('section', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, title), extra || null), h('div', { class: 'panel-b' }, content));
   const deps = st.deployments || [];
+  // Whether IdP-issued JWTs are accepted is shown only when /admin/status reports it; SSO login implies it.
+  const jwtRaw = [st.jwt_auth, st.jwt_enabled, cfg.jwt_auth, cfg.jwt_auth_enabled, cfg.jwt_enabled].find(v => v != null);
+  const jwtOn = jwtRaw != null ? !!(typeof jwtRaw === 'object' ? jwtRaw.enabled : jwtRaw) : (sso && sso.enabled ? true : null);
 
   root.appendChild(h('div', { class: 'grid cols-2' },
     panel('运行状态', kvList([
       ['版本', h('span', { class: 'mono' }, st.version)], ['已运行', fmtUptime(st.uptime_seconds)],
       ['数据库', st.db_ok ? badge('连接正常', 'ok') : badge('连接异常', 'bad')],
       ['模型部署', deps.length + ' 个，其中 ' + deps.filter(d => !d.Healthy).length + ' 个冷却中'],
-      ['当前身份', ROLE[S.role] || S.role], ['服务时区', cfg.timezone || '默认（Asia/Shanghai）'],
+      ['当前身份', (S.who && !S.isMaster ? S.who + ' · ' : '') + (ROLE[S.role] || S.role) + (isSSO(S.key) ? '（企业账号会话）' : '')], ['服务时区', cfg.timezone || '默认（Asia/Shanghai）'],
+      ['企业账号登录 (SSO)', sso == null ? h('span', { class: 'muted' }, '未知') : sso.enabled ? badge('已启用', 'ok') : badge('未启用', '')],
+      jwtOn == null ? null : ['JWT 身份认证', jwtOn ? badge('已启用', 'ok') : badge('未启用', '')],
     ])),
     panel('策略与设置', kvList([
       ['路由策略', (STRATEGY[cfg.routing_strategy] || cfg.routing_strategy || '默认') + (cfg.routing_strategy ? '（' + cfg.routing_strategy + '）' : '')],
@@ -1840,13 +2488,32 @@ async function pageSystem(root, params, alive) {
     ])),
     panel('响应缓存', cacheStats ? (cacheStats.length ? h('dl', { class: 'kv' }, cacheStats.map(p => [h('dt', { class: 'mono' }, p[0]), h('dd', { class: 'num' }, p[1])])) : stateBox('empty', '暂无缓存统计')) : stateBox('empty', '响应缓存未开启', '在配置文件的 cache 段开启后，这里会显示命中统计。'))));
 
+  // 团队管理员委托：全局管理员决定团队管理员可以修改团队的哪些设置（team_admin_editable_team_fields）
+  if (uiSet) {
+    const cur = new Set(((uiSet.values || {}).team_admin_editable_team_fields) || []);
+    const boxes = Object.keys(TA_FIELD).map(f => { const c = checkbox(TA_FIELD[f], cur.has(f), { disabled: !S.canWrite }); c.f = f; return c; });
+    const save = h('button', { class: 'btn sm primary', type: 'button', onclick: async () => {
+      const list = boxes.filter(c => c.box.checked).map(c => c.f);
+      if (list.includes('raise_max_budget') && !list.includes('max_budget')) { toast('“允许提高预算上限”需要同时勾选“预算上限”', true); return; }
+      save.disabled = true;
+      try { await api('PATCH', '/update/ui_settings', { team_admin_editable_team_fields: list }); toast('已保存团队管理员权限'); } catch (e) { fail(e); }
+      finally { save.disabled = false; }
+    } }, '保存');
+    root.appendChild(h('section', { class: 'panel' },
+      h('div', { class: 'panel-h' }, h('h2', null, '团队管理员权限'), h('span', { class: 'sub' }, '团队管理员始终可以管理本团队的成员与密钥；这里决定他们还能修改团队的哪些设置'), h('span', { class: 'grow' }), S.canWrite ? save : null),
+      h('div', { class: 'panel-b' }, h('div', { role: 'group', 'aria-label': '团队管理员可修改的团队设置', style: 'display:flex;flex-wrap:wrap;gap:8px 22px' }, boxes),
+        h('p', { class: 'sub', style: 'margin-top:10px' }, '模型范围、数据驻留和禁用状态始终只能由全局管理员修改。未勾选“允许提高预算上限”时，团队管理员只能调低团队预算。'))));
+  }
+
   // 接入示例
   const origin = location.origin + BASE;
   const model = groups[0] || '模型名称';
   const SNIPPETS = [
     ['curl', 'curl ' + origin + '/v1/chat/completions \\\n  -H "Authorization: Bearer sk-你的密钥" \\\n  -H "Content-Type: application/json" \\\n  -d \'{\n    "model": "' + model + '",\n    "messages": [{"role": "user", "content": "你好"}]\n  }\''],
     ['OpenAI SDK', 'from openai import OpenAI\n\nclient = OpenAI(\n    base_url="' + origin + '/v1",\n    api_key="sk-你的密钥",\n)\n\nresp = client.chat.completions.create(\n    model="' + model + '",\n    messages=[{"role": "user", "content": "你好"}],\n)\nprint(resp.choices[0].message.content)'],
+    ['Responses API', 'curl ' + origin + '/v1/responses \\\n  -H "Authorization: Bearer sk-你的密钥" \\\n  -H "Content-Type: application/json" \\\n  -d \'{\n    "model": "' + model + '",\n    "input": "你好"\n  }\''],
     ['Claude Code', 'export ANTHROPIC_BASE_URL=' + origin + '\nexport ANTHROPIC_AUTH_TOKEN=sk-你的密钥\nexport ANTHROPIC_MODEL=' + model + '\n\nclaude'],
+    ['Codex CLI', '# Codex CLI 等使用 Responses API 的工具：把 OpenAI 地址指向网关\nexport OPENAI_BASE_URL=' + origin + '/v1\nexport OPENAI_API_KEY=sk-你的密钥\n\ncodex --model ' + model],
   ];
   let cur = 0;
   const pre = h('pre', { class: 'code nowrap', tabindex: '0' });
@@ -1859,7 +2526,7 @@ async function pageSystem(root, params, alive) {
   root.appendChild(h('section', { class: 'panel' },
     h('div', { class: 'panel-h' }, h('h2', null, '接入示例'), h('span', { class: 'sub' }, '把 sk-你的密钥 替换为在“API 密钥”页面创建的密钥'), h('span', { class: 'grow' }), seg, copyBtn(() => SNIPPETS[cur][1])),
     h('div', { class: 'panel-b' }, pre,
-      h('p', { class: 'sub', style: 'margin-top:10px' }, '网关地址：', h('span', { class: 'mono' }, origin), '。兼容 OpenAI 接口（/v1/chat/completions 等）与 Anthropic 接口（/v1/messages）。'))));
+      h('p', { class: 'sub', style: 'margin-top:10px' }, '网关地址：', h('span', { class: 'mono' }, origin), '。兼容 OpenAI 接口（/v1/chat/completions、/v1/responses 等）与 Anthropic 接口（/v1/messages）。'))));
 }
 
 // ---------- boot ----------
