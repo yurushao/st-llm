@@ -122,6 +122,12 @@ func (st *state) resolveModel() bool {
 		st.fail(e)
 		return false
 	}
+	// A caller-private alias (key `aliases`, team `model_aliases`; the key's wins) only renames: everything
+	// below — resolution, access control, budgets, routing — is done on the target, so an alias can never
+	// reach a model the caller's allow-lists do not grant. Gateway-wide aliases are resolved by the router.
+	if target, isAlias := st.id.ResolveAlias(model); isAlias {
+		model = target
+	}
 	st.model = model
 	st.log.ModelGroup = truncate(model, 128)
 	group, ok := st.a.router.Resolve(model)
@@ -164,17 +170,24 @@ func (st *state) resolveModel() bool {
 		st.fail(core.AsError(err))
 		return false
 	}
+	if !st.customerDefaultModel() {
+		return false
+	}
+	st.log.Tags = requestTags(st.r, st.body)
+	if !st.attachPools() {
+		return false
+	}
 	if err := st.a.auth.CheckBudget(st.r.Context(), st.id); err != nil {
 		st.fail(budgetError(err))
 		return false
 	}
-	if err := st.a.auth.CheckModelBudget(st.r.Context(), st.id, model, group); err != nil {
-		st.fail(budgetError(err))
-		return false
+	if err := st.a.auth.CheckModelBudget(st.r.Context(), st.id, st.model, st.group); err != nil {
+		if !st.budgetFallback(err) {
+			return false
+		}
 	}
 	st.stream, _ = st.body["stream"].(bool)
 	st.log.Stream = st.stream
-	st.log.Tags = requestTags(st.r, st.body)
 	st.log.EndUser = endUser(st.body)
 	if eu := st.id.ExternalEndUser(); eu != "" { // asserted by the identity provider: not overridable by the body
 		st.log.EndUser = eu
@@ -209,11 +222,22 @@ func requestTags(r *http.Request, body map[string]any) []string {
 	if md, ok := body["metadata"].(map[string]any); ok {
 		add(md["tags"])
 	}
-	if h := r.Header.Get("X-Stllm-Tags"); h != "" {
+	for _, name := range []string{"X-Stllm-Tags", "X-Litellm-Tags"} {
+		h := r.Header.Get(name)
+		if h == "" {
+			continue
+		}
+	next:
 		for _, t := range strings.Split(h, ",") {
-			if t = strings.TrimSpace(t); t != "" && len(tags) < 16 {
-				tags = append(tags, truncate(t, 64))
+			if t = truncate(strings.TrimSpace(t), 64); t == "" || len(tags) >= 16 {
+				continue
 			}
+			for _, have := range tags {
+				if have == t {
+					continue next
+				}
+			}
+			tags = append(tags, t)
 		}
 	}
 	return tags
@@ -270,6 +294,9 @@ func (st *state) rateLimit() bool {
 		}
 		if st.id.TeamID != "" && (st.id.TeamRPM > 0 || st.id.TeamTPM > 0) {
 			limits = append(limits, ratelimit.Limit{Scope: "team:" + st.id.TeamID, RPM: st.id.TeamRPM, TPM: st.id.TeamTPM})
+		}
+		if st.id.OrgID != "" && (st.id.OrgRPM > 0 || st.id.OrgTPM > 0) {
+			limits = append(limits, ratelimit.Limit{Scope: "org:" + st.id.OrgID, RPM: st.id.OrgRPM, TPM: st.id.OrgTPM})
 		}
 	}
 	if rl.GlobalRPM > 0 {
@@ -462,7 +489,110 @@ func (st *state) routeRequest(filter func(*core.Deployment) bool) router.Request
 		ContextWindowFallbacks: allowed(perRequestFallbacks(st.body, "context_window_fallbacks")),
 		ContentPolicyFallbacks: allowed(perRequestFallbacks(st.body, "content_policy_fallbacks")),
 		NumRetries:             perRequestRetries(st.body),
+		Strategy:               perRequestStrategy(st.body),
 	}
+}
+
+// perRequestStrategy reads router_settings_override.routing_strategy: the caller may choose how the router
+// picks among the deployments it would consider anyway (it adds no deployment and lifts no limit).
+func perRequestStrategy(body map[string]any) string {
+	if ov, ok := body["router_settings_override"].(map[string]any); ok {
+		if s, ok := ov["routing_strategy"].(string); ok {
+			return truncate(s, 64)
+		}
+	}
+	return ""
+}
+
+// regionServes reports whether the model group has a deployment the identity's data-residency policy admits.
+func (st *state) regionServes(group string) bool {
+	cnOnly := st.cfg.General.DataResidency == "cn_only" || st.id.CNOnly
+	for _, d := range st.a.router.GroupDeployments(group) {
+		if cnOnly && d.Region == core.RegionGlobal {
+			continue
+		}
+		if st.id.RegionOnly != "" && d.Region != st.id.RegionOnly {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// customerDefaultModel applies the customer's default_model: when the customer is restricted to a region
+// and the requested model has no deployment there, the request is served by the customer's default model
+// instead of being refused (LiteLLM documents the field as "if no equivalent model in allowed region —
+// default all requests to this model"). The substitute passes the same access checks as a model the caller
+// named itself, so it cannot be used to reach a model outside the calling key's allow-list.
+func (st *state) customerDefaultModel() bool {
+	def := st.id.CustomerDefaultModel
+	if def == "" || st.id.CustomerRegion == "" || def == st.model || st.regionServes(st.group) {
+		return true
+	}
+	group, ok := st.a.router.Resolve(def)
+	if !ok || !st.regionServes(group) {
+		return true // nothing better to offer: the residency filter refuses the original request as before
+	}
+	if err := st.a.auth.CheckModel(st.id, def, group); err != nil {
+		st.fail(core.AsError(err))
+		return false
+	}
+	st.log.FallbackFrom = st.group
+	st.model, st.group, st.log.ModelGroup = def, group, group
+	return true
+}
+
+// attachPools makes the request draw on the shared budgets it falls under: declared tags it carries and
+// the model access groups through which its caller reaches the model.
+func (st *state) attachPools() bool {
+	var refs []core.Charge
+	for _, t := range st.log.Tags {
+		refs = append(refs, core.Charge{Kind: core.ScopeTag, ID: t})
+	}
+	for _, g := range st.a.auth.GrantingGroups(st.id, st.group) {
+		refs = append(refs, core.Charge{Kind: core.ScopeAccessGroup, ID: g})
+	}
+	if len(refs) == 0 {
+		return true
+	}
+	if err := st.a.auth.AttachPools(st.r.Context(), st.id, refs); err != nil {
+		st.fail(core.AsError(err))
+		return false
+	}
+	return true
+}
+
+// budgetFallback handles a spent per-model budget of the key: when the key names budget fallbacks for the
+// model, the first of them that the caller may call and whose own budget is not spent serves the request.
+// Returns false after writing the error.
+func (st *state) budgetFallback(cause error) bool {
+	e := core.AsError(cause)
+	if e.Code != core.CodeBudgetExceeded || len(st.id.BudgetFallbacks) == 0 {
+		st.fail(budgetError(cause))
+		return false
+	}
+	list := st.id.BudgetFallbacks[st.group]
+	if len(list) == 0 {
+		list = st.id.BudgetFallbacks[st.model]
+	}
+	for _, name := range list {
+		group, ok := st.a.router.Resolve(name)
+		if !ok || group == st.group {
+			continue
+		}
+		if st.a.auth.CheckModel(st.id, name, group) != nil {
+			continue
+		}
+		if st.a.auth.CheckModelBudget(st.r.Context(), st.id, name, group) != nil {
+			continue
+		}
+		st.log.FallbackFrom = st.group
+		st.model, st.group, st.log.ModelGroup = name, group, group
+		st.w.Header().Set("X-Stllm-Budget-Fallback", group)
+		return st.attachPools() // the substitute's access groups are charged too
+	}
+	st.fail(budgetError(cause))
+	return false
 }
 
 // fail writes the error to the client and records the request.
@@ -574,6 +704,7 @@ func (st *state) finish(u core.Usage, cost float64, streamErr *core.Error) {
 		st.a.auth.AddSpend(st.id, cost)
 	}
 	l.SkipUserSpend = st.id.SkipUserSpend()
+	l.Charges = st.id.Charges()
 	if cost > 0 && l.EndUser != "" && st.id != nil && st.id.EndUser == "" {
 		// A paying request named a customer nobody declared: have its record created with the spend, while
 		// the creation caps allow (see customers_auto.go).

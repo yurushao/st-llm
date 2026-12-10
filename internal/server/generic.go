@@ -319,7 +319,7 @@ func (a *App) handleModels(w http.ResponseWriter, r *http.Request) {
 	cnOnly := cfg.General.DataResidency == "cn_only" || id.CNOnly
 	data := []any{}
 	for _, g := range a.router.Groups() {
-		if !id.IsMaster && (!a.auth.ListAllows(id.KeyModels, g) || !a.auth.ListAllows(id.TeamModels, g)) {
+		if !id.IsMaster && (!a.auth.ListAllows(id.KeyModels, g) || !a.auth.ListAllows(id.TeamModels, g) || !a.auth.ListAllows(id.OrgModels, g)) {
 			continue
 		}
 		owner, visible := "", false
@@ -335,7 +335,27 @@ func (a *App) handleModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for alias, target := range cfg.Router.ModelAliases {
-		if id.IsMaster || (auth.ModelAllowed(id.KeyModels, alias) && auth.ModelAllowed(id.TeamModels, alias)) {
+		group, _ := a.router.Resolve(target)
+		orgOK := auth.ModelAllowed(id.OrgModels, alias) || a.auth.ListAllows(id.OrgModels, group)
+		if id.IsMaster || (auth.ModelAllowed(id.KeyModels, alias) && auth.ModelAllowed(id.TeamModels, alias) && orgOK) {
+			data = append(data, map[string]any{"id": alias, "object": "model", "created": a.started.Unix(), "owned_by": "alias:" + target})
+		}
+	}
+	// The caller's private aliases (key `aliases`, team `model_aliases`) whose target it may actually call.
+	for _, alias := range sortedAliasNames(id.Aliases) {
+		target := id.Aliases[alias]
+		group, ok := a.router.Resolve(target)
+		if !ok || a.auth.CheckModel(id, target, group) != nil {
+			continue
+		}
+		dup := false
+		for _, d := range data {
+			if d.(map[string]any)["id"] == alias {
+				dup = true
+				break
+			}
+		}
+		if !dup {
 			data = append(data, map[string]any{"id": alias, "object": "model", "created": a.started.Unix(), "owned_by": "alias:" + target})
 		}
 	}

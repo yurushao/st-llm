@@ -1061,6 +1061,13 @@ func (a *App) observeBatch(caller *auth.Identity, o *ownedObject, dep *core.Depl
 	if caller != nil && !caller.IsMaster && caller.KeyHash != "" && caller.KeyHash == o.KeyHash {
 		a.auth.AddSpend(caller, cost) // in-memory budget counters; other replicas / keys catch up from the store
 	}
+	if o.TeamID != "" { // the batch is charged to the organization of the team that submitted it
+		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if t, terr := a.auth.LookupTeam(lctx, o.TeamID); terr == nil && t.OrgID != "" {
+			l.Charges = []core.Charge{{Kind: core.ScopeOrg, ID: t.OrgID}}
+		}
+		cancel()
+	}
 	a.metrics.ObserveRequest(&l)
 	a.recorder.Record(&l)
 }

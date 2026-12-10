@@ -21,6 +21,7 @@ func customerView(u *core.EndUserRecord, b *core.BudgetRecord) map[string]any {
 		"allowed_model_region": nilIfBlank(u.AllowedRegion), "default_model": nilIfBlank(u.DefaultModel),
 		"budget_id": nilIfBlank(u.BudgetID), "metadata": u.Metadata, "created_at": u.CreatedAt, "litellm_budget_table": nil,
 	}
+	windowConfigView(out, u.BudgetLimits)
 	if u.Metadata == nil {
 		out["metadata"] = map[string]any{}
 	}
@@ -46,7 +47,7 @@ func (a *App) customerBudget(ctx context.Context, ids core.IdentityStore, u *cor
 
 var customerFields = map[string]bool{
 	"user_id": true, "alias": true, "blocked": true, "max_budget": true, "budget_id": true, "budget_duration": true,
-	"allowed_model_region": true, "default_model": true, "metadata": true,
+	"allowed_model_region": true, "default_model": true, "metadata": true, "budget_limits": true,
 }
 
 func (a *App) applyCustomerPatch(ctx context.Context, ids core.IdentityStore, p patch, u *core.EndUserRecord) error {
@@ -69,6 +70,17 @@ func (a *App) applyCustomerPatch(ctx context.Context, ids core.IdentityStore, p 
 	}
 	if len(u.Alias) > 128 || len(u.DefaultModel) > 128 {
 		return core.ErrBadRequest("alias / default_model 长度不能超过 128")
+	}
+	if _, err := parseBudgetLimits(p, &u.BudgetLimits); err != nil {
+		return err
+	}
+	if p.has("default_model") && u.DefaultModel != "" {
+		// LiteLLM refuses a default model the proxy does not serve (422).
+		if _, ok := a.router.Resolve(u.DefaultModel); !ok {
+			e := core.NewError(422, core.CodeInvalidRequest, "default_model 不是网关中已配置的模型 (Default Model not on proxy. Configure via `/model/new` or config.yaml): "+truncate(u.DefaultModel, 128))
+			e.Param = "default_model"
+			return e
+		}
 	}
 	switch u.AllowedRegion {
 	case "", core.RegionCN, core.RegionPrivate:
@@ -116,6 +128,9 @@ func (a *App) customerNew(w http.ResponseWriter, r *http.Request, id *auth.Ident
 	if err := a.applyCustomerPatch(r.Context(), ids, p, u); err != nil {
 		return err
 	}
+	if err := a.saveWindows(r.Context(), core.ScopeEndUser, u.ID, u.BudgetLimits, true); err != nil {
+		return err
+	}
 	if err := ids.CreateEndUser(r.Context(), u); err != nil {
 		return err
 	}
@@ -144,6 +159,11 @@ func (a *App) customerUpdate(w http.ResponseWriter, r *http.Request, id *auth.Id
 	}
 	if err := a.applyCustomerPatch(r.Context(), ids, p, u); err != nil {
 		return err
+	}
+	if p.has("budget_limits") {
+		if err := a.saveWindows(r.Context(), core.ScopeEndUser, u.ID, u.BudgetLimits, false); err != nil {
+			return err
+		}
 	}
 	if err := ids.UpdateEndUser(r.Context(), u); err != nil {
 		return err
@@ -176,7 +196,11 @@ func (a *App) customerInfo(w http.ResponseWriter, r *http.Request, _ *auth.Ident
 			}
 		}
 	}
-	writeJSON(w, 200, customerView(u, a.customerBudget(r.Context(), ids, u)))
+	cv := customerView(u, a.customerBudget(r.Context(), ids, u))
+	if len(u.BudgetLimits) > 0 {
+		cv["budget_limits"] = a.windowState(r.Context(), core.ScopeEndUser, u.ID, u.BudgetLimits)
+	}
+	writeJSON(w, 200, cv)
 	return nil
 }
 

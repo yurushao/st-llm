@@ -1,10 +1,8 @@
 package server
 
-import "net/http"
-
 // registerIdentity registers the membership, access-group, customer and budget routes. Routes that a team
 // administrator may also use are registered with delegated(); everything else is global-only.
-func (a *App) registerIdentity(mux *http.ServeMux, rd, wr func(string, adminHandler)) {
+func (a *App) registerIdentity(mux *routeMux, rd, wr func(string, adminHandler)) {
 	// keys of a team: global handler for global authorities, a confined handler for team administrators
 	mux.HandleFunc("POST /key/generate", a.delegated(true, a.keyGenerate, a.taKeyGenerate))
 	mux.HandleFunc("POST /key/update", a.delegated(true, a.keyUpdate, a.taKeyUpdate))
@@ -36,6 +34,15 @@ func (a *App) registerIdentity(mux *http.ServeMux, rd, wr func(string, adminHand
 	rd("GET /access_group/{name}/info", a.accessGroupInfo)
 	wr("PUT /access_group/{name}/update", a.accessGroupUpdate)
 	wr("DELETE /access_group/{name}/delete", a.accessGroupDelete)
+	rd("GET /access_group/{name}/budget", a.accessGroupBudget)
+	wr("PUT /access_group/{name}/budget", a.accessGroupBudget)
+	wr("DELETE /access_group/{name}/budget", a.accessGroupBudget)
+
+	wr("POST /tag/new", a.tagSave(true))
+	wr("POST /tag/update", a.tagSave(false))
+	wr("POST /tag/delete", a.tagDelete)
+	rd("GET /tag/list", a.tagList)
+	rd("POST /tag/info", a.tagInfo)
 
 	for _, prefix := range []string{"/customer", "/end_user"} {
 		wr("POST "+prefix+"/new", a.customerNew)

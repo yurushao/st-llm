@@ -68,7 +68,7 @@ func (a *App) closeExtensions() {
 }
 
 // registerExtensions adds the Responses, Files and Batches routes (with and without the /v1 prefix).
-func (a *App) registerExtensions(mux *http.ServeMux) {
+func (a *App) registerExtensions(mux *routeMux) {
 	route := func(method, path string, h http.HandlerFunc) {
 		mux.HandleFunc(method+" /v1"+path, h)
 		mux.HandleFunc(method+" "+path, h)

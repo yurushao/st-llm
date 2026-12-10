@@ -178,6 +178,20 @@ func (a *App) budgetInfo(w http.ResponseWriter, r *http.Request, _ *auth.Identit
 	}
 	out := []any{}
 	for _, bid := range bids {
+		// The budget of an organization, tag or access group is addressed as "org:<id>", "tag:<name>",
+		// "access_group:<name>" (the budget_id those objects report).
+		if kind, pid, ok := strings.Cut(bid, ":"); ok && (kind == core.ScopeOrg || kind == core.ScopeTag || kind == core.ScopeAccessGroup) {
+			if bs, berr := a.budgets(); berr == nil {
+				if pool, perr := a.rolledPool(r.Context(), bs, kind, pid); perr == nil {
+					v := poolBudgetView(pool)
+					v["budget_id"], v["spend"] = bid, pool.Spend
+					out = append(out, v)
+				} else if !errors.Is(perr, core.ErrStoreNotFound) {
+					return perr
+				}
+			}
+			continue
+		}
 		b, gerr := ids.GetBudget(r.Context(), bid)
 		if errors.Is(gerr, core.ErrStoreNotFound) {
 			continue
@@ -219,7 +233,7 @@ func (a *App) budgetDelete(w http.ResponseWriter, r *http.Request, id *auth.Iden
 		}
 		if refs > 0 {
 			e := core.NewError(http.StatusConflict, core.CodeConflict,
-				fmt.Sprintf("预算 %s 仍被 %d 个客户引用, 不能删除; 请先为这些客户更换或解除预算 (budget is still referenced by %d customers)", bid, refs, refs))
+				fmt.Sprintf("预算 %s 仍被 %d 个客户 / 密钥 / 团队成员引用, 不能删除; 请先为它们更换或解除预算 (budget is still referenced by %d customers, keys or team members)", bid, refs, refs))
 			return e
 		}
 	} else if err := ids.DeleteBudget(r.Context(), bid); err != nil {

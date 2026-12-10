@@ -72,7 +72,8 @@ type App struct {
 	// (LiteLLM-compatible /model/info view and mock_response support).
 	dbModels atomic.Pointer[map[string]*dbModel]
 
-	identity identityState // runtime access groups; see authz.go / access_groups.go
+	identity identityState            // runtime access groups; see authz.go / access_groups.go
+	routes   atomic.Pointer[[]string] // every registered "METHOD /path" pattern; see openapi.go
 
 	httpSrv  *http.Server
 	bg       sync.WaitGroup
@@ -108,7 +109,7 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	if a.store, err = store.Open(ctx, cfg.General.DatabaseURL); err != nil {
 		return nil, fmt.Errorf("连接数据库失败: %w", err)
 	}
-	a.metrics = observe.NewMetrics()
+	a.metrics = observe.NewMetricsWith(observe.MetricsOptions{PerKey: cfg.Logging.MetricsPerKey, MaxSeries: cfg.Logging.MetricsMaxSeries})
 	a.alerter = observe.NewAlerter(cfg.Alerting, nil, a.log)
 	a.alerter.SetMetrics(a.metrics)
 
@@ -153,6 +154,7 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 		MasterKey: cfg.General.MasterKey, CacheTTL: cfg.General.AuthCacheTTL.D(),
 		AllowStaleOnErr:  *cfg.General.AllowOnDBUnavailable,
 		BudgetThresholds: cfg.Alerting.BudgetThresholds, Location: a.loc, Alerter: a.alerter, Logger: a.log,
+		OnBudget: a.budgetGauge(),
 	})
 	a.applyPolicy(cfg)
 	a.autoCust = newAutoCustomers(a.store)
@@ -175,6 +177,24 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	a.bg.Add(1)
 	go a.background()
 	return a, nil
+}
+
+// budgetGauge feeds the remaining-budget gauges of the opt-in per-key metrics (nil when they are off, so the
+// request path pays nothing).
+func (a *App) budgetGauge() func(kind, id, alias string, max *float64, spend float64, resetAt *time.Time) {
+	if !a.metrics.PerKeyEnabled() {
+		return nil
+	}
+	return func(kind, id, alias string, max *float64, spend float64, resetAt *time.Time) {
+		switch kind {
+		case "key":
+			a.metrics.SetBudget(observe.BudgetKey, id, alias, max, spend, resetAt)
+		case "team":
+			a.metrics.SetBudget(observe.BudgetTeam, id, alias, max, spend, resetAt)
+		case "user":
+			a.metrics.SetBudget(observe.BudgetUser, id, alias, max, spend, resetAt)
+		}
+	}
 }
 
 // applyPolicy pushes the reloadable policy switches into the components that enforce them.
@@ -340,6 +360,7 @@ func (a *App) deploymentFromRecord(cfg *config.Config, r *core.ModelRecord) (*co
 		return nil, "", err
 	}
 	d.ID, d.Source = r.ID, "db"
+	d.Blocked, _ = r.Info["blocked"].(bool)
 	d.Guarded = !cfg.General.AllowLoopbackModelEndpoints
 	return d, mock, nil
 }
@@ -490,7 +511,7 @@ func sanitizeID(s string) string {
 
 // Handler builds the full route table.
 func (a *App) Handler() http.Handler {
-	mux := http.NewServeMux()
+	mux := newRouteMux()
 
 	// data plane: every route is available with and without the /v1 prefix
 	llm := func(path string, h http.HandlerFunc) {
@@ -524,6 +545,7 @@ func (a *App) Handler() http.Handler {
 		a.registerSSO(mux)
 		a.registerUI(mux)
 	}
+	a.routes.Store(&mux.routes)
 	return a.middleware(mux)
 }
 

@@ -430,6 +430,20 @@ func (a *App) taTeamUpdate(w http.ResponseWriter, r *http.Request, ta *teamAdmin
 			if len(t.Metadata) == 0 && len(v) == 0 {
 				continue
 			}
+		case "budget_limits":
+			// Resending the windows unchanged is not an edit; changing them is never delegated.
+			var v []core.BudgetWindow
+			if _, err := parseBudgetLimits(p, &v); err != nil {
+				return err
+			}
+			same := len(v) == len(t.BudgetLimits)
+			for i := 0; same && i < len(v); i++ {
+				same = v[i].Duration == t.BudgetLimits[i].Duration && v[i].MaxBudget == t.BudgetLimits[i].MaxBudget
+			}
+			if !same {
+				return deny(f)
+			}
+			continue
 		case "max_budget":
 			var v *float64
 			if err := p.optFloat(f, &v); err != nil {

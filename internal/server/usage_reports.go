@@ -33,7 +33,7 @@ func (a *App) reports() (core.ReportStore, error) {
 	return nil, errNoReportStore
 }
 
-func (a *App) registerUsageReports(mux *http.ServeMux, rd func(string, adminHandler)) {
+func (a *App) registerUsageReports(mux *routeMux, rd func(string, adminHandler)) {
 	rd("GET /spend/tags", a.spendTags)
 	rd("GET /global/spend/tags", a.spendTags)
 	rd("GET /global/spend/all_tag_names", a.tagNames)
@@ -41,6 +41,7 @@ func (a *App) registerUsageReports(mux *http.ServeMux, rd func(string, adminHand
 	rd("GET /global/spend/report", a.spendReport)
 	rd("GET /global/activity/model", a.activityByModel)
 	rd("GET /global/activity/exceptions", a.activityExceptions)
+	rd("GET /global/activity/exceptions/deployment", a.activityExceptionsByDeployment)
 
 	user := dailySpec{kind: core.DailyEntity}
 	// A user may read its own activity with any of its keys (the user filter is forced to the key's owner and
@@ -59,6 +60,36 @@ func (a *App) registerUsageReports(mux *http.ServeMux, rd func(string, adminHand
 			forceQuery(r, "team_ids", tid)
 			return a.dailyActivity(team, true)(w, r, ta.id)
 		}))
+	// An organization's activity is that of its teams (the rollup has no organization dimension of its own);
+	// the entity breakdown is per team.
+	rd("GET /organization/daily/activity", func(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+		bs, err := a.budgets()
+		if err != nil {
+			return err
+		}
+		orgIDs := csvParam(r, "organization_ids", "organization_id")
+		if len(orgIDs) == 0 {
+			orgs, lerr := a.listOrgs(r.Context())
+			if lerr != nil {
+				return lerr
+			}
+			for i := range orgs {
+				orgIDs = append(orgIDs, orgs[i].ID)
+			}
+		}
+		teamIDs := []string{"~no-team~"} // never a valid team id: an organization without teams has no activity
+		for _, oid := range orgIDs {
+			ts, terr := bs.ListTeamsByOrg(r.Context(), oid)
+			if terr != nil {
+				return terr
+			}
+			for i := range ts {
+				teamIDs = append(teamIDs, ts[i].ID)
+			}
+		}
+		forceQuery(r, "team_ids", strings.Join(teamIDs, ","))
+		return a.dailyActivity(team, true)(w, r, id)
+	})
 	rd("GET /tag/daily/activity", a.dailyActivity(dailySpec{kind: core.DailyTag, entity: "tag"}, true))
 	cust := dailySpec{kind: core.DailyCustomer, entity: "end_user"}
 	rd("GET /customer/daily/activity", a.dailyActivity(cust, true))
@@ -821,6 +852,39 @@ func (a *App) activityExceptions(w http.ResponseWriter, r *http.Request, _ *auth
 		sum += rows[i].Failures
 	}
 	writeJSON(w, 200, map[string]any{"daily_data": daily, "sum_api_exceptions": sum})
+	return nil
+}
+
+// activityExceptionsByDeployment serves /global/activity/exceptions/deployment: failed requests per
+// deployment in the date range. The daily rollup has no deployment dimension, so this one reads the request
+// log (bounded by the required date range and the log retention).
+func (a *App) activityExceptionsByDeployment(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	f, err := a.logFilter(r)
+	if err != nil {
+		return err
+	}
+	if f.Start.IsZero() {
+		return paramErr("start_date", "缺少参数 start_date")
+	}
+	rows, err := a.store.Summary(r.Context(), f, "deployment")
+	if err != nil {
+		return err
+	}
+	data := []any{}
+	var sum int64
+	for _, row := range rows {
+		if row.Failures == 0 || row.Group == "" {
+			continue
+		}
+		item := map[string]any{"deployment_id": row.Group, "api_base": nil, "model_group": nil, "provider": nil,
+			"api_exceptions": row.Failures, "requests": row.Requests}
+		if d := a.findDeployment(row.Group); d != nil {
+			item["api_base"], item["model_group"], item["provider"] = d.APIBase, d.ModelName, d.Provider
+		}
+		data = append(data, item)
+		sum += row.Failures
+	}
+	writeJSON(w, 200, map[string]any{"data": data, "sum_api_exceptions": sum})
 	return nil
 }
 

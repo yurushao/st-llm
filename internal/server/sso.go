@@ -24,10 +24,12 @@ import (
 // setupJWT (re)builds the JWT authenticator from cfg and swaps it in. Called at startup and on reload.
 func (a *App) setupJWT(cfg *config.Config) error {
 	var next *jwtauth.Authenticator
-	if cur := a.jwt.Load(); cur != nil && cfg.JWTAuth.On() && reflect.DeepEqual(cur.Config(), cfg.JWTAuth) {
+	// Active = bearer JWTs (issuers) and/or an enterprise login provider. With providers only, the
+	// authenticator has no issuer: it issues and accepts console sessions and rejects every JWT.
+	if cur := a.jwt.Load(); cur != nil && cfg.JWTAuth.Active() && reflect.DeepEqual(cur.Config(), cfg.JWTAuth) {
 		return nil // unchanged on reload: keep the warm key and token caches
 	}
-	if cfg.JWTAuth.On() {
+	if cfg.JWTAuth.Active() {
 		var err error
 		next, err = jwtauth.New(cfg.JWTAuth, jwtauth.Deps{
 			Auth: a.auth, Store: a.store, SecretKey: cfg.General.SecretKey, Crypto: cfg.General.Crypto,
@@ -75,10 +77,11 @@ func flowCookieName(redirectURL string) string {
 	return ssoFlowCookie
 }
 
-func (a *App) registerSSO(mux *http.ServeMux) {
+func (a *App) registerSSO(mux *routeMux) {
 	mux.HandleFunc("GET /sso/config", a.ssoGuard(a.ssoConfig))
 	mux.HandleFunc("GET /sso/login", a.ssoGuard(a.ssoLogin))
 	mux.HandleFunc("GET /sso/callback", a.ssoGuard(a.ssoCallback))
+	mux.HandleFunc("GET /sso/callback/{provider}", a.ssoGuard(a.ssoProviderCallback))
 }
 
 // ssoGuard applies the management-plane network controls to the (necessarily unauthenticated) login routes.
@@ -97,9 +100,16 @@ func (a *App) ssoGuard(h func(http.ResponseWriter, *http.Request, *jwtauth.Authe
 	}
 }
 
-// ssoConfig tells the console whether to offer "single sign-on" (no secrets, no IdP details).
+// ssoConfig tells the console which logins to offer (no secrets, no IdP details). "enabled" and
+// "login_path" describe the OIDC login as before; "providers" lists every login button to render: the
+// OIDC login (id "oidc") when it is on, then the enabled enterprise providers.
 func (a *App) ssoConfig(w http.ResponseWriter, _ *http.Request, jw *jwtauth.Authenticator) {
-	writeJSON(w, 200, map[string]any{"enabled": jw.SSOEnabled(), "login_path": "/sso/login"})
+	providers := []jwtauth.ProviderInfo{}
+	if jw.SSOEnabled() {
+		providers = append(providers, jwtauth.ProviderInfo{ID: ssoOIDC, Name: "单点登录", LoginPath: "/sso/login"})
+	}
+	providers = append(providers, jw.Providers()...)
+	writeJSON(w, 200, map[string]any{"enabled": jw.SSOEnabled(), "login_path": "/sso/login", "providers": providers})
 }
 
 // flowCookie builds the login-state cookie. Its attributes follow the configured redirect URL, which is the
@@ -115,6 +125,10 @@ func flowCookie(redirectURL, value string, maxAge int) *http.Cookie {
 }
 
 func (a *App) ssoLogin(w http.ResponseWriter, r *http.Request, jw *jwtauth.Authenticator) {
+	if q := r.URL.Query(); q.Has("provider") && q.Get("provider") != ssoOIDC {
+		a.ssoProviderLogin(w, r, jw, q.Get("provider"))
+		return
+	}
 	if !jw.SSOEnabled() {
 		writeErr(w, r, core.ErrNotFound("未启用单点登录 (SSO is not enabled)"), core.FormatOpenAI)
 		return
@@ -167,7 +181,8 @@ func (a *App) ssoCallback(w http.ResponseWriter, r *http.Request, jw *jwtauth.Au
 	q := r.URL.Query()
 	// State first: without a flow cookie from this browser that matches the returned state, nothing in the
 	// request is trusted — not even the error it may carry.
-	if !flow.Valid(time.Now()) || !flow.StateMatches(q.Get("state")) {
+	// A flow started for an enterprise provider can only be completed at that provider's callback.
+	if !flow.Valid(time.Now()) || !flow.ForProvider("") || !flow.StateMatches(q.Get("state")) {
 		ssoPage(w, http.StatusBadRequest, "登录请求无效或已过期, 请重新发起登录。", "sso/login")
 		return
 	}
@@ -234,7 +249,11 @@ func ssoNonce() string {
 // from sessionStorage["stllm_admin_key"] at boot, and this page — same origin, same tab — puts the token
 // there and moves on to the console. The token travels in the response body only (never in a URL), the page
 // is not cacheable and its single inline script is pinned by a CSP nonce.
-func ssoHandoff(w http.ResponseWriter, token string) {
+func ssoHandoff(w http.ResponseWriter, token string) { ssoHandoffAt(w, token, "../ui/") }
+
+// ssoHandoffAt is ssoHandoff for a callback at another depth: ui is the relative path of the console
+// (a constant of the caller, never request data).
+func ssoHandoffAt(w http.ResponseWriter, token, ui string) {
 	nonce := ssoNonce()
 	tok, _ := json.Marshal(token) // json.Marshal escapes <, > and & as \u00XX: safe inside <script>
 	h := w.Header()
@@ -248,24 +267,30 @@ func ssoHandoff(w http.ResponseWriter, token string) {
 (function () {
   try {
     sessionStorage.setItem('stllm_admin_key', %s);
-    location.replace('../ui/');
+    location.replace('%s');
   } catch (e) {
     document.getElementById('m').textContent = '浏览器禁止了会话存储, 无法完成登录。';
   }
 })();
 </script></body></html>
-`, nonce, tok)
+`, nonce, tok, ui)
 }
 
 // ssoPage renders a minimal static result page (no script, no user-controlled markup).
 func ssoPage(w http.ResponseWriter, status int, msg, retry string) {
+	ssoPageAt(w, status, msg, retry, "")
+}
+
+// ssoPageAt is ssoPage for a callback nested deeper than /sso/callback: up ("../" per extra level, a
+// constant of the caller) is prepended to the links.
+func ssoPageAt(w http.ResponseWriter, status int, msg, retry, up string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.WriteHeader(status)
 	link := ""
 	if retry != "" {
-		link = `<p><a href="../` + retry + `">重新登录</a> · <a href="../ui/">返回控制台</a></p>`
+		link = `<p><a href="../` + up + htmlEscape(retry) + `">重新登录</a> · <a href="../` + up + `ui/">返回控制台</a></p>`
 	}
 	fmt.Fprintf(w, `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>stllm 登录</title></head>

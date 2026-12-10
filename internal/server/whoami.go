@@ -40,7 +40,7 @@ func (a *App) callerIdentity(ctx context.Context, r *http.Request, id *auth.Iden
 	out := map[string]any{
 		"role": role, "is_master": id.IsMaster, "auth_type": authType, "key_alias": nilIfBlank(id.KeyAlias),
 		"user_id": nilIfBlank(id.UserID), "team_id": nilIfBlank(id.TeamID),
-		"admin_of_teams": []teamRef{}, "member_of_teams": []teamRef{},
+		"admin_of_teams": []teamRef{}, "member_of_teams": []teamRef{}, "admin_of_organizations": []string{},
 	}
 	if authType == "key" && len(id.KeyHash) >= 8 {
 		out["key_hash_prefix"] = id.KeyHash[:8]
@@ -74,6 +74,35 @@ func (a *App) callerIdentity(ctx context.Context, r *http.Request, id *auth.Iden
 		members = append(members, ref)
 		if m.Role == core.TeamRoleAdmin {
 			admins = append(admins, ref)
+		}
+	}
+	// An organization administrator administers every team of its organizations.
+	if orgs, oerr := a.adminOrgsOf(ctx, id.UserID); oerr == nil && len(orgs) > 0 {
+		names := make([]string, 0, len(orgs))
+		for o := range orgs {
+			names = append(names, o)
+		}
+		sort.Strings(names)
+		out["admin_of_organizations"] = names
+		if bs, berr := a.budgets(); berr == nil {
+			for _, o := range names {
+				ts, terr := bs.ListTeamsByOrg(ctx, o)
+				if terr != nil {
+					continue
+				}
+				for i := range ts {
+					dup := false
+					for _, have := range admins {
+						if have.TeamID == ts[i].ID {
+							dup = true
+							break
+						}
+					}
+					if !dup && len(admins) < maxWhoamiTeams {
+						admins = append(admins, teamRef{TeamID: ts[i].ID, TeamAlias: ts[i].Alias})
+					}
+				}
+			}
 		}
 	}
 	sort.Slice(members, func(i, j int) bool { return members[i].TeamID < members[j].TeamID })

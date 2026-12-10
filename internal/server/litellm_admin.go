@@ -40,7 +40,8 @@ func keyView(k *core.KeyRecord) map[string]any {
 	if m["metadata"] == nil {
 		m["metadata"] = map[string]any{}
 	}
-	nullEmpty(m, "key_alias", "team_id", "user_id", "budget_duration", "rpm_limit", "tpm_limit", "max_parallel_requests")
+	nullEmpty(m, "key_alias", "team_id", "user_id", "budget_duration", "rpm_limit", "tpm_limit", "max_parallel_requests", "budget_id")
+	windowConfigView(m, k.BudgetLimits)
 	return m
 }
 
@@ -53,7 +54,8 @@ func teamView(t *core.TeamRecord) map[string]any {
 	if m["metadata"] == nil {
 		m["metadata"] = map[string]any{}
 	}
-	nullEmpty(m, "team_alias", "budget_duration", "rpm_limit", "tpm_limit")
+	nullEmpty(m, "team_alias", "budget_duration", "rpm_limit", "tpm_limit", "organization_id")
+	windowConfigView(m, t.BudgetLimits)
 	return m
 }
 
@@ -70,6 +72,7 @@ func userView(u *core.UserRecord) map[string]any {
 	m["metadata"] = meta
 	m["user_role"] = auth.UserRoleOf(u)
 	nullEmpty(m, "user_alias", "user_email", "team_id", "budget_duration")
+	windowConfigView(m, u.BudgetLimits)
 	return m
 }
 

@@ -166,6 +166,7 @@ func (a *App) memberAdd(w http.ResponseWriter, r *http.Request, id *auth.Identit
 		m := &core.TeamMember{TeamID: t.ID, UserID: u.ID, Role: ref.Role, CreatedAt: time.Now()}
 		if old, gerr := ids.GetTeamMember(r.Context(), t.ID, u.ID); gerr == nil {
 			m.MaxBudget, m.BudgetDuration, m.BudgetResetAt = old.MaxBudget, old.BudgetDuration, old.BudgetResetAt
+			m.BudgetID, m.BudgetLimits = old.BudgetID, old.BudgetLimits
 		} else if !errors.Is(gerr, core.ErrStoreNotFound) {
 			return gerr
 		}
@@ -238,15 +239,56 @@ func (a *App) memberUpdate(w http.ResponseWriter, r *http.Request, id *auth.Iden
 	if err := a.budgetWindow(p, &m.BudgetDuration, &m.BudgetResetAt); err != nil {
 		return err
 	}
+	// Budget windows and a linked reusable budget of a member: global administrators only.
+	if p.has("budget_limits") || p.has("budget_id") {
+		if ta != nil {
+			if p.has("budget_limits") {
+				return errTeamAdminField("budget_limits")
+			}
+			return errTeamAdminField("budget_id")
+		}
+		if _, err := parseBudgetLimits(p, &m.BudgetLimits); err != nil {
+			return err
+		}
+		if p.has("budget_id") {
+			var bid string
+			if !p.isNull("budget_id") {
+				if err := pget(p, "budget_id", &bid); err != nil {
+					return err
+				}
+			}
+			b, berr := a.linkBudget(r.Context(), bid)
+			if berr != nil {
+				return berr
+			}
+			m.BudgetID = bid
+			if b != nil && b.BudgetDuration != "" && m.BudgetDuration == "" {
+				m.BudgetDuration = b.BudgetDuration
+				if next, nerr := auth.NextReset(time.Now(), b.BudgetDuration, a.loc); nerr == nil {
+					m.BudgetResetAt = &next
+				}
+			}
+		}
+		if p.has("budget_limits") {
+			if err := a.saveWindows(r.Context(), core.ScopeMember, core.MemberScopeID(t.ID, u.ID), m.BudgetLimits, false); err != nil {
+				return err
+			}
+		}
+	}
 	if err := ids.UpsertTeamMember(r.Context(), m); err != nil {
 		return err
 	}
 	a.auth.InvalidateMember(t.ID, u.ID)
 	a.audit(r, id, "team.member_update", "team", t.ID, map[string]any{"user_id": u.ID, "role": m.Role, "fields": patchKeys(p)})
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"team_id": t.ID, "user_id": u.ID, "user_email": nilIfBlank(u.Email), "role": m.Role,
 		"max_budget_in_team": m.MaxBudget, "budget_duration": nilIfBlank(m.BudgetDuration), "budget_reset_at": m.BudgetResetAt,
-	})
+		"budget_id": nilIfBlank(m.BudgetID),
+	}
+	if len(m.BudgetLimits) > 0 {
+		out["budget_limits"] = a.windowState(r.Context(), core.ScopeMember, core.MemberScopeID(t.ID, u.ID), m.BudgetLimits)
+	}
+	writeJSON(w, 200, out)
 	return nil
 }
 
@@ -350,12 +392,13 @@ func membershipViews(ms []core.TeamMember) []any {
 	out := make([]any, len(ms))
 	for i, m := range ms {
 		out[i] = map[string]any{
-			"user_id": m.UserID, "team_id": m.TeamID, "role": m.Role, "spend": m.Spend, "total_spend": m.TotalSpend, "budget_id": nil,
-			"max_budget_in_team": m.MaxBudget,
+			"user_id": m.UserID, "team_id": m.TeamID, "role": m.Role, "spend": m.Spend, "total_spend": m.TotalSpend,
+			"budget_id": nilIfBlank(m.BudgetID), "max_budget_in_team": m.MaxBudget,
 			"litellm_budget_table": map[string]any{
 				"max_budget": m.MaxBudget, "budget_duration": nilIfBlank(m.BudgetDuration), "budget_reset_at": m.BudgetResetAt,
 			},
 		}
+		windowConfigView(out[i].(map[string]any), m.BudgetLimits) // configuration; live counters via /team/member_update's answer
 	}
 	return out
 }
@@ -404,6 +447,10 @@ func (a *App) teamWithMembers(ctx context.Context, ids core.IdentityStore, t *co
 // teamInfoBody is the response of GET /team/info.
 func (a *App) teamInfoBody(ctx context.Context, id *auth.Identity, t *core.TeamRecord, keys []core.KeyRecord) (map[string]any, error) {
 	info := teamView(t)
+	if len(t.BudgetLimits) > 0 {
+		info["budget_limits"] = a.windowState(ctx, core.ScopeTeam, t.ID, t.BudgetLimits)
+	}
+	info["soft_budget_exceeded"] = t.SoftBudget != nil && t.Spend >= *t.SoftBudget
 	info["members_with_roles"] = []any{}
 	out := map[string]any{"team_id": t.ID, "team_info": info, "keys": keyViews(keys), "team_memberships": []any{}}
 	if ids, err := a.ids(); err == nil {

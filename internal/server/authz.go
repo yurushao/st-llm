@@ -48,10 +48,13 @@ func (a *App) ids() (core.IdentityStore, error) {
 	return nil, errNoIdentityStore
 }
 
-// teamAdmin is the authority of a team administrator: the identity plus the teams it administers.
+// teamAdmin is the authority of a team administrator: the identity plus the teams it administers. An
+// organization administrator is a team administrator of every team of its organizations (orgs), and may in
+// addition create and delete teams inside them (see organizations.go).
 type teamAdmin struct {
 	id    *auth.Identity
 	teams map[string]bool
+	orgs  map[string]bool
 }
 
 type teamAdminHandler func(w http.ResponseWriter, r *http.Request, ta *teamAdmin) error
@@ -100,6 +103,29 @@ func (a *App) adminTeamsOf(ctx context.Context, userID string) (map[string]bool,
 			teams[m.TeamID] = true
 		}
 	}
+	// An organization administrator administers every team of its organizations.
+	orgs, err := a.adminOrgsOf(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(orgs) > 0 {
+		bs, berr := a.budgets()
+		if berr != nil {
+			return teams, nil
+		}
+		for oid := range orgs {
+			ts, terr := bs.ListTeamsByOrg(ctx, oid)
+			if terr != nil {
+				return nil, terr
+			}
+			for i := range ts {
+				if teams == nil {
+					teams = map[string]bool{}
+				}
+				teams[ts[i].ID] = true
+			}
+		}
+	}
 	return teams, nil
 }
 
@@ -117,13 +143,20 @@ func (a *App) delegated(write bool, global adminHandler, team teamAdminHandler) 
 			err = global(w, r, id)
 		default:
 			teams, terr := a.adminTeamsOf(r.Context(), id.UserID)
+			var orgs map[string]bool
+			if terr == nil {
+				orgs, terr = a.adminOrgsOf(r.Context(), id.UserID)
+			}
 			switch {
 			case terr != nil:
 				err = terr // fail closed: an unreadable membership table grants nothing
-			case len(teams) == 0:
+			case len(teams) == 0 && len(orgs) == 0:
 				err = errNotAllowed(r)
 			default:
-				err = team(w, r, &teamAdmin{id: id, teams: teams})
+				if teams == nil {
+					teams = map[string]bool{}
+				}
+				err = team(w, r, &teamAdmin{id: id, teams: teams, orgs: orgs})
 			}
 		}
 		if err != nil {
@@ -200,6 +233,17 @@ func (a *App) ownerWithinAuthority(ctx context.Context, ta *teamAdmin, userID st
 	}
 	for t := range teams {
 		if !ta.teams[t] {
+			return false, nil
+		}
+	}
+	// Organization administration counts too, also for an organization that has no team yet: a key of such a
+	// user could create teams there.
+	orgs, err := a.adminOrgsOf(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	for o := range orgs {
+		if !ta.orgs[o] {
 			return false, nil
 		}
 	}

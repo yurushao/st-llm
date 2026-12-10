@@ -25,7 +25,7 @@ import (
 //go:embed web
 var webFS embed.FS
 
-func (a *App) registerUI(mux *http.ServeMux) {
+func (a *App) registerUI(mux *routeMux) {
 	serve := func(w http.ResponseWriter, r *http.Request) {
 		if !a.adminIPs.Empty() && !a.adminIPs.Contains(clientIP(r)) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -49,7 +49,7 @@ func (a *App) registerUI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/ui/", http.StatusFound) })
 }
 
-func (a *App) registerAdmin(mux *http.ServeMux) {
+func (a *App) registerAdmin(mux *routeMux) {
 	rd := func(pattern string, h adminHandler) { mux.HandleFunc(pattern, a.admin(false, h)) }
 	wr := func(pattern string, h adminHandler) { mux.HandleFunc(pattern, a.admin(true, h)) }
 
@@ -64,8 +64,20 @@ func (a *App) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /key/health", a.keyHealth)
 	mux.HandleFunc("GET /key/info", a.keyInfo) // self-service for ordinary keys
 
-	wr("POST /team/new", a.teamNew)
-	wr("POST /team/delete", a.teamDelete)
+	mux.HandleFunc("POST /team/new", a.delegated(true, a.teamNew, a.taTeamNew))
+	mux.HandleFunc("POST /team/delete", a.delegated(true, a.teamDelete, a.taTeamDelete))
+	wr("POST /organization/new", a.orgNew)
+	wr("POST /organization/update", a.orgUpdate)
+	wr("PATCH /organization/update", a.orgUpdate)
+	wr("POST /organization/delete", a.orgDelete)
+	wr("DELETE /organization/delete", a.orgDelete)
+	mux.HandleFunc("GET /organization/info", a.delegated(false, a.orgInfo, a.taOrgRead(false)))
+	mux.HandleFunc("GET /organization/list", a.delegated(false, a.orgList, a.taOrgRead(true)))
+	wr("POST /organization/member_add", a.orgMembers("add"))
+	wr("POST /organization/member_update", a.orgMembers("update"))
+	wr("PATCH /organization/member_update", a.orgMembers("update"))
+	wr("POST /organization/member_delete", a.orgMembers("delete"))
+	wr("DELETE /organization/member_delete", a.orgMembers("delete"))
 	wr("POST /team/block", a.teamBlock(true))
 	wr("POST /team/unblock", a.teamBlock(false))
 	mux.HandleFunc("GET /team/list", a.delegated(false, a.teamList, a.taTeamList))
@@ -80,21 +92,29 @@ func (a *App) registerAdmin(mux *http.ServeMux) {
 	wr("POST /model/new", a.modelNew)
 	wr("POST /model/update", a.modelUpdate)
 	wr("POST /model/delete", a.modelDelete)
+	wr("POST /model/block", a.modelBlock(true))
+	wr("POST /model/unblock", a.modelBlock(false))
 	rd("GET /model/info", a.modelInfo)
 	rd("GET /v1/model/info", a.modelInfo)
 
 	a.registerLiteLLMReports(rd)
 	a.registerUsageReports(mux, rd)
 	rd("GET /audit/logs", a.auditLogs)
+	rd("GET /audit", a.litellmAudit)
 
 	rd("GET /admin/status", a.adminStatus)
+	rd("GET /openapi.json", a.openAPI)
+	rd("GET /callbacks/list", a.callbacksList)
+	rd("POST /cost/estimate", a.costEstimate)
 	rd("GET /providers", a.providers)
 	wr("POST /config/reload", a.configReload)
 	rd("GET /health", a.healthProbe)
-	mux.HandleFunc("GET /metrics", a.admin(false, func(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
+	metrics := a.admin(false, func(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
 		a.metrics.Handler().ServeHTTP(w, r)
 		return nil
-	}))
+	})
+	mux.HandleFunc("GET /metrics", metrics)
+	mux.HandleFunc("GET /metrics/{$}", metrics) // LiteLLM serves its exposition at /metrics/; scrape configs written for it keep working
 }
 
 type adminHandler func(w http.ResponseWriter, r *http.Request, id *auth.Identity) error
@@ -303,6 +323,9 @@ func (a *App) applyKeyPatch(ctx context.Context, p patch, k *core.KeyRecord, id 
 	if err := applyKeyModelBudgets(p, k); err != nil {
 		return err
 	}
+	if _, err := a.applyKeyExt(ctx, p, k); err != nil {
+		return err
+	}
 	if len(k.Alias) > 128 {
 		return core.ErrBadRequest("key_alias 长度不能超过 128")
 	}
@@ -392,6 +415,9 @@ func (a *App) keyGenerate(w http.ResponseWriter, r *http.Request, id *auth.Ident
 		return core.ErrBadRequest("自定义 key 不能与主密钥相同")
 	}
 	k.Hash, k.Prefix = a.suite.HashKey(plain), secure.MaskKey(plain)
+	if err := a.saveWindows(r.Context(), core.ScopeKey, k.Hash, k.BudgetLimits, true); err != nil {
+		return err
+	}
 	if err := a.store.CreateKey(r.Context(), k); err != nil {
 		return err
 	}
@@ -430,6 +456,11 @@ func (a *App) updateKey(r *http.Request, id *auth.Identity, p patch) (*core.KeyR
 	}
 	if err := a.applyKeyPatch(r.Context(), p, k, id); err != nil {
 		return nil, err
+	}
+	if p.has("budget_limits") {
+		if err := a.saveWindows(r.Context(), core.ScopeKey, hash, k.BudgetLimits, false); err != nil {
+			return nil, err
+		}
 	}
 	if err := a.store.UpdateKey(r.Context(), k); err != nil {
 		return nil, err
@@ -560,6 +591,35 @@ func (a *App) keyRegenerate(w http.ResponseWriter, r *http.Request, id *auth.Ide
 	plain := secure.GenerateKey()
 	nk := *k
 	nk.Hash, nk.Prefix, nk.CreatedAt, nk.CreatedBy, nk.LastUsedAt = a.suite.HashKey(plain), secure.MaskKey(plain), time.Now(), actor(id), nil
+	if len(k.BudgetLimits) > 0 {
+		// The rotated key continues the old key's budget windows (spend and reset times), like its main budget.
+		bs, berr := a.budgets()
+		if berr != nil {
+			return berr
+		}
+		rows, lerr := bs.ListBudgetWindows(r.Context(), core.ScopeKey, oldHash)
+		if lerr != nil {
+			return lerr
+		}
+		carried := make([]core.BudgetWindow, 0, len(k.BudgetLimits))
+		for _, c := range k.BudgetLimits {
+			w := core.BudgetWindow{Duration: c.Duration, MaxBudget: c.MaxBudget}
+			for _, row := range rows {
+				if row.Duration == c.Duration {
+					w.Spend, w.ResetAt = row.Spend, row.ResetAt
+				}
+			}
+			if w.ResetAt == nil {
+				if next, nerr := auth.NextReset(time.Now(), c.Duration, a.loc); nerr == nil {
+					w.ResetAt = &next
+				}
+			}
+			carried = append(carried, w)
+		}
+		if err := bs.SetBudgetWindows(r.Context(), core.ScopeKey, nk.Hash, carried, true); err != nil {
+			return err
+		}
+	}
 	if err := a.store.CreateKey(r.Context(), &nk); err != nil {
 		return err
 	}
@@ -739,7 +799,7 @@ func (a *App) keyInfo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, denied, core.FormatOpenAI)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"key": hash, "info": keyView(k)})
+	writeJSON(w, 200, map[string]any{"key": hash, "info": a.keyInfoView(r.Context(), k)})
 }
 
 // ---------- teams ----------
@@ -749,10 +809,21 @@ func (a *App) applyTeamPatch(p patch, t *core.TeamRecord) error {
 		pget(p, "team_alias", &t.Alias), pget(p, "models", &t.Models), pget(p, "rpm_limit", &t.RPM), pget(p, "tpm_limit", &t.TPM),
 		pget(p, "blocked", &t.Blocked), pget(p, "cn_only", &t.CNOnly), pget(p, "metadata", &t.Metadata),
 		p.optFloat("max_budget", &t.MaxBudget), a.budgetWindow(p, &t.BudgetDuration, &t.BudgetResetAt),
+		softBudget(p, &t.SoftBudget),
 	} {
 		if e != nil {
 			return e
 		}
+	}
+	if _, err := parseBudgetLimits(p, &t.BudgetLimits); err != nil {
+		return err
+	}
+	if p.has("model_aliases") {
+		al, err := parseAliases(p, "model_aliases")
+		if err != nil {
+			return err
+		}
+		t.ModelAliases = al
 	}
 	return nonNeg("限流参数", t.RPM, t.TPM)
 }
@@ -777,6 +848,12 @@ func (a *App) teamNew(w http.ResponseWriter, r *http.Request, id *auth.Identity)
 	}
 	members, err := initialMembers(p)
 	if err != nil {
+		return err
+	}
+	if err := a.applyTeamOrg(r.Context(), p, t, id); err != nil {
+		return err
+	}
+	if err := a.saveWindows(r.Context(), core.ScopeTeam, t.ID, t.BudgetLimits, true); err != nil {
 		return err
 	}
 	if err := a.store.CreateTeam(r.Context(), t); err != nil {
@@ -805,6 +882,14 @@ func (a *App) teamUpdate(w http.ResponseWriter, r *http.Request, id *auth.Identi
 	}
 	if err := a.applyTeamPatch(p, t); err != nil {
 		return err
+	}
+	if err := a.applyTeamOrg(r.Context(), p, t, id); err != nil {
+		return err
+	}
+	if p.has("budget_limits") {
+		if err := a.saveWindows(r.Context(), core.ScopeTeam, tid, t.BudgetLimits, false); err != nil {
+			return err
+		}
 	}
 	if err := a.store.UpdateTeam(r.Context(), t); err != nil {
 		return err
@@ -923,12 +1008,14 @@ func (a *App) applyUserPatch(p patch, u *core.UserRecord) error {
 		pget(p, "user_alias", &u.Alias), pget(p, "user_email", &u.Email), pget(p, "team_id", &u.TeamID),
 		pget(p, "blocked", &u.Blocked), pget(p, "metadata", &u.Metadata),
 		p.optFloat("max_budget", &u.MaxBudget), a.budgetWindow(p, &u.BudgetDuration, &u.BudgetResetAt),
+		softBudget(p, &u.SoftBudget),
 	} {
 		if e != nil {
 			return e
 		}
 	}
-	return nil
+	_, err := parseBudgetLimits(p, &u.BudgetLimits)
+	return err
 }
 
 // applyUserFields applies a create/update patch while keeping the gateway-owned metadata slot out of client reach.
@@ -967,6 +1054,9 @@ func (a *App) userNew(w http.ResponseWriter, r *http.Request, id *auth.Identity)
 	if err := a.applyUserFields(p, u, id); err != nil {
 		return err
 	}
+	if err := a.saveWindows(r.Context(), core.ScopeUser, u.ID, u.BudgetLimits, true); err != nil {
+		return err
+	}
 	if err := a.store.CreateUser(r.Context(), u); err != nil {
 		return err
 	}
@@ -990,6 +1080,11 @@ func (a *App) userUpdate(w http.ResponseWriter, r *http.Request, id *auth.Identi
 	}
 	if err := a.applyUserFields(p, u, id); err != nil {
 		return err
+	}
+	if p.has("budget_limits") {
+		if err := a.saveWindows(r.Context(), core.ScopeUser, uid, u.BudgetLimits, false); err != nil {
+			return err
+		}
 	}
 	if err := a.store.UpdateUser(r.Context(), u); err != nil {
 		return err
@@ -1021,6 +1116,25 @@ func (a *App) userDelete(w http.ResponseWriter, r *http.Request, id *auth.Identi
 	}
 	deleted := []string{}
 	for _, uid := range ids {
+		if _, gerr := a.store.GetUser(r.Context(), uid); gerr != nil {
+			if errors.Is(gerr, core.ErrStoreNotFound) {
+				continue
+			}
+			return gerr
+		}
+		// The user's keys go with the user (LiteLLM's behaviour), each leaving a tombstone and an audit
+		// entry: a key must not outlive the budget and block flag of the person it belongs to.
+		keys, _, lerr := a.store.ListKeys(r.Context(), core.KeyFilter{UserID: uid, Page: core.Page{Limit: 1000}})
+		if lerr != nil {
+			return lerr
+		}
+		for i := range keys {
+			if derr := a.deleteKey(r.Context(), keys[i].Hash, actor(id)); derr != nil && !errors.Is(derr, core.ErrStoreNotFound) {
+				return derr
+			}
+			a.auth.Invalidate("key", keys[i].Hash)
+			a.audit(r, id, "key.delete", "key", keys[i].Hash, map[string]any{"reason": "user deleted", "user_id": uid})
+		}
 		if derr := a.store.DeleteUser(r.Context(), uid); derr != nil {
 			if errors.Is(derr, core.ErrStoreNotFound) {
 				continue
@@ -1028,7 +1142,7 @@ func (a *App) userDelete(w http.ResponseWriter, r *http.Request, id *auth.Identi
 			return derr
 		}
 		a.auth.Invalidate("user", uid)
-		a.audit(r, id, "user.delete", "user", uid, nil)
+		a.audit(r, id, "user.delete", "user", uid, map[string]any{"deleted_keys": len(keys)})
 		deleted = append(deleted, uid)
 	}
 	// LiteLLM answers /user/delete with the number of deleted users (a bare JSON integer).
@@ -1050,7 +1164,11 @@ func (a *App) userInfo(w http.ResponseWriter, r *http.Request, _ *auth.Identity)
 		return err
 	}
 	teams, memberships := a.userTeams(r.Context(), u)
-	writeJSON(w, 200, map[string]any{"user_id": uid, "user_info": userView(u), "keys": keyViews(keys), "teams": teams, "team_memberships": memberships})
+	uv := userView(u)
+	if len(u.BudgetLimits) > 0 {
+		uv["budget_limits"] = a.windowState(r.Context(), core.ScopeUser, uid, u.BudgetLimits)
+	}
+	writeJSON(w, 200, map[string]any{"user_id": uid, "user_info": uv, "keys": keyViews(keys), "teams": teams, "team_memberships": memberships})
 	return nil
 }
 
@@ -1295,6 +1413,53 @@ func (a *App) modelDelete(w http.ResponseWriter, r *http.Request, id *auth.Ident
 	return nil
 }
 
+// modelBlock serves /model/block and /model/unblock: a blocked deployment stays configured and listed but
+// the router never selects it (its model group keeps being served by the remaining deployments). Only
+// models managed through the API can be blocked; for config-file models edit the file.
+func (a *App) modelBlock(block bool) adminHandler {
+	return func(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
+		p, err := readPatch(w, r)
+		if err != nil {
+			return err
+		}
+		var mid string
+		if err := pget(p, "model_id", &mid); err != nil {
+			return err
+		}
+		if mid == "" {
+			_ = pget(p, "id", &mid)
+		}
+		if mid == "" {
+			return core.ErrBadRequest("缺少参数 model_id")
+		}
+		rec, err := a.findDBModel(r.Context(), mid)
+		if err != nil {
+			return err
+		}
+		if rec.Info == nil {
+			rec.Info = map[string]any{}
+		}
+		rec.Info["blocked"] = block
+		rec.UpdatedAt = time.Now()
+		if err := a.store.UpsertModel(r.Context(), rec); err != nil {
+			return err
+		}
+		a.dbModelsMu.Lock()
+		a.dbModelSig = ""
+		a.dbModelsMu.Unlock()
+		if err := a.syncDBModels(r.Context()); err != nil {
+			return err
+		}
+		action := "model.unblock"
+		if block {
+			action = "model.block"
+		}
+		a.audit(r, id, action, "model", mid, map[string]any{"model_name": rec.ModelName})
+		writeJSON(w, 200, map[string]any{"model_id": mid, "blocked": block})
+		return nil
+	}
+}
+
 func (a *App) modelInfo(w http.ResponseWriter, _ *http.Request, _ *auth.Identity) error {
 	status := map[string]any{}
 	for _, s := range a.router.Status() {
@@ -1315,7 +1480,7 @@ func (a *App) modelInfo(w http.ResponseWriter, _ *http.Request, _ *auth.Identity
 				"max_input_tokens": d.MaxInputTok, "max_output_tokens": d.MaxOutputTok, "tags": d.Tags,
 				"access_groups": append([]string{}, d.AccessGroups...),
 				// LiteLLM names: prices per token in USD, provider as litellm_provider
-				"db_model": d.Source == "db", "litellm_provider": d.Provider,
+				"db_model": d.Source == "db", "litellm_provider": d.Provider, "blocked": d.Blocked,
 				"input_cost_per_token": perTokenUSD(d.Pricing, d.Pricing.InputPerMTok, usd), "output_cost_per_token": perTokenUSD(d.Pricing, d.Pricing.OutputPerMTok, usd),
 			}
 			data = append(data, map[string]any{
@@ -1454,7 +1619,7 @@ func (a *App) adminStatus(w http.ResponseWriter, r *http.Request, id *auth.Ident
 			"store_prompts": cfg.General.StorePrompts, "crypto": cfg.General.Crypto, "timezone": cfg.Server.Timezone,
 			"log_retention_days": cfg.General.LogRetentionDays, "alert_channels": len(cfg.Alerting.Channels),
 			"fallbacks": cfg.Router.Fallbacks, "model_aliases": cfg.Router.ModelAliases,
-			"jwt_auth_enabled": cfg.JWTAuth.On(), "sso_enabled": cfg.JWTAuth.On() && cfg.JWTAuth.SSO.Enabled && !cfg.Server.DisableUI,
+			"jwt_auth_enabled": cfg.JWTAuth.On(), "sso_enabled": ((cfg.JWTAuth.On() && cfg.JWTAuth.SSO.Enabled) || cfg.JWTAuth.ProvidersOn()) && !cfg.Server.DisableUI,
 		},
 	}
 	if a.cache != nil {
