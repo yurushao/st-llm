@@ -39,6 +39,9 @@ type Verdict struct {
 	Message   string // Chinese, client-safe (does not echo the matched text)
 	Masked    int    // number of replacements made by mask-action guardrails
 	Hits      []Hit  // everything detected (block, mask and log actions), capped at 32
+	// Reply: the block is to be answered as a normal completion whose text is Message, with the model
+	// never called (block_code_execution on a request), instead of an error.
+	Reply bool
 }
 
 func (v *Verdict) addHit(h Hit) {
@@ -55,6 +58,7 @@ func MergeVerdicts(vs ...Verdict) Verdict {
 		v := &vs[i]
 		if v.Blocked && !out.Blocked {
 			out.Blocked, out.Guardrail, out.Category, out.Message = true, v.Guardrail, v.Category, v.Message
+			out.Reply = v.Reply
 		}
 		out.Masked += v.Masked
 		for _, h := range v.Hits {
@@ -77,8 +81,13 @@ const (
 	typKeyword
 	typRegex
 	typWebhook
-	typRemote // third-party provider (provider_*.go)
+	typRemote   // third-party provider (provider_*.go)
+	typToolPerm // tool_permission (toolperm.go): judges tools, never text
+	typCodeExec // block_code_execution (codeexec.go)
 )
+
+var typeNames = [...]string{typPII: "pii", typKeyword: "keyword", typRegex: "regex", typWebhook: "webhook",
+	typRemote: "remote", typToolPerm: "tool_permission", typCodeExec: "block_code_execution"}
 
 const (
 	stageInput  = "input"
@@ -104,6 +113,9 @@ type guard struct {
 	resName []string
 	hook    *webhook      // webhook
 	remote  remoteChecker // third-party provider
+	tp      *toolPerm     // tool_permission
+	ce      *codeExec     // block_code_execution
+	kind    string        // the configured type, for reports
 }
 
 // Engine holds the compiled guardrails; it is immutable and safe for concurrent use.
@@ -131,7 +143,7 @@ func New(cfgs []config.Guardrail, httpClient *http.Client) (*Engine, error) {
 		if _, dup := e.byName[name]; dup {
 			return nil, fmt.Errorf("guardrail %s: 名称重复", name)
 		}
-		g := &guard{name: name, defaultOn: c.DefaultOn == nil || *c.DefaultOn}
+		g := &guard{name: name, defaultOn: c.DefaultOn == nil || *c.DefaultOn, kind: c.Type}
 		switch c.Stage {
 		case "", stageInput:
 			g.input = true
@@ -186,6 +198,12 @@ func New(cfgs []config.Guardrail, httpClient *http.Client) (*Engine, error) {
 		case "webhook":
 			g.typ = typWebhook
 			g.hook, err = newWebhook(&c.Webhook, httpClient)
+		case "tool_permission":
+			g.typ = typToolPerm
+			g.tp, err = newToolPerm(&c.GuardrailToolPermission)
+		case "block_code_execution":
+			g.typ = typCodeExec
+			g.ce, err = newCodeExec(&c.GuardrailCodeExecution)
 		default:
 			if g.remote, err = newRemoteChecker(c, g.action, httpClient); g.remote == nil && err == nil {
 				return nil, fmt.Errorf("guardrail %s: 不支持的 type %q", name, c.Type)
@@ -240,28 +258,53 @@ func (e *Engine) Names() []string {
 // extra (per-key opt-in), in configuration order. Unknown names are ignored. The result may be nil
 // (nil Engine); a nil *Set is valid and is a no-op.
 func (e *Engine) Select(extra []string) *Set {
+	return e.SelectWith(Selection{Extra: extra})
+}
+
+// Selection says which guardrails apply to one request besides the default_on ones, and which of the
+// default_on ones an administrator exempted the caller from.
+type Selection struct {
+	// Extra names guardrails to add (attached to the key or team, or asked for by the request).
+	Extra []string
+	// DisableDefault drops every default_on guardrail that Extra does not name.
+	DisableDefault bool
+	// OptOut drops the named default_on guardrails that Extra does not name.
+	OptOut []string
+}
+
+// SelectWith is Select with opt-outs. A guardrail named in Extra always applies: an exemption from the
+// defaults never removes a guardrail somebody attached on purpose.
+func (e *Engine) SelectWith(sel Selection) *Set {
 	if e == nil {
 		return nil
 	}
 	optIn := false
-	for _, n := range extra {
-		if i, ok := e.byName[n]; ok && !e.guards[i].defaultOn {
+	for _, n := range sel.Extra {
+		if i, ok := e.byName[n]; ok && (!e.guards[i].defaultOn || sel.DisableDefault || len(sel.OptOut) > 0) {
 			optIn = true
 			break
 		}
 	}
-	if !optIn {
+	if !optIn && !sel.DisableDefault && len(sel.OptOut) == 0 {
 		return e.def // shared, immutable: the common path allocates nothing
 	}
 	on := make([]bool, len(e.guards))
-	for _, n := range extra {
+	for i, g := range e.guards {
+		on[i] = g.defaultOn && !sel.DisableDefault
+	}
+	for _, n := range sel.OptOut {
+		if i, ok := e.byName[n]; ok && e.guards[i].defaultOn {
+			on[i] = false
+		}
+	}
+	for _, n := range sel.Extra {
 		if i, ok := e.byName[n]; ok {
 			on[i] = true
 		}
 	}
 	var gs []*guard
 	for i, g := range e.guards {
-		if g.defaultOn || on[i] {
+		if on[i] {
 			gs = append(gs, g)
 		}
 	}
@@ -272,11 +315,24 @@ func (e *Engine) Select(extra []string) *Set {
 type Set struct {
 	in, out []*guard
 	outMask bool
+	// tool_permission guardrails: they judge tools (toolperm.go), not text.
+	toolIn, toolOut []*guard
+	names           []string
 }
 
 func newSet(gs []*guard) *Set {
 	s := &Set{}
 	for _, g := range gs {
+		s.names = append(s.names, g.name)
+		if g.typ == typToolPerm {
+			if g.input {
+				s.toolIn = append(s.toolIn, g)
+			}
+			if g.output {
+				s.toolOut = append(s.toolOut, g)
+			}
+			continue
+		}
 		if g.input {
 			s.in = append(s.in, g)
 		}
@@ -303,27 +359,64 @@ func (s *Set) NeedsOutputBuffering() bool { return s != nil && s.outMask }
 // CheckInput runs the input-stage guardrails over one text, in config order, and returns the
 // (possibly masked) text. When the verdict is Blocked the returned text must not be used.
 func (s *Set) CheckInput(ctx context.Context, text string) (string, Verdict) {
+	return s.CheckInputRec(ctx, text, nil)
+}
+
+// CheckInputRec is CheckInput that also reports what each guardrail did to rec (nil = no report).
+func (s *Set) CheckInputRec(ctx context.Context, text string, rec *Recorder) (string, Verdict) {
 	if s == nil || len(s.in) == 0 || text == "" {
 		return text, Verdict{}
 	}
-	return check(ctx, stageInput, s.in, text)
+	return check(ctx, stageInput, s.in, text, rec)
 }
+
+// CheckOutputRec is CheckOutput that also reports what each guardrail did to rec (nil = no report).
+func (s *Set) CheckOutputRec(ctx context.Context, text string, rec *Recorder) (string, Verdict) {
+	if s == nil || len(s.out) == 0 || text == "" {
+		return text, Verdict{}
+	}
+	return check(ctx, stageOutput, s.out, text, rec)
+}
+
+// Names lists the guardrails of the set in evaluation order.
+func (s *Set) Names() []string {
+	if s == nil {
+		return nil
+	}
+	return s.names
+}
+
+// Empty reports whether the set holds no guardrail at all.
+func (s *Set) Empty() bool { return s == nil || len(s.names) == 0 }
 
 // CheckOutput is CheckInput for the output stage.
 func (s *Set) CheckOutput(ctx context.Context, text string) (string, Verdict) {
 	if s == nil || len(s.out) == 0 || text == "" {
 		return text, Verdict{}
 	}
-	return check(ctx, stageOutput, s.out, text)
+	return check(ctx, stageOutput, s.out, text, nil)
 }
 
-func check(ctx context.Context, stage string, guards []*guard, text string) (string, Verdict) {
+func check(ctx context.Context, stage string, guards []*guard, text string, rec *Recorder) (string, Verdict) {
 	var v Verdict
 	var scratch [24]span
 	for _, g := range guards {
-		if g.typ == typWebhook || g.typ == typRemote {
+		var t0 time.Time
+		if rec != nil {
+			t0 = time.Now()
+		}
+		if g.typ == typWebhook || g.typ == typRemote || g.typ == typCodeExec {
 			var blocked bool
-			if text, blocked = g.runExternal(ctx, stage, text, &v, true); blocked {
+			hits, masked := len(v.Hits), v.Masked
+			if g.typ == typCodeExec {
+				text, blocked = g.runCodeExec(stage, text, &v)
+			} else {
+				text, blocked = g.runExternal(ctx, stage, text, &v, true)
+			}
+			if rec != nil {
+				rec.external(g, stage, t0, blocked, v.Hits[min(hits, len(v.Hits)):], v.Masked-masked)
+			}
+			if blocked {
 				return text, v
 			}
 			continue
@@ -336,6 +429,9 @@ func check(ctx context.Context, stage string, guards []*guard, text string) (str
 			limit = maxHits
 		}
 		sp := g.detect(text, scratch[:0], limit)
+		if rec != nil {
+			rec.local(g, stage, t0, sp)
+		}
 		if len(sp) == 0 {
 			continue
 		}
