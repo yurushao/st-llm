@@ -22,6 +22,14 @@
 //     will not heal by retrying) and by MarkHealth(false).
 //   - Fallback list: the first non-empty of req.Fallbacks, cfg.Fallbacks[requested model or
 //     group], cfg.DefaultFallbacks.
+//   - Backup-only deployments: Weight 0 marks a deployment that is never picked while a deployment with a
+//     positive weight is a candidate (after the availability, untried and order-tier filters). It serves
+//     once its weighted siblings are cooling down, rate limited, or already tried in this Execute. This
+//     holds for every routing strategy.
+//   - Per-deployment overrides: Deployment.CooldownTime (0 = never cooled down for failures) and
+//     Deployment.AllowedFails (per failure class or for all) replace the router-wide values. A class with
+//     an explicit allowed-fails value is counted for that deployment even where the default rule would
+//     cool down immediately (401/403, 429). Single-deployment groups keep their exemption.
 //   - Costs are compared as Pricing.InputPerMTok+OutputPerMTok without currency conversion:
 //     all deployments of one group are assumed to be priced in the same currency.
 package router
@@ -82,7 +90,18 @@ type Request struct {
 	DisableFallbacks bool                        //
 	Filter           func(*core.Deployment) bool // optional extra filter (data residency etc.); nil = all
 	EstTokens        int64                       // estimated prompt tokens, for TPM-aware selection
+	// NumRetries overrides the configured retries within a model group for this request (nil = configured).
+	// The router caps it at MaxRequestRetries.
+	NumRetries *int
+	// ContextWindowFallbacks / ContentPolicyFallbacks are per-request fallback groups for those two error
+	// classes (take precedence over the configured ones).
+	ContextWindowFallbacks []string
+	ContentPolicyFallbacks []string
 }
+
+// MaxRequestRetries bounds a per-request NumRetries: a caller must not be able to multiply upstream load
+// beyond what an operator could reasonably configure.
+const MaxRequestRetries = 10
 
 // Attempt performs one upstream call. It must return promptly once the response is established
 // (for streams: when headers arrived). The ctx passed in is the caller's ctx.
@@ -125,6 +144,8 @@ type group struct {
 	wildcard bool
 	prefix   string // literal part before "*"
 	suffix   string // literal part after "*"
+	// keyRPM / keyTPM: the group's default per-key limits (smallest non-zero value among its deployments).
+	keyRPM, keyTPM int64
 }
 
 // match reports whether model matches the wildcard pattern and returns the part matched by "*".
@@ -161,6 +182,7 @@ type snapshot struct {
 	names  []string // sorted
 	byID   map[string]*entry
 	all    []*entry
+	access map[string]map[string]int // access group -> model group -> number of deployments; see access.go
 }
 
 func parseSettings(c config.Router) settings {
@@ -239,6 +261,12 @@ func buildSnapshot(cfg config.Router, deps []*core.Deployment, old *snapshot) *s
 			s.names = append(s.names, d.ModelName)
 		}
 		g.entries = append(g.entries, e)
+		if d.KeyRPM > 0 && (g.keyRPM == 0 || d.KeyRPM < g.keyRPM) {
+			g.keyRPM = d.KeyRPM
+		}
+		if d.KeyTPM > 0 && (g.keyTPM == 0 || d.KeyTPM < g.keyTPM) {
+			g.keyTPM = d.KeyTPM
+		}
 	}
 	sort.Strings(s.names)
 	sort.SliceStable(s.wild, func(i, j int) bool {
@@ -248,6 +276,7 @@ func buildSnapshot(cfg config.Router, deps []*core.Deployment, old *snapshot) *s
 		}
 		return s.wild[i].name < s.wild[j].name
 	})
+	s.access = buildAccess(s.all)
 	return s
 }
 
@@ -345,6 +374,14 @@ func (r *Router) GroupDeployments(group string) []*core.Deployment {
 		out[i] = e.dep
 	}
 	return out
+}
+
+// GroupKeyLimits returns the default per-key RPM / TPM of a model group (0 = none). It does not allocate.
+func (r *Router) GroupKeyLimits(group string) (rpm, tpm int64) {
+	if g := r.snap.Load().groups[group]; g != nil {
+		return g.keyRPM, g.keyTPM
+	}
+	return 0, 0
 }
 
 // HasMode reports whether the group has at least one deployment of the mode.

@@ -106,14 +106,29 @@ func (r *Router) recordFailure(cfg *settings, e *entry, g *group, ce *core.Error
 	st.failures.Add(1)
 	st.setLastErr(ce.Message, now)
 	single := g != nil && len(g.entries) == 1
+	cooldown := cfg.cooldown
+	if e.dep.HasCooldownTime {
+		if e.dep.CooldownTime <= 0 {
+			return // this deployment is never cooled down for failures
+		}
+		cooldown = e.dep.CooldownTime
+	}
+	// A per-deployment allowed-fails value for this failure class turns every class into a counted one.
+	if allowed, ok := allowedFailsFor(e.dep, class, ce); ok {
+		st.roll(unixMinute(now))
+		if n := st.fails.Add(1); n > int64(allowed) && (!single || class == classAuth) {
+			r.startCooldown(e, g, cooldown, now, ce)
+		}
+		return
+	}
 	switch class {
 	case classAuth:
-		r.startCooldown(e, g, cfg.cooldown, now, ce)
+		r.startCooldown(e, g, cooldown, now, ce)
 	case classRate:
 		if single {
 			return
 		}
-		d := cfg.cooldown
+		d := cooldown
 		if ce.RetryAfter > d {
 			d = ce.RetryAfter
 		}
@@ -124,9 +139,31 @@ func (r *Router) recordFailure(cfg *settings, e *entry, g *group, ce *core.Error
 	case classWindow:
 		st.roll(unixMinute(now))
 		if n := st.fails.Add(1); n > cfg.allowedFails && !single {
-			r.startCooldown(e, g, cfg.cooldown, now, ce)
+			r.startCooldown(e, g, cooldown, now, ce)
 		}
 	}
+}
+
+// allowedFailsFor returns the deployment's own allowed-fails value for the failure, if it has one: the
+// entry of the failure's class, else the deployment-wide entry ("").
+func allowedFailsFor(d *core.Deployment, class errClass, ce *core.Error) (int, bool) {
+	if len(d.AllowedFails) == 0 {
+		return 0, false
+	}
+	name := "server"
+	switch {
+	case class == classAuth:
+		name = "auth"
+	case class == classRate:
+		name = "rate_limit"
+	case ce.Code == core.CodeUpstreamTimeout || ce.Status == http.StatusRequestTimeout || ce.Status == http.StatusGatewayTimeout:
+		name = "timeout"
+	}
+	if v, ok := d.AllowedFails[name]; ok {
+		return v, true
+	}
+	v, ok := d.AllowedFails[""]
+	return v, ok
 }
 
 type outcome int
@@ -176,9 +213,13 @@ func (r *Router) Execute(ctx context.Context, req Request, fn Attempt) (*Lease, 
 	var chain []string
 	switch res.kind {
 	case outContextWindow:
-		chain = fallbacksFor(snap.raw.ContextWindowFallbacks, req.Model, g.name)
+		if chain = req.ContextWindowFallbacks; len(chain) == 0 {
+			chain = fallbacksFor(snap.raw.ContextWindowFallbacks, req.Model, g.name)
+		}
 	case outContentPolicy:
-		chain = fallbacksFor(snap.raw.ContentPolicyFallbacks, req.Model, g.name)
+		if chain = req.ContentPolicyFallbacks; len(chain) == 0 {
+			chain = fallbacksFor(snap.raw.ContentPolicyFallbacks, req.Model, g.name)
+		}
 	default:
 		chain = req.Fallbacks
 		if len(chain) == 0 {
@@ -241,7 +282,11 @@ func (r *Router) runGroup(ctx context.Context, snap *snapshot, g *group, model s
 	var lastErr *core.Error
 	var lastSt *state
 	sleeps := 0
-	for i := 0; i <= cfg.retries; i++ {
+	retries := cfg.retries
+	if req.NumRetries != nil {
+		retries = min(max(*req.NumRetries, 0), MaxRequestRetries)
+	}
+	for i := 0; i <= retries; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, result{outFinal, cancelError(err)}
 		}

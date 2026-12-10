@@ -87,6 +87,7 @@ func (r *Router) pick(snap *snapshot, g *group, req *Request, tried []*state) (*
 		}
 		cands = preferUntried(cands, tried)
 		cands = lowestTier(cands)
+		cands = dropBackups(cands)
 		e := r.choose(snap.cfg.strategy, cands)
 		if acquire(e, est) {
 			return e, minute, nd
@@ -177,6 +178,28 @@ func lowestTier(c []*entry) []*entry {
 	return c[:n]
 }
 
+// dropBackups removes backup-only (weight 0) deployments while a weighted one is a candidate.
+func dropBackups(c []*entry) []*entry {
+	backups, weighted := 0, 0
+	for _, e := range c {
+		if e.dep.Weight <= 0 {
+			backups++
+		} else {
+			weighted++
+		}
+	}
+	if backups == 0 || weighted == 0 {
+		return c
+	}
+	n := 0
+	for _, e := range c {
+		if e.dep.Weight > 0 {
+			c[n], n = e, n+1
+		}
+	}
+	return c[:n]
+}
+
 // latencyTieBand: deployments within 10% of the fastest EWMA are treated as equal.
 const latencyTieBand = 0.10
 
@@ -224,7 +247,8 @@ func (r *Router) choose(strategy int, c []*entry) *entry {
 	case strategyCost:
 		return r.pickMin(c, 0, func(e *entry) float64 { return e.dep.Pricing.InputPerMTok + e.dep.Pricing.OutputPerMTok })
 	}
-	// simple-shuffle: weighted random by Weight (values < 1 count as 1).
+	// simple-shuffle: weighted random by Weight. Backup-only (weight 0) deployments only get here when no
+	// weighted candidate is left, and then share the pick evenly.
 	var total int64
 	for _, e := range c {
 		total += weightOf(e.dep)
