@@ -1,0 +1,49 @@
+# stllm config used by the LiteLLM conformance run (see README.md).
+# Every model points at the local mock upstream (bin/mockllm); no real provider is ever called.
+# run.sh exports CONF_* before starting the gateway.
+server:
+  host: 127.0.0.1
+  port: 4000          # run.sh rewrites this line when CONF_PORT is set
+  timezone: UTC
+
+general:
+  master_key: os.environ/CONF_MASTER_KEY
+  secret_key: os.environ/CONF_SECRET_KEY
+  database_url: sqlite://${CONF_TMP}/stllm.db
+  allow_loopback_model_endpoints: true   # tests register models through /model/new that point at 127.0.0.1
+  auth_cache_ttl: 1s
+  store_prompts: true
+  usd_to_cny: 1                          # LiteLLM tests reason in USD; keep cost arithmetic 1:1
+
+# Model names the LiteLLM e2e suites expect to be prewired (tests/e2e/CONTRIBUTING.md, e2e_config.py).
+model_list:
+  - model_name: gpt-5.5
+    params: { model: openai/gpt-5.5, api_base: "${CONF_MOCK_URL}/v1", api_key: mock-openai-key }
+    model_info: { input_cost_per_token: 0.000002, output_cost_per_token: 0.000008, currency: USD }
+  - model_name: claude-haiku-4-5
+    params: { model: anthropic/claude-haiku-4-5, api_base: "${CONF_MOCK_URL}", api_key: mock-anthropic-key }
+    model_info: { input_cost_per_token: 0.000001, output_cost_per_token: 0.000005, currency: USD }
+  - model_name: gemini-3.8-flash
+    params: { model: custom/gemini-3.8-flash, api_base: "${CONF_MOCK_URL}/v1", api_key: mock-gemini-key }
+    model_info: { input_cost_per_token: 0.0000003, output_cost_per_token: 0.0000025, currency: USD }
+  - model_name: openai-text-embedding-3-small
+    params: { model: openai/text-embedding-3-small, api_base: "${CONF_MOCK_URL}/v1", api_key: mock-openai-key }
+    model_info: { mode: embedding, input_cost_per_token: 0.00000002, currency: USD }
+
+router:
+  routing_strategy: simple-shuffle
+  num_retries: 2
+  retry_backoff: 50ms
+  max_retry_backoff: 500ms
+
+cache:
+  enabled: true        # the e2e suite expects response caching to be on
+  backend: memory
+  scope: key
+
+rate_limit:
+  backend: memory
+
+logging:
+  level: info
+  format: json

@@ -1,0 +1,6 @@
+# Paths (relative to $LITELLM_SRC/tests/e2e) of the LiteLLM black-box suites selected as in scope for stllm.
+access_control
+management
+other
+quota_management
+router

@@ -1,0 +1,23 @@
+# Only what the selected LiteLLM tests/e2e suites import (harness modules included).
+pytest>=8
+pytest-rerunfailures
+requests
+httpx
+pydantic>=2.9
+python-dotenv
+openai
+anthropic
+psycopg[binary]
+pyyaml
+websockets
+fastapi
+uvicorn
+prometheus-client
+psutil
+redis
+botocore
+boto3
+mcp
+playwright
+pytest-timeout
+PyJWT
