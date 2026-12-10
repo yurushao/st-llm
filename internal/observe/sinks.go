@@ -54,8 +54,18 @@ func NewSinks(cfgs []config.Callback, logger *slog.Logger) ([]Sink, error) {
 			s, err = newFileSink(c, logger)
 		case "langfuse":
 			s, err = newLangfuseSink(c)
+		case "langfuse_otel":
+			s, err = newLangfuseOTelSink(c, logger)
+		case "s3":
+			s, err = newS3Sink(c, logger)
+		case "aliyun_sls", "sls":
+			s, err = newSLSSink(c)
+		case "datadog":
+			s, err = newDatadogSink(c)
+		case "elasticsearch", "opensearch":
+			s, err = newElasticSink(c, strings.ToLower(strings.TrimSpace(c.Type)))
 		default:
-			err = fmt.Errorf("不支持的回调类型 %q (可选: webhook, file, langfuse)", c.Type)
+			err = fmt.Errorf("不支持的回调类型 %q (可选: webhook, file, langfuse, s3, aliyun_sls, datadog, elasticsearch, opensearch)", c.Type)
 		}
 		if err != nil {
 			return fail(i, err)
