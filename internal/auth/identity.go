@@ -54,6 +54,7 @@ type identityExt struct {
 	endUsers    map[string]*endUserEntry  // by customer id; guarded by Service.mu
 	endUserNeg  map[string]time.Time      // customer ids known not to exist; guarded by Service.mu
 	keyModels   map[string]*keyModelEntry // per-model key budgets by key hash + NUL + model; guarded by Service.mu
+	proj        projectState              // projects; see projects.go
 	accessGroup atomic.Pointer[AccessGroupFunc]
 }
 
@@ -78,6 +79,7 @@ func (x *identityExt) init(store core.Store) {
 	x.pools, x.orgs = map[string]*poolEntry{}, map[string]*orgEntry{}
 	x.members, x.endUsers, x.endUserNeg = map[string]*memberEntry{}, map[string]*endUserEntry{}, map[string]time.Time{}
 	x.keyModels = map[string]*keyModelEntry{}
+	x.proj.init(store)
 }
 
 // evict drops idle entries. Called by the janitor with Service.mu held.
@@ -112,6 +114,7 @@ func (x *identityExt) evict(now time.Time) {
 			delete(x.orgs, id)
 		}
 	}
+	x.proj.evict(now)
 }
 
 // memberID addresses one (team, user) pair. NUL never occurs in ids.

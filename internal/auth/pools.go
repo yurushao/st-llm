@@ -257,7 +257,7 @@ func containsCharge(list []core.Charge, c core.Charge) bool {
 	return false
 }
 
-// GrantingGroups lists the access-group names among the identity's key and team allow-lists that grant the
+// GrantingGroups lists the access-group names among the identity's key, team and project allow-lists that grant the
 // model group: the pools a request for that group draws on.
 func (s *Service) GrantingGroups(id *Identity, group string) []string {
 	fn := s.idx.accessGroup.Load()
@@ -265,7 +265,7 @@ func (s *Service) GrantingGroups(id *Identity, group string) []string {
 		return nil
 	}
 	var out []string
-	for _, list := range [][]string{id.KeyModels, id.TeamModels} {
+	for _, list := range [][]string{id.KeyModels, id.TeamModels, id.ProjectModels} {
 		for _, name := range list {
 			if name == "" || name == group {
 				continue

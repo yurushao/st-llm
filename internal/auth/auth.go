@@ -117,17 +117,26 @@ type Identity struct {
 	CustomerDefaultModel string
 	CustomerRegion       string
 	charges              []core.Charge // pool scopes (tags, access groups) attached by AttachPools
+
+	// Project of the key ("" = none): its model allow-list caps the key's, its limits and budget are shared
+	// by every key of the project. See projects.go.
+	ProjectID     string
+	ProjectModels []string
+	Project       *ProjectLimits // nil without a project
 }
 
-// Charges lists the pool scopes this identity's requests are charged to: its organization and whatever
-// AttachPools attached.
+// Charges lists the pool scopes this identity's requests are charged to: its organization, its project and
+// whatever AttachPools attached.
 func (id *Identity) Charges() []core.Charge {
-	if id == nil || (id.OrgID == "" && len(id.charges) == 0) {
+	if id == nil || (id.OrgID == "" && id.ProjectID == "" && len(id.charges) == 0) {
 		return nil
 	}
-	out := make([]core.Charge, 0, len(id.charges)+1)
+	out := make([]core.Charge, 0, len(id.charges)+2)
 	if id.OrgID != "" {
 		out = append(out, core.Charge{Kind: core.ScopeOrg, ID: id.OrgID})
+	}
+	if id.ProjectID != "" {
+		out = append(out, core.Charge{Kind: core.ScopeProject, ID: id.ProjectID})
 	}
 	return append(out, id.charges...)
 }
@@ -325,6 +334,11 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 			return nil, core.ErrForbidden(core.CodeKeyBlocked, "该 API Key 所属团队已被删除, 密钥已失效")
 		default:
 			return nil, terr
+		}
+	}
+	if k.ProjectID != "" {
+		if err := s.bindProject(ctx, id, k); err != nil {
+			return nil, err
 		}
 	}
 	if k.UserID != "" {
@@ -663,6 +677,8 @@ func (s *Service) Invalidate(kind, id string) {
 		}
 	case core.ScopeTag, core.ScopeAccessGroup:
 		delete(s.idx.pools, poolID(kind, id))
+	case core.ScopeProject:
+		s.invalidateProjectLocked(id)
 	}
 }
 
@@ -704,6 +720,9 @@ func (s *Service) CheckBudget(ctx context.Context, id *Identity) error {
 			if b.kind == core.ScopeOrg {
 				// "Organization=<id>" is how LiteLLM names the blocker; clients and dashboards match on it.
 				return core.ErrBudget(fmt.Sprintf("%s预算已用尽 (Budget has been exceeded! Organization=%s): 已使用 ¥%.4f, 上限 ¥%.4f", b.describe(), b.id, spend, *max))
+			}
+			if b.kind == core.ScopeProject {
+				return core.ErrBudget(fmt.Sprintf("%s预算已用尽 (Budget has been exceeded! Project=%s): 已使用 ¥%.4f, 上限 ¥%.4f", b.describe(), b.id, spend, *max))
 			}
 			return core.ErrBudget(fmt.Sprintf("%s预算已用尽: 已使用 ¥%.4f, 上限 ¥%.4f", b.describe(), spend, *max))
 		}
@@ -770,12 +789,14 @@ func (s *Service) CheckModel(id *Identity, requested, group string) error {
 	if id == nil || id.IsMaster {
 		return nil
 	}
-	for i, list := range [][]string{id.KeyModels, id.TeamModels, id.OrgModels} {
+	// Order matters to clients that branch on the error type: key, team, project, organization. A project
+	// list holding "all-team-models" inherits the team's list, which the team check has already applied.
+	for i, list := range [][]string{id.KeyModels, id.TeamModels, id.ProjectModels, id.OrgModels} {
 		if len(list) == 0 {
 			continue
 		}
 		if !ModelAllowed(list, requested) && !ModelAllowed(list, group) && !s.accessGroupAllows(list, group) {
-			// Error types follow LiteLLM (key_model_access_denied / team_model_access_denied) so existing clients
+			// Error types follow LiteLLM (key_ / team_ / project_model_access_denied) so existing clients
 			// and dashboards that branch on them keep working.
 			e := core.ErrForbidden(core.CodeModelNotAllowed, fmt.Sprintf("当前 API Key 无权访问模型 %s", requested))
 			e.Type, e.Param = "key_model_access_denied", "model"
@@ -784,6 +805,9 @@ func (s *Service) CheckModel(id *Identity, requested, group string) error {
 				e.Type = "team_model_access_denied"
 				e.Message = fmt.Sprintf("当前 API Key 所属团队无权访问模型 %s", requested)
 			case 2:
+				e.Type = "project_model_access_denied"
+				e.Message = fmt.Sprintf("当前 API Key 所属项目无权访问模型 %s", requested)
+			case 3:
 				e.Type = "org_model_access_denied"
 				e.Message = fmt.Sprintf("当前 API Key 所属组织无权访问模型 %s", requested)
 			}
@@ -793,14 +817,16 @@ func (s *Service) CheckModel(id *Identity, requested, group string) error {
 	return nil
 }
 
-// ModelAllowed matches a model against an allow-list supporting "*", "all", "prefix/*" and "prefix*" patterns.
+// ModelAllowed matches a model against an allow-list supporting "*", "all", "prefix/*" and "prefix*" patterns
+// and LiteLLM's sentinels: "all-proxy-models" (everything) and "all-team-models" (whatever the enclosing
+// team allows — the team's own list is checked separately, so here it grants).
 func ModelAllowed(list []string, model string) bool {
 	if len(list) == 0 {
 		return true
 	}
 	for _, p := range list {
 		switch {
-		case p == model, p == "*", p == "all", p == "all-team-models":
+		case p == model, p == "*", p == "all", p == "all-team-models", p == "all-proxy-models":
 			return true
 		case strings.HasSuffix(p, "*") && strings.HasPrefix(model, strings.TrimSuffix(p, "*")):
 			return true
