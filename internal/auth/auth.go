@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -65,8 +66,21 @@ type Identity struct {
 	core.Principal
 	KeyModels  []string
 	TeamModels []string
+	TeamRole   string    // the key owner's role in the key's team ("" when not a member); see identity.go
+	EndUser    string    // customer the request is attributed to, set by AttachEndUser
+	RegionOnly string    // when set, only deployments of exactly this region may serve (customer region restriction)
 	budgets    []*budget // key, team, user (those that exist)
+	// modelBudgets are the key's per-model limits, enforced by CheckModelBudget (identity.go).
+	modelBudgets map[string]core.ModelBudget
+	ext          *externalState // set only for identities built by IdentityFor (JWT/OIDC); see external.go
+	// userExempt: the owner's personal budget does not cover this (team) key, so its spend must not be
+	// counted against the user's personal spend either.
+	userExempt bool
 }
+
+// SkipUserSpend reports whether requests of this identity leave the user's personal spend counter alone
+// (a team key while user_budget_applies_to_team_keys is off). Team and membership counters still apply.
+func (id *Identity) SkipUserSpend() bool { return id != nil && id.userExempt }
 
 type Service struct {
 	store core.Store
@@ -78,6 +92,11 @@ type Service struct {
 	teams map[string]*teamEntry
 	users map[string]*userEntry
 	neg   map[string]time.Time // hashes known not to exist (brute-force shield)
+	idx   identityExt          // team memberships, customers, access groups; see identity.go
+
+	ext atomic.Pointer[ExternalAuthenticator] // optional JWT/OIDC authenticator; see external.go
+	// userBudgetOnTeamKeys: whether a user's personal budget also covers keys that belong to a team.
+	userBudgetOnTeamKeys atomic.Bool
 
 	sf   singleflight.Group
 	stop chan struct{}
@@ -109,11 +128,17 @@ func New(store core.Store, suite secure.Suite, opt Options) *Service {
 		keys: map[string]*keyEntry{}, teams: map[string]*teamEntry{}, users: map[string]*userEntry{},
 		neg: map[string]time.Time{}, stop: make(chan struct{}),
 	}
+	s.idx.init(store)
 	go s.janitor()
 	return s
 }
 
 func (s *Service) Close() { s.once.Do(func() { close(s.stop) }) }
+
+// SetUserBudgetOnTeamKeys chooses whether a user's personal budget also limits (and is charged by) keys
+// that belong to a team. Default false: team keys answer to the team and team-member budgets only.
+// Safe to call at any time; it applies to requests authenticated afterwards.
+func (s *Service) SetUserBudgetOnTeamKeys(on bool) { s.userBudgetOnTeamKeys.Store(on) }
 
 func (s *Service) janitor() {
 	t := time.NewTicker(time.Minute)
@@ -145,6 +170,7 @@ func (s *Service) janitor() {
 					delete(s.users, id)
 				}
 			}
+			s.idx.evict(now)
 			s.mu.Unlock()
 		}
 	}
@@ -163,6 +189,11 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 	}
 	if s.IsMaster(token) {
 		return &Identity{Principal: core.Principal{IsMaster: true, Role: core.RoleAdmin, KeyAlias: "master"}}, nil
+	}
+	if ext := s.ext.Load(); ext != nil {
+		if id, handled, err := (*ext)(ctx, token, clientIP); handled {
+			return id, err
+		}
 	}
 	hash := s.suite.HashKey(token)
 	ke, err := s.loadKey(ctx, hash)
@@ -217,7 +248,13 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 			if ue.rec.Blocked {
 				return nil, core.ErrForbidden(core.CodeKeyBlocked, "该 API Key 所属用户已被禁用")
 			}
-			id.budgets = append(id.budgets, ue.bud)
+			// The personal budget follows the person across personal keys. A team key is governed by the
+			// team budget and the member's budget inside the team, unless configured otherwise.
+			if k.TeamID == "" || s.userBudgetOnTeamKeys.Load() {
+				id.budgets = append(id.budgets, ue.bud)
+			} else {
+				id.userExempt = true
+			}
 			switch UserRoleOf(&ue.rec) { // the owner's management role extends to the key; it never reduces the key's own
 			case UserRoleProxyAdmin:
 				id.Role = core.RoleAdmin
@@ -230,6 +267,9 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 		default:
 			return nil, uerr
 		}
+	}
+	if err := s.attachMember(ctx, id, k); err != nil {
+		return nil, err
 	}
 	return id, nil
 }
@@ -463,7 +503,7 @@ func (s *Service) CheckBudget(ctx context.Context, id *Identity) error {
 				go func() {
 					cctx, cancel := context.WithTimeout(context.Background(), storeLimit)
 					defer cancel()
-					if rerr := s.store.ResetBudget(cctx, kind, bid, now, next); rerr != nil {
+					if rerr := s.resetBudget(cctx, kind, bid, now, next); rerr != nil {
 						s.opt.Logger.Error("auth: reset budget failed", "kind", kind, "err", rerr)
 					}
 				}()
@@ -523,7 +563,7 @@ func (s *Service) CheckModel(id *Identity, requested, group string) error {
 		if len(list) == 0 {
 			continue
 		}
-		if !ModelAllowed(list, requested) && !ModelAllowed(list, group) {
+		if !ModelAllowed(list, requested) && !ModelAllowed(list, group) && !s.accessGroupAllows(list, group) {
 			// Error types follow LiteLLM (key_model_access_denied / team_model_access_denied) so existing clients
 			// and dashboards that branch on them keep working.
 			e := core.ErrForbidden(core.CodeModelNotAllowed, fmt.Sprintf("当前 API Key 无权访问模型 %s", requested))
