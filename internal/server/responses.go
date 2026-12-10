@@ -169,7 +169,8 @@ type respCall struct {
 
 func (a *App) handleResponses(w http.ResponseWriter, r *http.Request) {
 	st := a.newState(w, r, core.EndpointResponses, core.FormatOpenAI)
-	if !st.authenticate() || !st.readJSON() || !st.resolveModel() {
+	// mcpToolsHook: gateway MCP servers attached as tools (type "mcp", server_url "litellm_proxy"); see mcp_chat.go
+	if !st.authenticate() || !st.readJSON() || a.mcpToolsHook(st, true) || !st.resolveModel() {
 		return
 	}
 	if !applyAttributionHeaders(st) {

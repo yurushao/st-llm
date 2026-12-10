@@ -192,3 +192,55 @@ func TestModelEnvReferenceMustExist(t *testing.T) {
 		t.Fatal("a refused model must not have been registered")
 	}
 }
+
+// A client must not be able to collapse several requests into one billing row by reusing its own X-Request-Id.
+func TestClientRequestIDCannotCollapseBilling(t *testing.T) {
+	h := newHarness(t, "")
+	key, hash := h.genKey(nil)
+	ids := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		r := h.do("POST", "/v1/chat/completions", key, chatBody("chat-ok", "重复的请求编号"), "X-Request-Id", "same-id-every-time")
+		if r.Status != 200 {
+			t.Fatalf("request %d: %d %s", i, r.Status, r.Body)
+		}
+		if r.Header.Get("X-Client-Request-Id") != "same-id-every-time" {
+			t.Fatalf("client request id not echoed: %v", r.Header)
+		}
+		ids[r.Header.Get("X-Request-Id")] = true
+	}
+	if len(ids) != 3 || ids["same-id-every-time"] {
+		t.Fatalf("gateway request ids must be unique and server-generated: %v", ids)
+	}
+	eventually(t, "three rows and three charges", func() bool {
+		sum := h.do("GET", "/spend/summary?limit=10&api_key="+hash, masterKey, nil).JSON(t)["data"].([]any)
+		if len(sum) != 1 {
+			return false
+		}
+		row := sum[0].(map[string]any)
+		info := h.do("GET", "/key/info?key="+hash, masterKey, nil).JSON(t)["info"].(map[string]any)
+		diff := row["cost"].(float64) - info["spend"].(float64)
+		return row["requests"].(float64) == 3 && row["cost"].(float64) > 0 && diff < 1e-9 && diff > -1e-9
+	})
+}
+
+// Upstream URLs supplied through the management API may point at private networks but never at the gateway host
+// itself or at link-local / metadata addresses.
+func TestModelGuardAddressPolicy(t *testing.T) {
+	for url, allowed := range map[string]bool{
+		"http://10.0.8.21:8000/v1":       true,
+		"https://192.168.1.10/v1":        true,
+		"http://127.0.0.1:8317/v1":       false,
+		"http://localhost:11434/v1":      false,
+		"http://[::1]:8000/v1":           false,
+		"http://169.254.169.254/latest":  false,
+		"http://100.100.100.200/latest":  false,
+		"http://0.0.0.0:8000/v1":         false,
+		"ftp://10.0.0.1/v1":              false,
+		"http://user:pw@10.0.0.1:8000/v": false,
+	} {
+		err := modelGuard.CheckURL(url)
+		if (err == nil) != allowed {
+			t.Errorf("modelGuard.CheckURL(%q) error=%v, want allowed=%v", url, err, allowed)
+		}
+	}
+}

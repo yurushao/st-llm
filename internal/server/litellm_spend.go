@@ -40,6 +40,7 @@ func spendLogView(l *core.SpendLog) map[string]any {
 	meta := map[string]any{
 		"user_api_key": l.KeyHash, "user_api_key_alias": nilIfBlank(l.KeyAlias), "user_api_key_team_id": nilIfBlank(l.TeamID),
 		"user_api_key_user_id": nilIfBlank(l.UserID), "status": status, "attempts": l.Attempts,
+		"user_api_key_project_id": nilIfBlank(l.ProjectID), // LiteLLM keeps a row's project in its metadata
 	}
 	if l.Status != "success" {
 		meta["error_information"] = map[string]any{

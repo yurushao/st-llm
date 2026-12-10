@@ -147,7 +147,7 @@ func (a *App) accessGroupSave(w http.ResponseWriter, r *http.Request, id *auth.I
 	}
 	// A group must not shadow a model name or a wildcard keyword: a key listing that name would silently gain
 	// the whole group.
-	if name == "all" || name == "all-team-models" {
+	if name == "all" || name == "all-team-models" || name == "all-proxy-models" {
 		return core.ErrBadRequest("access_group 不能使用保留名称")
 	}
 	if _, isModel := a.router.Resolve(name); isModel {

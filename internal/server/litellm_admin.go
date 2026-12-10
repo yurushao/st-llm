@@ -40,8 +40,10 @@ func keyView(k *core.KeyRecord) map[string]any {
 	if m["metadata"] == nil {
 		m["metadata"] = map[string]any{}
 	}
-	nullEmpty(m, "key_alias", "team_id", "user_id", "budget_duration", "rpm_limit", "tpm_limit", "max_parallel_requests", "budget_id")
+	nullEmpty(m, "key_alias", "team_id", "user_id", "budget_duration", "rpm_limit", "tpm_limit", "max_parallel_requests", "budget_id", "project_id")
+	mcpPermView(m)
 	windowConfigView(m, k.BudgetLimits)
+	keyRouterSettingsView(m, k)
 	return m
 }
 
@@ -55,6 +57,7 @@ func teamView(t *core.TeamRecord) map[string]any {
 		m["metadata"] = map[string]any{}
 	}
 	nullEmpty(m, "team_alias", "budget_duration", "rpm_limit", "tpm_limit", "organization_id")
+	mcpPermView(m)
 	windowConfigView(m, t.BudgetLimits)
 	return m
 }

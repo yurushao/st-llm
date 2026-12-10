@@ -58,6 +58,8 @@ type App struct {
 	metrics  *observe.Metrics
 	throttle *secure.Throttle
 	autoCust *autoCustomers // creation caps for auto-created customers; see customers_auto.go
+	queue    *requestQueue  // in-process scheduler behind /queue/chat/completions; see queue.go
+	runtime  runtimeState   // runtime router settings and credential store as last loaded; see runtime.go
 	gate     *authGate      // data-plane throttle for repeated invalid credentials; see authgate.go (nil = off)
 	ext      extensions
 	jwt      atomic.Pointer[jwtauth.Authenticator] // nil unless jwt_auth is configured; see sso.go
@@ -72,8 +74,10 @@ type App struct {
 	// (LiteLLM-compatible /model/info view and mock_response support).
 	dbModels atomic.Pointer[map[string]*dbModel]
 
+	auto     autoRouting              // auto-router models (virtual model groups); see autoroute.go
 	identity identityState            // runtime access groups; see authz.go / access_groups.go
 	routes   atomic.Pointer[[]string] // every registered "METHOD /path" pattern; see openapi.go
+	mcpgw    *mcpGateway              // MCP gateway (nil when disabled); built by registerMCP, see mcp.go
 
 	httpSrv  *http.Server
 	bg       sync.WaitGroup
@@ -121,6 +125,10 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 		SpoolDir: spoolDir(cfg), Sinks: sinks, Logger: a.log, Metrics: a.metrics,
 	})
 
+	rlAlg, err := ratelimit.ParseAlgorithm(cfg.RateLimit.Algorithm)
+	if err != nil {
+		return nil, fmt.Errorf("rate_limit.algorithm: %w", err)
+	}
 	needRedis := cfg.General.RedisURL != "" && (cfg.RateLimit.Backend == "redis" || (cfg.Cache.Enabled && cfg.Cache.Backend == "redis"))
 	if needRedis {
 		client, rerr := redisx.New(ctx, cfg.General.RedisURL)
@@ -129,14 +137,14 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 		}
 		a.ext.redis = client
 		if cfg.RateLimit.Backend == "redis" {
-			a.limiter = ratelimit.NewRedis(client, "stllm:rl:", *cfg.RateLimit.FailOpen, a.log)
+			a.limiter = ratelimit.NewRedisWith(client, "stllm:rl:", *cfg.RateLimit.FailOpen, a.log, rlAlg)
 		}
 		if cfg.Cache.Enabled && cfg.Cache.Backend == "redis" {
 			a.cache = cache.NewRedis(client, "stllm:cache:", a.log)
 		}
 	}
 	if a.limiter == nil {
-		a.limiter = ratelimit.NewMemory()
+		a.limiter = ratelimit.NewMemoryWith(rlAlg)
 	}
 	if cfg.Cache.Enabled && a.cache == nil {
 		a.cache = cache.NewMemory(cfg.Cache.MaxEntries, int64(cfg.Cache.MaxMemoryMB)<<20)
@@ -148,8 +156,9 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	}
 	a.guard.Store(eng)
 
-	a.upstream = provider.New(provider.Options{UserAgent: "stllm/" + Version, GuardControl: secure.DialControl(true)})
+	a.upstream = provider.New(provider.Options{UserAgent: "stllm/" + Version, GuardControl: modelGuard.Control})
 	a.router = router.New(cfg.Router, cfg.Deployments, router.Options{Alerter: a.alerter, OnEvent: a.onRouterEvent})
+	a.setAutoRouters(cfg, nil)
 	a.auth = auth.New(a.store, a.suite, auth.Options{
 		MasterKey: cfg.General.MasterKey, CacheTTL: cfg.General.AuthCacheTTL.D(),
 		AllowStaleOnErr:  *cfg.General.AllowOnDBUnavailable,
@@ -158,6 +167,7 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	})
 	a.applyPolicy(cfg)
 	a.autoCust = newAutoCustomers(a.store)
+	a.queue = newRequestQueue()
 	a.gate = newAuthGate(cfg)
 	a.throttle = secure.NewThrottle(10, 5*time.Minute, 15*time.Minute)
 	if err := a.initExtensions(cfg); err != nil {
@@ -299,8 +309,9 @@ func (a *App) syncDBModels(ctx context.Context) error {
 	a.dbModelsMu.Lock()
 	defer a.dbModelsMu.Unlock()
 	cfg := a.cfg.Load()
+	rt := a.loadRuntime(ctx) // runtime router settings and the credential store; see runtime.go
 	var sig strings.Builder
-	fmt.Fprintf(&sig, "%p|", cfg)
+	fmt.Fprintf(&sig, "%p|%s|", cfg, rt.sig)
 	for _, r := range recs {
 		fmt.Fprintf(&sig, "%s@%d|", r.ID, r.UpdatedAt.UnixMilli())
 	}
@@ -309,8 +320,13 @@ func (a *App) syncDBModels(ctx context.Context) error {
 	}
 	deps := append([]*core.Deployment(nil), cfg.Deployments...)
 	index := map[string]*dbModel{}
+	var autoRecs []*core.ModelRecord
 	for i := range recs {
 		r := &recs[i]
+		if isAutoRouterRecord(r) { // a virtual model: never a deployment
+			autoRecs = append(autoRecs, r)
+			continue
+		}
 		d, mock, derr := a.deploymentFromRecord(cfg, r)
 		if derr != nil {
 			a.log.Warn("忽略无效的数据库模型", "id", r.ID, "model", r.ModelName, "err", derr)
@@ -320,7 +336,8 @@ func (a *App) syncDBModels(ctx context.Context) error {
 		index[d.ID] = &dbModel{rec: r, mock: mock}
 	}
 	a.dbModels.Store(&index)
-	a.router.Update(cfg.Router, deps)
+	a.router.Update(a.effectiveRouter(cfg, rt), a.resolveCredentials(deps, rt))
+	a.setAutoRouters(cfg, autoRecs)
 	a.dbModelSig = sig.String()
 	return nil
 }
@@ -403,7 +420,9 @@ func (a *App) Reload(ctx context.Context) error {
 	a.dbModelSig = ""
 	a.dbModelsMu.Unlock()
 	if err := a.syncDBModels(ctx); err != nil {
-		a.router.Update(cfg.Router, cfg.Deployments)
+		rt := a.runtimeSnap()
+		a.router.Update(a.effectiveRouter(cfg, rt), a.resolveCredentials(cfg.Deployments, rt))
+		a.setAutoRouters(cfg, nil)
 		a.log.Warn("重载时读取数据库模型失败", "err", err)
 	}
 	a.log.Info("配置已重载", "models", len(cfg.Deployments))
@@ -533,6 +552,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /openai/deployments/{deployment}/chat/completions", a.handleChat(core.FormatOpenAI))
 	mux.HandleFunc("POST /openai/deployments/{deployment}/embeddings", a.handleGeneric(core.EndpointEmbeddings))
 	a.registerExtensions(mux) // /responses, /files, /batches
+	a.registerMCP(mux)        // /mcp, /mcp-rest, /v1/mcp/* (MCP gateway)
 
 	// health
 	mux.HandleFunc("GET /health/liveliness", a.handleLive)
@@ -546,15 +566,17 @@ func (a *App) Handler() http.Handler {
 		a.registerUI(mux)
 	}
 	a.routes.Store(&mux.routes)
-	return a.middleware(mux)
+	return a.middleware(a.mcpPathAlias(mux)) // mcpPathAlias: LiteLLM's /<server>/mcp spelling, only for paths no route owns
 }
 
 func (a *App) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.cfg.Load()
-		id := sanitizeID(r.Header.Get("X-Request-Id"))
-		if id == "" {
-			id = newID("req-")
+		// The request id keys billing rows (exactly-once), so it is always generated here: a client-chosen id
+		// would let a caller collapse many requests into one charge. The client's own id is only echoed back.
+		id := newID("req-")
+		if cid := sanitizeID(r.Header.Get("X-Request-Id")); cid != "" {
+			w.Header().Set("X-Client-Request-Id", cid)
 		}
 		ip := secure.ClientIP(r, a.trusted)
 		ctx := context.WithValue(r.Context(), ctxReqID, id)

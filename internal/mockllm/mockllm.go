@@ -7,12 +7,14 @@
 //	cut-stream                                                                → aborts the connection mid-stream
 //	no-usage                                                                  → never reports usage
 //	sk-invalid* / sk-not-a-real*                                              → 401, like a provider rejecting an unknown key
+//	embed-empty / embed-short (embeddings only)                               → empty vectors / one vector too few
 //	anything else                                                             → success
 package mockllm
 
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net/http"
 	"os"
@@ -20,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 type Server struct {
@@ -202,6 +205,18 @@ func chunkDelay(key string) time.Duration {
 	return 0
 }
 
+// lastToolResult returns the content of the last tool message of an OpenAI-format conversation.
+func lastToolResult(body map[string]any) (string, bool) {
+	msgs, _ := body["messages"].([]any)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if m, _ := msgs[i].(map[string]any); m["role"] == "tool" {
+			c, _ := m["content"].(string)
+			return c, true
+		}
+	}
+	return "", false
+}
+
 // lastUserText finds the final user text in either wire format.
 func lastUserText(body map[string]any) string {
 	msgs, _ := body["messages"].([]any)
@@ -261,6 +276,22 @@ func (s *Server) chat(w http.ResponseWriter, _ *http.Request, key string, body m
 	usage := map[string]any{"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
 	_, hasTools := body["tools"]
 	wantTool := hasTools && strings.Contains(user, "call_tool")
+	toolName, toolArgs := "get_weather", `{"city":"北京"}`
+	// "use_tool:<name>" scripts one tool round trip: the named tool is called once (with {"text": "from-model"}),
+	// and once a tool result is in the conversation the reply quotes it.
+	if _, rest, ok := strings.Cut(user, "use_tool:"); ok && hasTools {
+		toolName, toolArgs = strings.Fields(rest + " ")[0], `{"text":"from-model"}`
+		wantTool = true
+		if out, done := lastToolResult(body); done {
+			wantTool, reply = false, "tool said: "+out
+			ct = countTokens(reply)
+			usage["completion_tokens"], usage["total_tokens"] = ct, pt+ct
+		}
+	}
+	// "loop_tool:<name>" calls the named tool on every round (a model that never stops asking for tools).
+	if _, rest, ok := strings.Cut(user, "loop_tool:"); ok && hasTools {
+		toolName, toolArgs, wantTool = strings.Fields(rest + " ")[0], `{"text":"again"}`, true
+	}
 	id := fmt.Sprintf("chatcmpl-mock%d-%d", time.Now().UnixNano(), idSeq.Add(1))
 	created := time.Now().Unix()
 
@@ -304,7 +335,7 @@ func (s *Server) chat(w http.ResponseWriter, _ *http.Request, key string, body m
 	finish := "stop"
 	if wantTool {
 		msg = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{"id": "call_mock1", "type": "function",
-			"function": map[string]any{"name": "get_weather", "arguments": `{"city":"北京"}`}}}}
+			"function": map[string]any{"name": toolName, "arguments": toolArgs}}}}
 		finish = "tool_calls"
 	}
 	resp := map[string]any{"id": id, "object": "chat.completion", "created": created, "model": model,
@@ -394,7 +425,56 @@ func (s *Server) completions(w http.ResponseWriter, _ *http.Request, _ string, b
 		"usage":   map[string]any{"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}})
 }
 
-func (s *Server) embeddings(w http.ResponseWriter, _ *http.Request, _ string, body map[string]any) {
+// EmbeddingDim is the dimension of the mock's embedding vectors.
+const EmbeddingDim = 64
+
+// Embed is the mock's embedding function, exported so tests can predict similarities. It is a hashed bag of
+// words: every word (lower-cased run of letters / digits; each CJK character on its own) adds +1 or -1 to
+// one of EmbeddingDim buckets chosen by its hash. Identical texts get identical vectors (cosine 1), texts
+// sharing most words a high cosine, unrelated texts a cosine near 0. A text without any word maps to a
+// fixed unit vector.
+func Embed(text string) []float64 {
+	vec := make([]float64, EmbeddingDim)
+	words := 0
+	add := func(w string) {
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(w))
+		sum := h.Sum64()
+		sign := 1.0
+		if sum>>63 == 1 {
+			sign = -1
+		}
+		vec[sum%EmbeddingDim] += sign
+		words++
+	}
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			add(string(cur))
+			cur = cur[:0]
+		}
+	}
+	for _, r := range strings.ToLower(text) {
+		switch {
+		case unicode.Is(unicode.Han, r):
+			flush()
+			add(string(r))
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			cur = append(cur, r)
+		default:
+			flush()
+		}
+	}
+	flush()
+	if words == 0 {
+		vec[0] = 1
+	}
+	return vec
+}
+
+// embeddings answers /embeddings with Embed vectors. API keys select misbehaviour for tests:
+// "embed-empty" returns empty vectors, "embed-short" one vector fewer than inputs.
+func (s *Server) embeddings(w http.ResponseWriter, _ *http.Request, key string, body map[string]any) {
 	model, _ := body["model"].(string)
 	var inputs []string
 	switch in := body["input"].(type) {
@@ -405,15 +485,18 @@ func (s *Server) embeddings(w http.ResponseWriter, _ *http.Request, _ string, bo
 			inputs = append(inputs, fmt.Sprint(v))
 		}
 	}
-	data := make([]any, len(inputs))
+	data := make([]any, 0, len(inputs))
 	tokens := 0
 	for i, in := range inputs {
-		vec := make([]float64, 8)
-		for j, c := range []byte(in) {
-			vec[j%8] += float64(c) / 1000
-		}
-		data[i] = map[string]any{"object": "embedding", "index": i, "embedding": vec}
 		tokens += countTokens(in)
+		vec := Embed(in)
+		if key == "embed-empty" {
+			vec = []float64{}
+		}
+		if key == "embed-short" && i == len(inputs)-1 {
+			break
+		}
+		data = append(data, map[string]any{"object": "embedding", "index": i, "embedding": vec})
 	}
 	writeJSON(w, 200, map[string]any{"object": "list", "model": model, "data": data,
 		"usage": map[string]any{"prompt_tokens": tokens, "total_tokens": tokens}})

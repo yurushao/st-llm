@@ -260,7 +260,7 @@ func parseAliases(p patch, field string) (map[string]string, error) {
 		if name == "" || len(name) > 128 || target == "" || len(target) > 128 {
 			return nil, paramErr(field, field+": 别名与目标模型名不能为空, 长度不超过 128")
 		}
-		if name == "*" || name == "all" || name == "all-team-models" {
+		if name == "*" || name == "all" || name == "all-team-models" || name == "all-proxy-models" {
 			return nil, paramErr(field, field+": 别名不能是通配符")
 		}
 	}
@@ -290,6 +290,7 @@ func (a *App) keyInfoView(ctx context.Context, k *core.KeyRecord) map[string]any
 		}
 	}
 	m["soft_budget_exceeded"] = soft != nil && k.Spend >= *soft
+	a.keyHierarchyView(ctx, k, m)
 	return m
 }
 

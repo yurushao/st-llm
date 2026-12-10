@@ -47,6 +47,7 @@ type state struct {
 
 	ticket ratelimit.Ticket
 	lease  *router.Lease
+	route  *routeState // auto-router decision / tag filter; nil for most requests (see autoroute.go)
 
 	log      core.SpendLog
 	respText string
@@ -83,6 +84,7 @@ func (st *state) authenticate() bool {
 	}
 	st.id = id
 	st.log.KeyHash, st.log.KeyAlias, st.log.TeamID, st.log.UserID = id.KeyHash, id.KeyAlias, id.TeamID, id.UserID
+	st.log.ProjectID = id.ProjectID
 	return true
 }
 
@@ -107,6 +109,7 @@ func (st *state) readJSON() bool {
 		return false
 	}
 	st.body = body
+	st.log.SessionID = requestSessionID(st.r, body)
 	return true
 }
 
@@ -126,6 +129,13 @@ func (st *state) resolveModel() bool {
 	// below — resolution, access control, budgets, routing — is done on the target, so an alias can never
 	// reach a model the caller's allow-lists do not grant. Gateway-wide aliases are resolved by the router.
 	if target, isAlias := st.id.ResolveAlias(model); isAlias {
+		model = target
+	}
+	if reg := st.a.auto.reg.Load(); reg != nil { // nil unless an auto-router is configured
+		target, routed := st.autoRoute(reg, model)
+		if !routed {
+			return false
+		}
 		model = target
 	}
 	st.model = model
@@ -174,6 +184,9 @@ func (st *state) resolveModel() bool {
 		return false
 	}
 	st.log.Tags = requestTags(st.r, st.body)
+	if !st.checkTags() {
+		return false
+	}
 	if !st.attachPools() {
 		return false
 	}
@@ -220,6 +233,9 @@ func requestTags(r *http.Request, body map[string]any) []string {
 	}
 	add(body["tags"])
 	if md, ok := body["metadata"].(map[string]any); ok {
+		add(md["tags"])
+	}
+	if md, ok := body["litellm_metadata"].(map[string]any); ok { // where /v1/responses clients put them
 		add(md["tags"])
 	}
 	for _, name := range []string{"X-Stllm-Tags", "X-Litellm-Tags"} {
@@ -298,6 +314,7 @@ func (st *state) rateLimit() bool {
 		if st.id.OrgID != "" && (st.id.OrgRPM > 0 || st.id.OrgTPM > 0) {
 			limits = append(limits, ratelimit.Limit{Scope: "org:" + st.id.OrgID, RPM: st.id.OrgRPM, TPM: st.id.OrgTPM})
 		}
+		limits = projectRateLimits(limits, st.id, st.model, st.group)
 	}
 	if rl.GlobalRPM > 0 {
 		limits = append(limits, ratelimit.Limit{Scope: "global", RPM: rl.GlobalRPM})
@@ -398,6 +415,9 @@ func (st *state) residencyFilter(extra func(*core.Deployment) bool) func(*core.D
 		if st.id.RegionOnly != "" && d.Region != st.id.RegionOnly {
 			return false
 		}
+		if !st.tagAdmits(d) {
+			return false
+		}
 		return extra == nil || extra(d)
 	}
 }
@@ -483,10 +503,14 @@ func (st *state) routeRequest(filter func(*core.Deployment) bool) router.Request
 		}
 		return kept
 	}
+	ctxFallbacks := allowed(perRequestFallbacks(st.body, "context_window_fallbacks"))
+	if len(ctxFallbacks) == 0 {
+		ctxFallbacks = st.autoContextFallbacks(allowed) // an auto-router's "escalate on context-window error"
+	}
 	return router.Request{
 		Model: st.model, Filter: filter, EstTokens: st.est,
 		Fallbacks:              allowed(perRequestFallbacks(st.body, "fallbacks")),
-		ContextWindowFallbacks: allowed(perRequestFallbacks(st.body, "context_window_fallbacks")),
+		ContextWindowFallbacks: ctxFallbacks,
 		ContentPolicyFallbacks: allowed(perRequestFallbacks(st.body, "content_policy_fallbacks")),
 		NumRetries:             perRequestRetries(st.body),
 		Strategy:               perRequestStrategy(st.body),
@@ -751,7 +775,7 @@ func setCostHeader(w http.ResponseWriter, cost float64) {
 // ---------- chat completions & messages ----------
 
 var gatewayFields = []string{"cache", "fallbacks", "tags", "request_id", "guardrails", "router_settings_override",
-	"num_retries", "context_window_fallbacks", "content_policy_fallbacks"}
+	"num_retries", "context_window_fallbacks", "content_policy_fallbacks", "litellm_metadata"}
 
 func isAnthropic(d *core.Deployment) bool { return d.Format == core.FormatAnthropic }
 
@@ -840,7 +864,8 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		st := a.newState(w, r, endpoint, format)
-		if !st.authenticate() || !st.readJSON() || !st.resolveModel() {
+		// mcpToolsHook: gateway MCP servers attached as tools (type "mcp", server_url "litellm_proxy"); see mcp_chat.go
+		if !st.authenticate() || !st.readJSON() || a.mcpToolsHook(st, false) || !st.resolveModel() {
 			return
 		}
 		ok := st.applyInputGuardrails(func(fn func(string) string) {
@@ -887,7 +912,7 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 				}
 			}
 		}
-		lease, err := a.router.Execute(r.Context(), st.routeRequest(st.residencyFilter(nil)), func(ctx context.Context, dep *core.Deployment, upModel string) error {
+		lease, err := st.execute(st.routeRequest(st.residencyFilter(nil)), func(ctx context.Context, dep *core.Deployment, upModel string) error {
 			if m := a.dbModel(dep.ID); m != nil && m.mock != "" {
 				rs, merr := st.mockResponse(dep, upModel, m.mock)
 				if merr != nil {

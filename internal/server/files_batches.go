@@ -1068,6 +1068,11 @@ func (a *App) observeBatch(caller *auth.Identity, o *ownedObject, dep *core.Depl
 		}
 		cancel()
 	}
+	if o.KeyHash != "" { // and to the project of the key that submitted it
+		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		a.attributeKeyProject(lctx, &l)
+		cancel()
+	}
 	a.metrics.ObserveRequest(&l)
 	a.recorder.Record(&l)
 }

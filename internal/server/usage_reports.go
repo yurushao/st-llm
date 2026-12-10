@@ -191,6 +191,9 @@ func (a *App) baseDailyQuery(r *http.Request, kind string, datesRequired bool) (
 	if kind == core.DailyTag {
 		q.Tags = csvParam(r, "tags", "tag")
 	}
+	if kind == core.DailyProject {
+		q.ProjectIDs = csvParam(r, "project_ids", "project_id")
+	}
 	q.ModelGroup = firstNonBlank(r.URL.Query().Get("model"), r.URL.Query().Get("model_group"))
 	return q, nil
 }
@@ -294,6 +297,8 @@ func entityOf(spec dailySpec, r *core.DailyRow) string {
 		return r.Tag
 	case "end_user":
 		return r.EndUser
+	case "project":
+		return r.ProjectID
 	}
 	return ""
 }
@@ -411,6 +416,8 @@ func (a *App) dailyActivity(spec dailySpec, paged bool) adminHandler {
 					detailQ.Tags = list
 				case "end_user":
 					detailQ.EndUsers = list
+				case "project":
+					detailQ.ProjectIDs = list
 				}
 			}
 			detail, _, err := rs.DailySpend(r.Context(), detailQ)

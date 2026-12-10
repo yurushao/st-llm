@@ -359,6 +359,7 @@ func (a *App) handleModels(w http.ResponseWriter, r *http.Request) {
 			data = append(data, map[string]any{"id": alias, "object": "model", "created": a.started.Unix(), "owned_by": "alias:" + target})
 		}
 	}
+	data = a.appendAutoRouterModels(data, id)
 	sort.Slice(data, func(i, j int) bool {
 		return data[i].(map[string]any)["id"].(string) < data[j].(map[string]any)["id"].(string)
 	})
@@ -379,9 +380,18 @@ type HealthResult struct {
 
 // runHealthChecks probes every chat deployment with a 1-token request. With mark=true results feed the router.
 func (a *App) runHealthChecks(ctx context.Context, mark bool) []HealthResult {
+	return a.runHealthChecksFor(ctx, mark, "")
+}
+
+// runHealthChecksFor probes the chat deployments of one model group, or of every group when group is "".
+// Every probe that reached the upstream is written to the spend log under the health-check service account
+// (see health_log.go).
+func (a *App) runHealthChecksFor(ctx context.Context, mark bool, group string) []HealthResult {
 	var deps []*core.Deployment
 	for _, g := range a.router.Groups() {
-		deps = append(deps, a.router.GroupDeployments(g)...)
+		if group == "" || g == group {
+			deps = append(deps, a.router.GroupDeployments(g)...)
+		}
 	}
 	results := make([]HealthResult, len(deps))
 	sem := make(chan struct{}, 8)
@@ -410,8 +420,9 @@ func (a *App) runHealthChecks(ctx context.Context, mark bool) []HealthResult {
 			pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			t0 := time.Now()
-			_, derr := a.upstream.Do(pctx, d, provider.Call{Endpoint: ep, Model: d.UpstreamModel, Body: raw})
+			rs, derr := a.upstream.Do(pctx, d, provider.Call{Endpoint: ep, Model: d.UpstreamModel, Body: raw})
 			results[i].LatencyMs = time.Since(t0).Milliseconds()
+			a.logHealthProbe(d, ep, t0, rs, derr)
 			if derr != nil {
 				e := core.AsError(derr)
 				// A 400 for our tiny probe still proves the endpoint and credential work.

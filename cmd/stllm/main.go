@@ -37,7 +37,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "配置无效:", err)
 			os.Exit(1)
 		}
-		fmt.Printf("配置有效: %d 个模型部署\n", len(cfg.Deployments))
+		if n := len(cfg.AutoRouters); n > 0 {
+			fmt.Printf("配置有效: %d 个模型部署, %d 个自动路由\n", len(cfg.Deployments), n)
+		} else {
+			fmt.Printf("配置有效: %d 个模型部署\n", len(cfg.Deployments))
+		}
 		return
 	}
 

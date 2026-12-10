@@ -115,6 +115,7 @@ func (a *App) orgView(ctx context.Context, o *core.OrgRecord, withTeams bool) ma
 	if o.Metadata == nil {
 		out["metadata"] = map[string]any{}
 	}
+	mcpPermView(out)
 	if o.RPM > 0 {
 		out["rpm_limit"] = o.RPM
 	}
@@ -224,6 +225,7 @@ var orgFields = map[string]bool{
 	"organization_id": true, "organization_alias": true, "models": true, "max_budget": true, "soft_budget": true,
 	"budget_duration": true, "budget_limits": true, "rpm_limit": true, "tpm_limit": true, "metadata": true,
 	"blocked": true, "budget_id": true, "max_parallel_requests": true, "model_max_budget": true,
+	mcpPermSlot: true, // object_permission (MCP servers / tools); see mcp_perms.go
 }
 
 func (a *App) applyOrgPatch(p patch, o *core.OrgRecord) error {
@@ -232,6 +234,7 @@ func (a *App) applyOrgPatch(p patch, o *core.OrgRecord) error {
 			return paramErr(f, "不支持的组织字段: "+truncate(f, 64))
 		}
 	}
+	mcpKept := mcpKeepPerm(o.Metadata)
 	for _, e := range []error{
 		pget(p, "organization_alias", &o.Alias), pget(p, "models", &o.Models), pget(p, "rpm_limit", &o.RPM),
 		pget(p, "tpm_limit", &o.TPM), pget(p, "metadata", &o.Metadata), pget(p, "blocked", &o.Blocked),
@@ -239,6 +242,9 @@ func (a *App) applyOrgPatch(p patch, o *core.OrgRecord) error {
 		if e != nil {
 			return e
 		}
+	}
+	if err := a.mcpApplyPerm(p, &o.Metadata, mcpKept); err != nil {
+		return err
 	}
 	if len(o.Alias) > 128 {
 		return core.ErrBadRequest("organization_alias 长度不能超过 128")

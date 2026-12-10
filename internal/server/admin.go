@@ -64,6 +64,7 @@ func (a *App) registerAdmin(mux *routeMux) {
 	mux.HandleFunc("POST /key/health", a.keyHealth)
 	mux.HandleFunc("GET /key/info", a.keyInfo) // self-service for ordinary keys
 
+	a.registerProjects(mux)
 	mux.HandleFunc("POST /team/new", a.delegated(true, a.teamNew, a.taTeamNew))
 	mux.HandleFunc("POST /team/delete", a.delegated(true, a.teamDelete, a.taTeamDelete))
 	wr("POST /organization/new", a.orgNew)
@@ -109,6 +110,7 @@ func (a *App) registerAdmin(mux *routeMux) {
 	rd("GET /providers", a.providers)
 	wr("POST /config/reload", a.configReload)
 	rd("GET /health", a.healthProbe)
+	a.registerRuntime(mux, rd, wr) // sessions, request queue, runtime router settings, credentials; see runtime_routes.go
 	metrics := a.admin(false, func(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
 		a.metrics.Handler().ServeHTTP(w, r)
 		return nil
@@ -306,6 +308,8 @@ func nonNeg(name string, vals ...int64) error {
 // ---------- keys ----------
 
 func (a *App) applyKeyPatch(ctx context.Context, p patch, k *core.KeyRecord, id *auth.Identity) error {
+	mcpKept := mcpKeepPerm(k.Metadata)               // gateway-owned metadata slot (MCP object_permission); see mcp_perms.go
+	reserved := k.Metadata[auth.ReservedMetadataKey] // gateway-owned slot (router_settings); see autoroute.go
 	for _, e := range []error{
 		pget(p, "key_alias", &k.Alias), pget(p, "team_id", &k.TeamID), pget(p, "user_id", &k.UserID),
 		pget(p, "models", &k.Models), pget(p, "rpm_limit", &k.RPM), pget(p, "tpm_limit", &k.TPM),
@@ -317,6 +321,9 @@ func (a *App) applyKeyPatch(ctx context.Context, p patch, k *core.KeyRecord, id 
 			return e
 		}
 	}
+	if err := a.mcpApplyPerm(p, &k.Metadata, mcpKept); err != nil {
+		return err
+	}
 	if err := nonNeg("限流参数", k.RPM, k.TPM, int64(k.MaxParallel)); err != nil {
 		return err
 	}
@@ -324,6 +331,9 @@ func (a *App) applyKeyPatch(ctx context.Context, p patch, k *core.KeyRecord, id 
 		return err
 	}
 	if _, err := a.applyKeyExt(ctx, p, k); err != nil {
+		return err
+	}
+	if err := applyKeyRouterSettings(p, k, reserved); err != nil {
 		return err
 	}
 	if len(k.Alias) > 128 {
@@ -390,7 +400,7 @@ func (a *App) applyKeyPatch(ctx context.Context, p patch, k *core.KeyRecord, id 
 			return err
 		}
 	}
-	return nil
+	return a.applyKeyProject(ctx, p, k)
 }
 
 func (a *App) keyGenerate(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
@@ -422,7 +432,7 @@ func (a *App) keyGenerate(w http.ResponseWriter, r *http.Request, id *auth.Ident
 		return err
 	}
 	a.auth.Invalidate("key", k.Hash)
-	a.audit(r, id, "key.generate", "key", k.Hash, map[string]any{"alias": k.Alias, "team_id": k.TeamID, "user_id": k.UserID, "role": k.Role})
+	a.audit(r, id, "key.generate", "key", k.Hash, map[string]any{"alias": k.Alias, "team_id": k.TeamID, "user_id": k.UserID, "role": k.Role, "project_id": k.ProjectID})
 	out := keyView(k)
 	out["key"] = plain
 	writeJSON(w, 200, out)
@@ -700,7 +710,7 @@ func page(r *http.Request) core.Page {
 // "current_page", "total_pages"). key_alias filters on the exact alias (LiteLLM); search is a substring match.
 func (a *App) keyList(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
 	q := r.URL.Query()
-	f := core.KeyFilter{TeamID: q.Get("team_id"), UserID: q.Get("user_id"), Search: q.Get("search"), Page: page(r)}
+	f := core.KeyFilter{TeamID: q.Get("team_id"), UserID: q.Get("user_id"), ProjectID: q.Get("project_id"), Search: q.Get("search"), Page: page(r)}
 	alias := q.Get("key_alias")
 	var keys []core.KeyRecord
 	var total int
@@ -805,6 +815,7 @@ func (a *App) keyInfo(w http.ResponseWriter, r *http.Request) {
 // ---------- teams ----------
 
 func (a *App) applyTeamPatch(p patch, t *core.TeamRecord) error {
+	mcpKept := mcpKeepPerm(t.Metadata) // gateway-owned metadata slot (MCP object_permission); see mcp_perms.go
 	for _, e := range []error{
 		pget(p, "team_alias", &t.Alias), pget(p, "models", &t.Models), pget(p, "rpm_limit", &t.RPM), pget(p, "tpm_limit", &t.TPM),
 		pget(p, "blocked", &t.Blocked), pget(p, "cn_only", &t.CNOnly), pget(p, "metadata", &t.Metadata),
@@ -814,6 +825,9 @@ func (a *App) applyTeamPatch(p patch, t *core.TeamRecord) error {
 		if e != nil {
 			return e
 		}
+	}
+	if err := a.mcpApplyPerm(p, &t.Metadata, mcpKept); err != nil {
+		return err
 	}
 	if _, err := parseBudgetLimits(p, &t.BudgetLimits); err != nil {
 		return err
@@ -1230,6 +1244,9 @@ func (m *modelReq) normalize() {
 
 // saveModel validates a runtime-defined model, encrypts its credential and stores it.
 func (a *App) saveModel(ctx context.Context, rec *core.ModelRecord, id *auth.Identity) error {
+	if isAutoRouterRecord(rec) {
+		return a.saveAutoRouter(ctx, rec)
+	}
 	cfg := a.cfg.Load()
 	p, info, _, err := modelSpec(rec.Params, rec.Info)
 	if err != nil {
@@ -1262,13 +1279,21 @@ func (a *App) saveModel(ctx context.Context, rec *core.ModelRecord, id *auth.Ide
 	if err != nil {
 		return core.ErrBadRequest(err.Error())
 	}
+	if d.CredentialName != "" {
+		// The credential must exist now (checked against the store, not the cached snapshot).
+		if a.loadRuntime(ctx).creds[d.CredentialName] == nil {
+			return core.ErrBadRequest("凭据不存在: " + truncate(d.CredentialName, 64) + " (credential not found)")
+		}
+	}
 	// Admin-supplied URLs are an SSRF vector: loopback/link-local/metadata targets must come from the config file.
 	if !cfg.General.AllowLoopbackModelEndpoints {
-		if err := secure.SafeUpstreamURL(d.APIBase, true); err != nil {
-			return core.ErrBadRequest("api_base 不被允许: " + err.Error())
+		if d.APIBase != "" || d.CredentialName == "" { // with a credential the endpoint may come from it (checked on its own write)
+			if err := modelGuard.CheckURL(d.APIBase); err != nil {
+				return core.ErrBadRequest("api_base 不被允许: " + err.Error())
+			}
 		}
 		if d.Proxy != "" && !strings.HasPrefix(d.Proxy, "socks5") {
-			if err := secure.SafeUpstreamURL(d.Proxy, true); err != nil {
+			if err := modelGuard.CheckURL(d.Proxy); err != nil {
 				return core.ErrBadRequest("proxy 不被允许: " + err.Error())
 			}
 		}
@@ -1367,6 +1392,20 @@ func (a *App) modelUpdate(w http.ResponseWriter, r *http.Request, id *auth.Ident
 			continue
 		}
 		rec.Params[k] = v
+	}
+	// Switching between a stored credential and an own key: the model carries one or the other, and one
+	// spelling of the reference.
+	_, a1 := req.Params["credential_name"]
+	_, a2 := req.Params["litellm_credential_name"]
+	if a1 != a2 {
+		if a1 {
+			delete(rec.Params, "litellm_credential_name")
+		} else {
+			delete(rec.Params, "credential_name")
+		}
+	}
+	if credentialNameOf(req.Params) != "" {
+		delete(rec.Params, "api_key")
 	}
 	if req.ModelInfo != nil {
 		if rec.Info == nil {
@@ -1486,7 +1525,7 @@ func (a *App) modelInfo(w http.ResponseWriter, _ *http.Request, _ *auth.Identity
 			data = append(data, map[string]any{
 				"model_name": d.ModelName,
 				"params": map[string]any{
-					"model": d.Provider + "/" + d.UpstreamModel, "api_base": d.APIBase, "api_key": secure.MaskKey(d.APIKey),
+					"model": d.Provider + "/" + d.UpstreamModel, "api_base": d.APIBase, "api_key": deploymentKeyView(d), "credential_name": d.CredentialName,
 					"api_version": d.APIVersion, "rpm": d.RPM, "tpm": d.TPM, "weight": d.Weight, "order": d.Order,
 					"max_parallel_requests": d.MaxParallel, "timeout": d.Timeout.String(), "proxy": secure.Redact(d.Proxy),
 				},
@@ -1496,8 +1535,18 @@ func (a *App) modelInfo(w http.ResponseWriter, _ *http.Request, _ *auth.Identity
 			})
 		}
 	}
+	data = append(data, a.autoRouterInfos()...)
 	writeJSON(w, 200, map[string]any{"data": data})
 	return nil
+}
+
+// deploymentKeyView is the masked api_key shown for a deployment. A key that comes from the credential store
+// is not shown at all, not even masked: the store's contract is that a secret is never returned.
+func deploymentKeyView(d *core.Deployment) string {
+	if d.CredentialName != "" {
+		return ""
+	}
+	return secure.MaskKey(d.APIKey)
 }
 
 // perTokenUSD converts a per-million-token price into LiteLLM's per-token USD figure.
@@ -1539,6 +1588,7 @@ func (a *App) logFilter(r *http.Request) (core.LogFilter, error) {
 		EndUser: firstNonBlank(q.Get("end_user"), q.Get("customer_id")),
 		Tag:     firstNonBlank(q.Get("tag"), q.Get("request_tag")),
 	}
+	f.ProjectID = q.Get("project_id")
 	if k := q.Get("api_key"); k != "" {
 		f.KeyHash = a.keyHashOf(k)
 	}
@@ -1552,6 +1602,7 @@ func (a *App) logFilter(r *http.Request) (core.LogFilter, error) {
 	if f.End, err = a.parseTime(q.Get("end_date"), true); err != nil {
 		return f, err
 	}
+	f.SessionID = q.Get("session_id")
 	return f, nil
 }
 
@@ -1562,9 +1613,9 @@ func (a *App) spendSummary(w http.ResponseWriter, r *http.Request, _ *auth.Ident
 	}
 	groupBy := r.URL.Query().Get("group_by")
 	switch groupBy {
-	case "", "day", "model", "key", "team", "user", "provider":
+	case "", "day", "model", "key", "team", "user", "provider", "project":
 	default:
-		return core.ErrBadRequest("group_by 仅支持 day / model / key / team / user / provider")
+		return core.ErrBadRequest("group_by 仅支持 day / model / key / team / user / provider / project")
 	}
 	rows, err := a.store.Summary(r.Context(), f, groupBy)
 	if err != nil {
@@ -1602,6 +1653,7 @@ func (a *App) auditLogs(w http.ResponseWriter, r *http.Request, _ *auth.Identity
 
 func (a *App) adminStatus(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
 	cfg := a.cfg.Load()
+	eff := a.effectiveRouter(cfg, a.runtimeSnap()) // file configuration with the runtime router settings applied
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	out := map[string]any{
@@ -1613,12 +1665,12 @@ func (a *App) adminStatus(w http.ResponseWriter, r *http.Request, id *auth.Ident
 		"recorder":    a.recorder.Stats(),
 		"guardrails":  a.guard.Load().Names(),
 		"settings": map[string]any{
-			"routing_strategy": cfg.Router.Strategy, "num_retries": cfg.Router.NumRetries,
+			"routing_strategy": eff.Strategy, "num_retries": eff.NumRetries,
 			"cache_enabled": cfg.Cache.Enabled, "cache_backend": cfg.Cache.Backend, "cache_scope": cfg.Cache.Scope,
 			"rate_limit_backend": cfg.RateLimit.Backend, "data_residency": cfg.General.DataResidency,
 			"store_prompts": cfg.General.StorePrompts, "crypto": cfg.General.Crypto, "timezone": cfg.Server.Timezone,
 			"log_retention_days": cfg.General.LogRetentionDays, "alert_channels": len(cfg.Alerting.Channels),
-			"fallbacks": cfg.Router.Fallbacks, "model_aliases": cfg.Router.ModelAliases,
+			"fallbacks": eff.Fallbacks, "model_aliases": cfg.Router.ModelAliases,
 			"jwt_auth_enabled": cfg.JWTAuth.On(), "sso_enabled": ((cfg.JWTAuth.On() && cfg.JWTAuth.SSO.Enabled) || cfg.JWTAuth.ProvidersOn()) && !cfg.Server.DisableUI,
 		},
 	}
@@ -1655,7 +1707,16 @@ func (a *App) configReload(w http.ResponseWriter, r *http.Request, id *auth.Iden
 func (a *App) healthProbe(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	results := a.runHealthChecks(ctx, false)
+	// ?model=<name> probes one model group only (LiteLLM: /health?model=).
+	group := ""
+	if model := r.URL.Query().Get("model"); model != "" {
+		g, ok := a.router.Resolve(model)
+		if !ok {
+			return paramErr("model", "模型 "+truncate(model, 128)+" 不存在或未配置")
+		}
+		group = g
+	}
+	results := a.runHealthChecksFor(ctx, false, group)
 	healthy, unhealthy := 0, 0
 	for _, res := range results {
 		switch {
