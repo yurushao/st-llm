@@ -4,3 +4,8 @@ management
 other
 quota_management
 router
+# batches: only the cases that do not depend on the suite's session fixture, which registers Azure, Vertex AI and
+# Bedrock batch deployments (stllm has no Vertex AI / Bedrock provider, so the fixture cannot complete).
+batches/test_batches_e2e.py::TestBatchFileContent::test_file_content_matches_upload
+batches/test_batches_e2e.py::TestOpenAIFiles::test_list_page_cursors_address_only_the_callers_own_files
+batches/test_batches_e2e.py::TestGeminiFiles::test_gemini_file_upload
