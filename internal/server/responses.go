@@ -442,7 +442,7 @@ func (rs *respCall) serveJSON(resp *provider.Response) {
 	setCostHeader(st.w, cost)
 	writeRaw(st.w, http.StatusOK, "", out)
 	rs.remember(id, obj, out)
-	if st.cfg.General.StorePrompts {
+	if st.wantText() {
 		st.respText = convert.ResponsesOutputText(out)
 	}
 	st.finish(usage, cost, nil)
@@ -590,7 +590,7 @@ func (rs *respCall) serveStream(src core.Stream) {
 			streamErr = inband
 		}
 	}
-	if st.cfg.General.StorePrompts {
+	if st.wantText() {
 		st.respText = text
 	}
 	if streamErr != nil {

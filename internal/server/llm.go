@@ -53,6 +53,9 @@ type state struct {
 	respText string
 	done     bool
 	ttft     time.Duration
+
+	tr  *reqTrace   // OpenTelemetry trace state; nil unless trace export is on (see otel.go)
+	sem *semPending // semantic-cache entry to index when the request succeeds (see semantic.go)
 }
 
 func (a *App) newState(w http.ResponseWriter, r *http.Request, endpoint, format string) *state {
@@ -61,6 +64,7 @@ func (a *App) newState(w http.ResponseWriter, r *http.Request, endpoint, format 
 		RequestID: reqID(r), StartTime: st.start, Endpoint: endpoint,
 		ClientIP: clientIP(r), UserAgent: truncate(r.UserAgent(), 200),
 	}
+	st.tr = a.startTrace(w, r)
 	a.metrics.InFlight(1)
 	return st
 }
@@ -364,6 +368,7 @@ func (st *state) applyInputGuardrails(apply func(fn func(text string) string)) b
 	}
 	var verdicts []guardrail.Verdict
 	ctx := st.r.Context()
+	t0 := st.tr.now()
 	apply(func(text string) string {
 		if text == "" {
 			return text
@@ -373,6 +378,7 @@ func (st *state) applyInputGuardrails(apply func(fn func(text string) string)) b
 		return out
 	})
 	v := guardrail.MergeVerdicts(verdicts...)
+	st.tr.guard("input", t0, &v)
 	st.noteVerdict(v)
 	if v.Blocked {
 		st.blocked(v)
@@ -735,7 +741,9 @@ func (st *state) finish(u core.Usage, cost float64, streamErr *core.Error) {
 		l.AutoCreateEndUser = st.a.autoCust.allow(st.cfg, st.id.KeyHash, l.EndUser)
 	}
 	st.a.metrics.ObserveRequest(l)
+	st.semanticStore()
 	if st.id != nil { // unauthenticated noise is not persisted (it would let anyone fill the log table)
+		l.Trace = st.tr.finish(st)
 		st.a.recorder.Record(l)
 	}
 }
@@ -816,13 +824,16 @@ func buildChatBody(body map[string]any, clientFormat string, dep *core.Deploymen
 		if out, err = convert.OpenAIToAnthropicRequest(out, defMax); err != nil {
 			return nil, false, core.ErrBadRequest("请求无法转换为 Anthropic 格式: " + err.Error())
 		}
-		if dep.Provider == "anthropic" {
+		if dep.Provider == "anthropic" || dep.Cloud != nil { // Claude on Vertex AI / Bedrock follows the same model rules
 			effort, _ := body["reasoning_effort"].(string)
 			adaptAnthropicBody(out, upModel, effort)
 		}
 	case clientFormat == core.FormatAnthropic && up == core.FormatOpenAI:
 		if out, err = convert.AnthropicToOpenAIRequest(out); err != nil {
 			return nil, false, core.ErrBadRequest("请求无法转换为 OpenAI 格式: " + err.Error())
+		}
+		if th, ok := body["thinking"].(map[string]any); ok && (dep.Format == core.FormatGemini || dep.Format == core.FormatBedrock) {
+			out["thinking"] = th // the native adapters map Anthropic's thinking switch (thinkingConfig / reasoning fields)
 		}
 	}
 	out["model"] = upModel
@@ -887,7 +898,10 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 		if a.cache != nil {
 			if okc, noStore, ttl := cache.Cacheable(st.body, false); okc {
 				key := cache.RequestKey(st.cacheScope(), endpoint, st.group, st.body)
-				if data, hit := a.cache.Get(r.Context(), key); hit {
+				t0 := st.tr.now()
+				data, hit := a.cache.Get(r.Context(), key)
+				st.tr.cache("exact", t0, hit, -1)
+				if hit {
 					a.metrics.CacheEvent(true)
 					st.serveCached(data)
 					return
@@ -898,6 +912,9 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 					if cacheTTL <= 0 {
 						cacheTTL = st.cfg.Cache.TTL.D()
 					}
+				}
+				if st.semanticLookup(key, !noStore, cacheTTL) { // opt-in semantic cache; see semantic.go
+					return
 				}
 			}
 		}
@@ -1007,7 +1024,9 @@ func (st *state) serveJSON(resp *provider.Response, cacheKey string, cacheTTL ti
 	}
 	if st.guards.HasOutput() {
 		ctx := st.r.Context()
+		t0 := st.tr.now()
 		_, v := st.guards.CheckOutput(ctx, convert.ResponseText(st.format, out))
+		st.tr.guard("output", t0, &v)
 		st.noteVerdict(v)
 		if v.Blocked {
 			// The upstream already consumed tokens: bill them, but do not return the content.
@@ -1035,7 +1054,7 @@ func (st *state) serveJSON(resp *provider.Response, cacheKey string, cacheTTL ti
 	if cacheKey != "" && len(out) <= st.cfg.Cache.MaxEntryKB<<10 {
 		st.a.cache.Set(context.WithoutCancel(st.r.Context()), cacheKey, out, cacheTTL)
 	}
-	if st.cfg.General.StorePrompts {
+	if st.wantText() {
 		st.respText = convert.ResponseText(st.format, out)
 	}
 	st.finish(usage, cost, nil)
@@ -1189,7 +1208,7 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 	if inband := meter.StreamError(); inband != nil && streamErr == nil {
 		streamErr = inband
 	}
-	if st.cfg.General.StorePrompts {
+	if st.wantText() {
 		st.respText = meter.Text()
 	}
 	if streamErr != nil {

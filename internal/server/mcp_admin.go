@@ -68,9 +68,22 @@ func (g *mcpGateway) serverView(r *mcpServerRec, full bool) map[string]any {
 	}
 	out["url"] = maskURL(r.URL)
 	out["auth_type"] = r.AuthType
-	out["oauth2_flow"] = nil
+	out["oauth2_flow"], out["oauth2"], out["token_url"] = nil, nil, nil
 	out["auth_header_name"] = nilIfBlank(r.AuthHeader)
 	out["has_credential"] = r.AuthValue != ""
+	if o := r.OAuth; o != nil && r.AuthType == "oauth2" {
+		// Never the client secret; the token endpoint's query string is masked like the server URL's.
+		out["oauth2_flow"], out["token_url"] = "client_credentials", maskURL(o.TokenURL)
+		method := o.AuthMethod
+		if method == "" {
+			method = mcp.OAuthAuthPost
+		}
+		out["oauth2"] = map[string]any{"token_url": maskURL(o.TokenURL), "client_id": o.ClientID, "scopes": nonNilStrings(o.Scopes),
+			"audience": o.Audience, "resource": o.Resource, "omit_resource": o.OmitResource, "token_auth_method": method,
+			"has_client_secret": o.ClientSecret != ""}
+		out["has_credential"] = o.ClientSecret != ""
+	}
+	out["expose_prompts"], out["expose_resources"] = !r.NoPrompts, !r.NoResources
 	headers := map[string]string{}
 	for k := range r.StaticHeaders {
 		headers[k] = mcpSecretMask
@@ -272,9 +285,12 @@ func (g *mcpGateway) applyServerPatch(p patch, rec *mcpServerRec, create bool) e
 	var creds struct {
 		AuthValue *string `json:"auth_value"`
 	}
+
 	var token *string
 	var headers map[string]string
+	var exposePrompts, exposeResources *bool
 	for _, e := range []error{
+		pget(p, "expose_prompts", &exposePrompts), pget(p, "expose_resources", &exposeResources),
 		pget(p, "server_name", &rec.Name), pget(p, "alias", &rec.Alias), pget(p, "description", &rec.Description),
 		pget(p, "url", &rec.URL), pget(p, "transport", &rec.Transport), pget(p, "auth_type", &rec.AuthType),
 		pget(p, "auth_header_name", &rec.AuthHeader), pget(p, "extra_headers", &rec.ExtraHeaders),
@@ -291,6 +307,15 @@ func (g *mcpGateway) applyServerPatch(p patch, rec *mcpServerRec, create bool) e
 	}
 	if enabled != nil {
 		rec.Disabled = !*enabled
+	}
+	if exposePrompts != nil {
+		rec.NoPrompts = !*exposePrompts
+	}
+	if exposeResources != nil {
+		rec.NoResources = !*exposeResources
+	}
+	if err := g.applyOAuthPatch(p, rec); err != nil {
+		return err
 	}
 	if timeout != nil {
 		if *timeout < 0 || *timeout > 3600 || math.IsNaN(*timeout) {
@@ -396,9 +421,17 @@ func (g *mcpGateway) validateServer(ctx context.Context, cfg *config.Config, rec
 	default:
 		return paramErr("transport", "transport 仅支持 http (Streamable HTTP) 或 sse")
 	}
+	if rec.AuthType != "oauth2" {
+		rec.OAuth = nil
+	}
 	switch rec.AuthType {
 	case "", "none":
 		rec.AuthType, rec.AuthValue, rec.AuthHeader = "none", "", ""
+	case "oauth2":
+		rec.AuthValue, rec.AuthHeader = "", ""
+		if err := validMCPOAuth(cfg, rec.OAuth); err != nil {
+			return err
+		}
 	case "bearer_token", "api_key", "basic", "authorization":
 		if rec.AuthValue == "" {
 			return paramErr("credentials", "auth_type="+rec.AuthType+" 需要 credentials.auth_value")
@@ -409,7 +442,7 @@ func (g *mcpGateway) validateServer(ctx context.Context, cfg *config.Config, rec
 			return paramErr("auth_header_name", "auth_header_name 不是可用的请求头")
 		}
 	default:
-		return paramErr("auth_type", "auth_type 仅支持 none / bearer_token / api_key / basic / authorization (不支持 oauth2)")
+		return paramErr("auth_type", "auth_type 仅支持 none / bearer_token / api_key / basic / authorization / oauth2")
 	}
 	// The URL is an SSRF vector exactly like a model api_base.
 	if err := mcpPolicy(cfg).CheckURL(rec.URL); err != nil {
@@ -483,8 +516,13 @@ func serverAudit(r *mcpServerRec) map[string]any {
 	}
 	sort.Strings(names)
 	// Never the credential, never header values, never URL query values.
-	return map[string]any{"alias": r.Alias, "url": maskURL(r.URL), "transport": r.Transport, "auth_type": r.AuthType,
-		"static_header_names": names, "allow_all_keys": r.AllowAllKeys, "mcp_access_groups": r.AccessGroups, "enabled": !r.Disabled}
+	out := map[string]any{"alias": r.Alias, "url": maskURL(r.URL), "transport": r.Transport, "auth_type": r.AuthType,
+		"static_header_names": names, "allow_all_keys": r.AllowAllKeys, "mcp_access_groups": r.AccessGroups, "enabled": !r.Disabled,
+		"expose_prompts": !r.NoPrompts, "expose_resources": !r.NoResources}
+	if o := r.OAuth; o != nil && r.AuthType == "oauth2" {
+		out["oauth2_token_url"], out["oauth2_client_id"], out["oauth2_scopes"] = maskURL(o.TokenURL), o.ClientID, o.Scopes
+	}
+	return out
 }
 
 func (g *mcpGateway) serverCreate(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
@@ -615,6 +653,12 @@ func (g *mcpGateway) allTools(w http.ResponseWriter, r *http.Request, _ *auth.Id
 		Status   string           `json:"status"`
 		Error    string           `json:"error,omitempty"`
 		Tools    []map[string]any `json:"tools"`
+		// Capabilities / Prompts / Resources / ResourceTemplates: what else the server offers, as the upstream
+		// names it (prompt names and URIs without the gateway's prefix), with the names clients see.
+		Capabilities      mcp.Caps         `json:"capabilities"`
+		Prompts           []map[string]any `json:"prompts"`
+		Resources         []map[string]any `json:"resources"`
+		ResourceTemplates []map[string]any `json:"resource_templates"`
 	}
 	rows := make([]row, len(sn.servers))
 	var wg sync.WaitGroup
@@ -622,13 +666,45 @@ func (g *mcpGateway) allTools(w http.ResponseWriter, r *http.Request, _ *auth.Id
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rows[i] = row{ServerID: s.rec.ID, Alias: s.rec.Alias, Tools: []map[string]any{}}
+			rows[i] = row{ServerID: s.rec.ID, Alias: s.rec.Alias, Tools: []map[string]any{}, Prompts: []map[string]any{},
+				Resources: []map[string]any{}, ResourceTemplates: []map[string]any{}}
 			tools, err := g.pool.ListTools(r.Context(), s.rec.ID, nil)
 			if err != nil {
 				rows[i].Error = mcp.ErrorKind(err) + ": " + mcp.SafeError(err)
+			} else {
+				rows[i].Capabilities, _ = g.pool.Capabilities(r.Context(), s.rec.ID, nil)
+				if prompts, perr := g.pool.ListPrompts(r.Context(), s.rec.ID, nil); perr == nil {
+					for _, p := range prompts {
+						v := p.Wire(s.publicName(p.Name))
+						v["prompt_name"], v["exposed"] = p.Name, !s.rec.NoPrompts
+						rows[i].Prompts = append(rows[i].Prompts, v)
+					}
+				}
+				if res, rerr := g.pool.ListResources(r.Context(), s.rec.ID, nil); rerr == nil {
+					for _, rs := range res {
+						v := rs.Wire(s.publicURI(rs.URI))
+						v["upstream_uri"], v["exposed"] = rs.URI, !s.rec.NoResources
+						rows[i].Resources = append(rows[i].Resources, v)
+					}
+				}
+				if tpl, terr := g.pool.ListResourceTemplates(r.Context(), s.rec.ID, nil); terr == nil {
+					for _, t := range tpl {
+						v := t.Wire(s.publicURI(t.URITemplate))
+						v["upstream_uri_template"], v["exposed"] = t.URITemplate, !s.rec.NoResources
+						rows[i].ResourceTemplates = append(rows[i].ResourceTemplates, v)
+					}
+				}
 			}
 			for _, t := range tools {
-				v := t.Wire(s.publicName(t.Name), t.Description)
+				// The description is the one clients see: the operator's override when there is one.
+				desc := t.Description
+				if d := s.rec.ToolDescriptions[t.Name]; d != "" {
+					desc = d
+				}
+				v := t.Wire(s.publicName(t.Name), desc)
+				if desc != t.Description {
+					v["upstream_description"] = t.Description
+				}
 				v["tool_name"], v["exposed"] = t.Name, s.toolAllowed(t.Name)
 				rows[i].Tools = append(rows[i].Tools, v)
 			}
@@ -791,5 +867,143 @@ func (g *mcpGateway) toolsetDelete(w http.ResponseWriter, r *http.Request, id *a
 	g.resync(r.Context())
 	g.a.audit(r, id, "mcp_toolset.delete", "mcp_toolset", tid, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"toolset_id": tid, "deleted": true})
+	return nil
+}
+
+// ---------------------------------------------------------------- OAuth 2.0 (client credentials)
+
+// applyOAuthPatch applies the OAuth fields of a create / update payload. Two spellings are accepted:
+// stllm's nested object
+//
+//	"oauth2": {"token_url", "client_id", "client_secret", "scopes", "audience", "resource", "omit_resource", "token_auth_method"}
+//
+// and LiteLLM's ("token_url" at the top level, "credentials": {"client_id", "client_secret", "scopes"}).
+// Absent fields keep their value; the masked secret of a read API means "unchanged"; "oauth2": null clears.
+func (g *mcpGateway) applyOAuthPatch(p patch, rec *mcpServerRec) error {
+	var flow *string
+	if err := pget(p, "oauth2_flow", &flow); err != nil {
+		return err
+	}
+	if flow != nil && *flow != "" && *flow != "client_credentials" {
+		return paramErr("oauth2_flow", "oauth2_flow 仅支持 client_credentials (未实现交互式的 authorization_code / PKCE 授权)")
+	}
+	if p.has("authorization_url") && !p.isNull("authorization_url") || p.has("registration_url") && !p.isNull("registration_url") {
+		return paramErr("oauth2_flow", "未实现交互式 OAuth 授权 (authorization_url / registration_url); 仅支持 client_credentials")
+	}
+	if p.isNull("oauth2") {
+		rec.OAuth = nil
+		return nil
+	}
+	type oauthIn struct {
+		TokenURL     *string   `json:"token_url"`
+		ClientID     *string   `json:"client_id"`
+		ClientSecret *string   `json:"client_secret"`
+		Scopes       *[]string `json:"scopes"`
+		Audience     *string   `json:"audience"`
+		Resource     *string   `json:"resource"`
+		OmitResource *bool     `json:"omit_resource"`
+		AuthMethod   *string   `json:"token_auth_method"`
+	}
+	var in, lite oauthIn
+	for _, e := range []error{pget(p, "oauth2", &in), pget(p, "credentials", &lite), pget(p, "token_url", &lite.TokenURL)} {
+		if e != nil {
+			return e
+		}
+	}
+	lite.Audience, lite.Resource, lite.OmitResource, lite.AuthMethod = nil, nil, nil, nil // not LiteLLM fields
+	any := false
+	o := mcpOAuthRec{}
+	if rec.OAuth != nil {
+		o = *rec.OAuth
+	}
+	for _, src := range []oauthIn{lite, in} { // the nested object wins
+		if src.TokenURL != nil {
+			// A token URL sent back in its masked form means "unchanged".
+			if o.TokenURL == "" || *src.TokenURL != maskURL(o.TokenURL) {
+				o.TokenURL = strings.TrimSpace(*src.TokenURL)
+			}
+			any = true
+		}
+		if src.ClientID != nil {
+			o.ClientID, any = *src.ClientID, true
+		}
+		if src.Scopes != nil {
+			o.Scopes, any = *src.Scopes, true
+		}
+		if src.Audience != nil {
+			o.Audience, any = *src.Audience, true
+		}
+		if src.Resource != nil {
+			o.Resource, any = *src.Resource, true
+		}
+		if src.OmitResource != nil {
+			o.OmitResource, any = *src.OmitResource, true
+		}
+		if src.AuthMethod != nil {
+			o.AuthMethod, any = *src.AuthMethod, true
+		}
+		if src.ClientSecret != nil && *src.ClientSecret != mcpSecretMask {
+			enc, err := g.encryptSecret("client_secret", *src.ClientSecret)
+			if err != nil {
+				return err
+			}
+			o.ClientSecret, any = enc, true
+		}
+	}
+	if any {
+		rec.OAuth = &o
+	}
+	return nil
+}
+
+// validMCPOAuth checks a client-credentials configuration before it is stored.
+func validMCPOAuth(cfg *config.Config, o *mcpOAuthRec) error {
+	if o == nil || o.TokenURL == "" {
+		return paramErr("token_url", "auth_type=oauth2 需要 oauth2.token_url (令牌端点; 仅支持 client_credentials 授权)")
+	}
+	// The token endpoint receives the client secret: it is an SSRF target exactly like the server URL.
+	if err := mcpPolicy(cfg).CheckURL(o.TokenURL); err != nil {
+		return paramErr("token_url", "token_url 不被允许: "+err.Error())
+	}
+	clean := func(s string, max int) bool {
+		if len(s) > max {
+			return false
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] < 0x20 || s[i] == 0x7f {
+				return false
+			}
+		}
+		return true
+	}
+	if len(o.TokenURL) > 2048 || o.ClientID == "" || !clean(o.ClientID, 512) {
+		return paramErr("client_id", "auth_type=oauth2 需要 client_id (不超过 512 个字符), token_url 不超过 2048 个字符")
+	}
+	if o.ClientSecret == "" {
+		return paramErr("client_secret", "auth_type=oauth2 需要 client_secret")
+	}
+	if len(o.Scopes) > 64 {
+		return paramErr("scopes", "scopes 过多")
+	}
+	for _, sc := range o.Scopes {
+		// RFC 6749 scope-token: printable ASCII without space, double quote and backslash.
+		ok := sc != "" && len(sc) <= 256
+		for i := 0; ok && i < len(sc); i++ {
+			ok = sc[i] > 0x20 && sc[i] < 0x7f && sc[i] != '"' && sc[i] != '\\'
+		}
+		if !ok {
+			return paramErr("scopes", "scopes 的每一项为 1~256 个可见 ASCII 字符, 不含空格、引号和反斜杠")
+		}
+	}
+	if !clean(o.Audience, 2048) || !clean(o.Resource, 2048) {
+		return paramErr("oauth2", "audience / resource 过长或包含控制字符")
+	}
+	switch o.AuthMethod {
+	case "":
+		o.AuthMethod = mcp.OAuthAuthPost
+	case mcp.OAuthAuthPost, mcp.OAuthAuthBasic:
+	default:
+		return paramErr("token_auth_method", "token_auth_method 仅支持 client_secret_post / client_secret_basic")
+	}
 	return nil
 }

@@ -71,6 +71,7 @@ type mcpServerRec struct {
 	AuthType         string            `json:"auth_type"`
 	AuthHeader       string            `json:"auth_header_name,omitempty"`
 	AuthValue        string            `json:"auth_value,omitempty"`
+	OAuth            *mcpOAuthRec      `json:"oauth2,omitempty"` // auth_type "oauth2" (client-credentials grant)
 	StaticHeaders    map[string]string `json:"static_headers,omitempty"`
 	ExtraHeaders     []string          `json:"extra_headers,omitempty"`
 	AllowedTools     []string          `json:"allowed_tools,omitempty"`
@@ -83,11 +84,26 @@ type mcpServerRec struct {
 	Disabled         bool              `json:"disabled,omitempty"`
 	TimeoutMs        int64             `json:"timeout_ms,omitempty"`
 	MaxResultKB      int               `json:"max_result_kb,omitempty"`
+	NoPrompts        bool              `json:"disable_prompts,omitempty"`   // do not proxy the server's prompts
+	NoResources      bool              `json:"disable_resources,omitempty"` // do not proxy the server's resources
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 	CreatedBy        string            `json:"created_by,omitempty"`
 
 	fromConfig bool
+}
+
+// mcpOAuthRec is the stored OAuth 2.0 client-credentials configuration of a server. ClientSecret is
+// encrypted with the gateway's suite, like AuthValue.
+type mcpOAuthRec struct {
+	TokenURL     string   `json:"token_url"`
+	ClientID     string   `json:"client_id"`
+	ClientSecret string   `json:"client_secret,omitempty"`
+	Scopes       []string `json:"scopes,omitempty"`
+	Audience     string   `json:"audience,omitempty"`
+	Resource     string   `json:"resource,omitempty"` // RFC 8707 resource indicator; empty = the server URL
+	OmitResource bool     `json:"omit_resource,omitempty"`
+	AuthMethod   string   `json:"token_auth_method,omitempty"` // client_secret_post (default) | client_secret_basic
 }
 
 // mcpToolsetRec is a named selection of tools across servers (document kind "mcptoolset"). A key or team
@@ -319,7 +335,12 @@ func configServerRec(c *config.MCPServer) *mcpServerRec {
 		ExtraHeaders: c.ExtraHeaders, AllowedTools: c.AllowedTools, DisallowedTools: c.DisallowedTools,
 		AccessGroups: c.AccessGroups, AllowAllKeys: c.AllowAllKeys, CostPerCall: c.CostPerCall,
 		Disabled: c.Enabled != nil && !*c.Enabled, TimeoutMs: c.Timeout.D().Milliseconds(), MaxResultKB: c.MaxResultKB,
+		NoPrompts: c.Prompts != nil && !*c.Prompts, NoResources: c.Resources != nil && !*c.Resources,
 		fromConfig: true,
+	}
+	if o := c.OAuth2; o != nil {
+		r.OAuth = &mcpOAuthRec{TokenURL: o.TokenURL, ClientID: o.ClientID, ClientSecret: o.ClientSecret, Scopes: o.Scopes,
+			Audience: o.Audience, Resource: o.Resource, OmitResource: o.OmitResource, AuthMethod: o.TokenAuthMethod}
 	}
 	if c.Description != "" {
 		d := c.Description
@@ -484,7 +505,29 @@ func (g *mcpGateway) upstreamOf(cfg *config.Config, r *mcpServerRec) (*mcp.Upstr
 		}
 		up.Headers.Set(k, val)
 	}
-	if r.AuthType != "" && r.AuthType != "none" {
+	if r.AuthType == "oauth2" {
+		o := r.OAuth
+		if o == nil || o.TokenURL == "" || o.ClientID == "" || o.ClientSecret == "" {
+			return nil, errors.New("auth_type=oauth2 需要 token_url / client_id / client_secret")
+		}
+		sec, err := secret(o.ClientSecret)
+		if err != nil {
+			return nil, err
+		}
+		if sec == "" {
+			return nil, errors.New("auth_type=oauth2 需要 client_secret")
+		}
+		// The token endpoint is dialled through the server's own guarded transport (same SSRF policy).
+		oc := &mcp.OAuthClientCredentials{TokenURL: o.TokenURL, ClientID: o.ClientID, ClientSecret: sec,
+			Scopes: o.Scopes, Audience: o.Audience, Resource: o.Resource, AuthMethod: o.AuthMethod}
+		switch {
+		case o.OmitResource:
+			oc.Resource = ""
+		case oc.Resource == "":
+			oc.Resource = r.URL // the MCP authorization specification: the server's canonical URI
+		}
+		up.OAuth = oc
+	} else if r.AuthType != "" && r.AuthType != "none" {
 		val, err := secret(r.AuthValue)
 		if err != nil {
 			return nil, err

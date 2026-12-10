@@ -161,7 +161,7 @@ func litellmParamsView(d *core.Deployment, stored map[string]any) map[string]any
 	out := map[string]any{}
 	for k, v := range stored {
 		switch k {
-		case "api_key", "aws_secret_access_key", "aws_access_key_id", "vertex_credentials", "s3_secret_access_key", "s3_access_key_id":
+		case "api_key", "aws_secret_access_key", "aws_access_key_id", "aws_session_token", "vertex_credentials", "s3_secret_access_key", "s3_access_key_id":
 			continue
 		}
 		out[k] = v

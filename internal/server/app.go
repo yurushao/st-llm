@@ -78,6 +78,10 @@ type App struct {
 	identity identityState            // runtime access groups; see authz.go / access_groups.go
 	routes   atomic.Pointer[[]string] // every registered "METHOD /path" pattern; see openapi.go
 	mcpgw    *mcpGateway              // MCP gateway (nil when disabled); built by registerMCP, see mcp.go
+	otel     *otelState               // request-path trace collection (nil = off); see otel.go
+	otelSink *observe.OTelSink        // the `otel:` exporter (nil = off)
+	sem      cache.SemanticIndex      // semantic cache index (nil = off); see semantic.go
+	guardReg guardrailRegistry        // guardrails registered at runtime (/guardrails); see guardrails_admin.go
 
 	httpSrv  *http.Server
 	bg       sync.WaitGroup
@@ -121,6 +125,9 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("初始化日志回调失败: %w", err)
 	}
+	if sinks, err = a.initOTel(cfg, sinks); err != nil { // `otel:` section → one more callback; see otel.go
+		return nil, err
+	}
 	a.recorder = observe.NewRecorder(a.store, observe.RecorderOptions{
 		SpoolDir: spoolDir(cfg), Sinks: sinks, Logger: a.log, Metrics: a.metrics,
 	})
@@ -154,9 +161,10 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("初始化内容护栏失败: %w", err)
 	}
-	a.guard.Store(eng)
+	a.setFileGuardrails(eng) // file guardrails + the runtime ones (loaded below by syncGuardrails)
 
-	a.upstream = provider.New(provider.Options{UserAgent: "stllm/" + Version, GuardControl: modelGuard.Control})
+	a.upstream = provider.New(provider.Options{UserAgent: "stllm/" + Version, GuardControl: modelGuard.Control, Propagate: propagateTrace})
+	a.initSemanticCache(cfg)
 	a.router = router.New(cfg.Router, cfg.Deployments, router.Options{Alerter: a.alerter, OnEvent: a.onRouterEvent})
 	a.setAutoRouters(cfg, nil)
 	a.auth = auth.New(a.store, a.suite, auth.Options{
@@ -184,8 +192,13 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	if err := a.syncDBModels(ctx); err != nil {
 		a.log.Warn("加载数据库中的模型失败, 仅使用配置文件中的模型", "err", err)
 	}
+	if err := a.syncGuardrails(ctx); err != nil {
+		a.log.Warn("加载数据库中的护栏失败, 仅使用配置文件中的护栏", "err", err)
+	}
 	a.bg.Add(1)
 	go a.background()
+	a.bg.Add(1)
+	go a.watchSecrets() // reloads when a secret manager reports a rotated secret; see secretrefs.go
 	return a, nil
 }
 
@@ -260,6 +273,9 @@ func (a *App) background() {
 			}
 			if err := a.syncAccessGroups(ctx); err != nil {
 				a.log.Warn("同步模型访问组失败", "err", err)
+			}
+			if err := a.syncGuardrails(ctx); err != nil {
+				a.log.Warn("同步数据库护栏失败", "err", err)
 			}
 			cancel()
 		case <-purgeTick.C:
@@ -372,6 +388,14 @@ func (a *App) deploymentFromRecord(cfg *config.Config, r *core.ModelRecord) (*co
 		}
 	}
 	p.APIKey = envRefValue(key)
+	if a.isSecretRef(key) { // secret manager reference: resolved now, the model is skipped when it cannot be (see secretrefs.go)
+		if p.APIKey, err = a.resolveSecretRef(context.Background(), key); err != nil {
+			return nil, "", fmt.Errorf("api_key 引用的密钥无法解析: %w", err)
+		}
+	}
+	if _, cerr := a.openCloudParams(&p, nil); cerr != nil { // vertex_credentials / aws_*: stored encrypted (cloud_params.go)
+		return nil, "", cerr
+	}
 	d, err := config.BuildDeployment(r.ModelName, p, info, &cfg.Router, cfg.General.USDToCNY)
 	if err != nil {
 		return nil, "", err
@@ -413,8 +437,8 @@ func (a *App) Reload(ctx context.Context) error {
 	if err := a.setupJWT(cfg); err != nil {
 		return err
 	}
-	a.guard.Store(eng)
 	a.cfg.Store(cfg)
+	a.setFileGuardrails(eng) // keeps the guardrails registered at runtime
 	a.applyPolicy(cfg)
 	a.dbModelsMu.Lock()
 	a.dbModelSig = ""
@@ -551,8 +575,9 @@ func (a *App) Handler() http.Handler {
 	// Azure OpenAI SDK shape: /openai/deployments/{model}/chat/completions
 	mux.HandleFunc("POST /openai/deployments/{deployment}/chat/completions", a.handleChat(core.FormatOpenAI))
 	mux.HandleFunc("POST /openai/deployments/{deployment}/embeddings", a.handleGeneric(core.EndpointEmbeddings))
-	a.registerExtensions(mux) // /responses, /files, /batches
-	a.registerMCP(mux)        // /mcp, /mcp-rest, /v1/mcp/* (MCP gateway)
+	a.registerExtensions(mux)  // /responses, /files, /batches
+	a.registerPassthrough(mux) // vendor pass-through: /gemini, /vertex_ai, /bedrock, /anthropic, /openai, /azure (passthrough.go)
+	a.registerMCP(mux)         // /mcp, /mcp-rest, /v1/mcp/* (MCP gateway)
 
 	// health
 	mux.HandleFunc("GET /health/liveliness", a.handleLive)
@@ -586,6 +611,9 @@ func (a *App) middleware(next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("X-Request-Id", id)
 		h.Set("X-Content-Type-Options", "nosniff")
+		if cfg.Server.RequireHTTPS && a.enforceHTTPS(w, r) { // plain-http client behind a trusted proxy: see https.go
+			return
+		}
 
 		if origin := r.Header.Get("Origin"); origin != "" && corsAllowed(cfg.Server.CORSOrigins, origin) {
 			h.Set("Access-Control-Allow-Origin", origin)
@@ -665,8 +693,11 @@ func writeErr(w http.ResponseWriter, r *http.Request, e *core.Error, format stri
 		w.Header().Set("Retry-After", strconv.Itoa(int((e.RetryAfter+time.Second-1)/time.Second)))
 	}
 	body := e.OpenAIBody()
-	if format == core.FormatAnthropic {
+	switch format {
+	case core.FormatAnthropic:
 		body = e.AnthropicBody()
+	case core.FormatGemini, core.FormatBedrock: // vendor pass-through routes answer in the vendor's error shape
+		body = vendorErrorBody(w, e, format)
 	}
 	writeRaw(w, status, "", body)
 }

@@ -303,6 +303,13 @@ func (a *App) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := convert.EstimateRequestTokens(st.body, core.FormatAnthropic)
+	exact, ok, stop := st.upstreamCountTokens() // Gemini deployments: the provider's countTokens (cloud_params.go)
+	if stop {
+		return
+	}
+	if ok {
+		n = exact
+	}
 	st.done = true // utility call: not billed, not logged
 	a.metrics.InFlight(-1)
 	writeJSON(w, 200, map[string]any{"input_tokens": n})

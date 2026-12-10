@@ -11,13 +11,17 @@ import (
 // Small LiteLLM management routes with plain semantics.
 
 // callbacksList serves GET /callbacks/list: the logging callbacks that are active. The spend log (the
-// database writer) is always on; configured callbacks (file, webhook, langfuse) follow.
+// database writer) is always on; configured callbacks follow by type (file, webhook, langfuse, s3, aliyun_sls,
+// datadog, elasticsearch, opensearch, langfuse_otel, ...) and "otel" when the otel: section is enabled. Only the type names are returned, never endpoints or credentials.
 func (a *App) callbacksList(w http.ResponseWriter, _ *http.Request, _ *auth.Identity) error {
 	both := []string{"spend_log"}
 	for _, c := range a.cfg.Load().Logging.Callbacks {
 		if c.Type != "" {
 			both = append(both, c.Type)
 		}
+	}
+	if a.otelSink != nil { // the `otel:` section (OTLP traces / metrics / logs)
+		both = append(both, "otel")
 	}
 	writeJSON(w, 200, map[string]any{"success": []string{}, "failure": []string{}, "success_and_failure": both})
 	return nil

@@ -29,6 +29,21 @@ import (
 // mcp_tool_permissions and toolsets also narrow the tools: with toolsets present, only the toolsets' tools
 // are usable at that level.
 //
+// Prompts and resources follow the server: a level that grants a server as a whole (mcp_servers, an access
+// group, or the "*" wildcard in mcp_tool_permissions) grants its prompts and resources too. A level that
+// narrows a server to individual tools (mcp_tool_permissions without the wildcard, or a toolset) grants none
+// of them — it said "only these tools" — unless it lists them explicitly:
+//
+//	mcp_prompt_permissions:   {"<server>": ["<prompt name>", … | "*"]}
+//	mcp_resource_permissions: {"<server>": ["<uri>", "<uri prefix>*", … | "*"]}
+//
+// These two maps (stllm extensions of object_permission) only narrow: they never make a server reachable on
+// their own, and when present for a server they are the complete list for that level. Resource entries are
+// matched against the upstream's own URI (without the gateway's mcpgw://<server>/ prefix); an entry ending
+// in "*" matches every URI with that prefix. As everywhere else, all levels that define MCP permissions must
+// agree, and the server's operator can switch prompts / resources off per server (expose_prompts /
+// expose_resources), which no permission overrides.
+//
 // The permissions are LiteLLM's object_permission. They are stored in the gateway-owned metadata slot of the
 // key / team / organization record (auth.ReservedMetadataKey), which no client-supplied metadata can write:
 // mcpKeepPerm / mcpApplyPerm wrap every create/update patch, and only a global administrator's
@@ -44,10 +59,14 @@ type mcpPerm struct {
 	AccessGroups []string            `json:"mcp_access_groups,omitempty"`
 	ToolPerms    map[string][]string `json:"mcp_tool_permissions,omitempty"`
 	Toolsets     []string            `json:"mcp_toolsets,omitempty"`
+	// PromptPerms / ResourcePerms narrow the prompts / resources of a server (see the package comment above).
+	PromptPerms   map[string][]string `json:"mcp_prompt_permissions,omitempty"`
+	ResourcePerms map[string][]string `json:"mcp_resource_permissions,omitempty"`
 }
 
 func (p *mcpPerm) defined() bool {
-	return p != nil && (len(p.Servers) > 0 || len(p.AccessGroups) > 0 || len(p.ToolPerms) > 0 || len(p.Toolsets) > 0)
+	return p != nil && (len(p.Servers) > 0 || len(p.AccessGroups) > 0 || len(p.ToolPerms) > 0 || len(p.Toolsets) > 0 ||
+		len(p.PromptPerms) > 0 || len(p.ResourcePerms) > 0)
 }
 
 // mcpPermOf reads the object permission from a record's metadata (nil when none is stored).
@@ -98,11 +117,14 @@ func (a *App) mcpApplyPerm(p patch, meta *map[string]any, kept any) error {
 		AccessGroups []string            `json:"mcp_access_groups"`
 		ToolPerms    map[string][]string `json:"mcp_tool_permissions"`
 		Toolsets     []string            `json:"mcp_toolsets"`
+		PromptPerms  map[string][]string `json:"mcp_prompt_permissions"`
+		ResPerms     map[string][]string `json:"mcp_resource_permissions"`
 	}
 	if err := json.Unmarshal(p[mcpPermSlot], &in); err != nil {
-		return paramErr(mcpPermSlot, "object_permission 必须是 {mcp_servers, mcp_access_groups, mcp_tool_permissions, mcp_toolsets}")
+		return paramErr(mcpPermSlot, "object_permission 必须是 {mcp_servers, mcp_access_groups, mcp_tool_permissions, mcp_toolsets, mcp_prompt_permissions, mcp_resource_permissions}")
 	}
-	perm := mcpPerm{Servers: in.Servers, AccessGroups: in.AccessGroups, ToolPerms: in.ToolPerms, Toolsets: in.Toolsets}
+	perm := mcpPerm{Servers: in.Servers, AccessGroups: in.AccessGroups, ToolPerms: in.ToolPerms, Toolsets: in.Toolsets,
+		PromptPerms: in.PromptPerms, ResourcePerms: in.ResPerms}
 	if err := validMCPPerm(&perm); err != nil {
 		return err
 	}
@@ -141,6 +163,21 @@ func validMCPPerm(p *mcpPerm) error {
 	for k, v := range p.ToolPerms {
 		if k == "" || len(k) > 256 || bad(v) {
 			return paramErr(mcpPermSlot, "object_permission.mcp_tool_permissions 必须是 {服务: [工具名, ...]}")
+		}
+	}
+	if len(p.PromptPerms) > 256 || len(p.ResourcePerms) > 256 {
+		return paramErr(mcpPermSlot, "object_permission 中的列表最多 256 项, 每项为 1~256 个字符的字符串")
+	}
+	for field, m := range map[string]map[string][]string{"mcp_prompt_permissions": p.PromptPerms, "mcp_resource_permissions": p.ResourcePerms} {
+		for k, v := range m {
+			if k == "" || len(k) > 256 || len(v) > 256 {
+				return paramErr(mcpPermSlot, "object_permission."+field+" 必须是 {服务: [名称, ...]}")
+			}
+			for _, e := range v {
+				if e == "" || len(e) > 2048 {
+					return paramErr(mcpPermSlot, "object_permission."+field+" 的每一项为 1~2048 个字符")
+				}
+			}
 		}
 	}
 	return nil
@@ -392,4 +429,107 @@ func (sn *mcpSnapshot) accessGroupNames() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ---------------------------------------------------------------- prompts and resources
+
+const (
+	mcpKindPrompt   = "prompt"
+	mcpKindResource = "resource"
+)
+
+// mcpContentRule is what a caller may use of one server's prompts or resources: every level's list must
+// match (a nil list = that level allows everything).
+type mcpContentRule struct {
+	kind   string
+	levels [][]string
+}
+
+func matchContent(kind string, list []string, item string) bool {
+	for _, e := range list {
+		if e == mcpWildcard || e == item {
+			return true
+		}
+		if kind == mcpKindResource {
+			if prefix, ok := strings.CutSuffix(e, "*"); ok && strings.HasPrefix(item, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// allows reports whether item (a prompt name, or an upstream resource URI) may be used.
+func (r *mcpContentRule) allows(item string) bool {
+	for _, list := range r.levels {
+		if !matchContent(r.kind, list, item) {
+			return false
+		}
+	}
+	return true
+}
+
+// allowsTemplate reports whether a resource template is worth listing: reads are checked per URI, so a
+// template is shown when some URI it can produce could be allowed — its literal prefix (up to the first
+// expression) falls under a prefix entry, or the entry lies below the template's literal prefix.
+func (r *mcpContentRule) allowsTemplate(tpl string) bool {
+	literal := tpl
+	if i := strings.IndexByte(tpl, '{'); i >= 0 {
+		literal = tpl[:i]
+	}
+	for _, list := range r.levels {
+		ok := false
+		for _, e := range list {
+			prefix, isPrefix := strings.CutSuffix(e, "*")
+			if e == mcpWildcard || (isPrefix && strings.HasPrefix(literal, prefix)) || strings.HasPrefix(e, literal) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// content resolves the caller's rule for the prompts or resources of s; nil means none of them is reachable.
+func (ac *mcpAccess) content(s *mcpServer, kind string) *mcpContentRule {
+	if (kind == mcpKindPrompt && s.rec.NoPrompts) || (kind == mcpKindResource && s.rec.NoResources) {
+		return nil // switched off by the server's operator: no permission overrides that
+	}
+	rule := &mcpContentRule{kind: kind}
+	if ac.all || s.rec.AllowAllKeys {
+		return rule
+	}
+	if len(ac.levels) == 0 {
+		return nil
+	}
+	for _, p := range ac.levels {
+		granted, tools := ac.levelTools(p, s)
+		if !granted {
+			return nil
+		}
+		perms := p.PromptPerms
+		if kind == mcpKindResource {
+			perms = p.ResourcePerms
+		}
+		var list []string
+		listed := false
+		for ref, names := range perms {
+			if refMatches(s, ref) {
+				list, listed = append(list, names...), true
+			}
+		}
+		switch {
+		case listed:
+			if len(list) == 0 {
+				return nil
+			}
+			rule.levels = append(rule.levels, list)
+		case tools != nil:
+			return nil // the level narrows this server to individual tools and lists no prompts / resources
+		}
+	}
+	return rule
 }

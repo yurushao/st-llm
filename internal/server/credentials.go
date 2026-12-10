@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,6 +127,14 @@ func (a *App) setCredentialValues(d *credentialDoc, values map[string]any, id *a
 			}
 			if _, set := os.LookupEnv(name); !set {
 				return core.ErrBadRequest("环境变量未设置: " + name + " (environment variable is not set)")
+			}
+		}
+		if a.isSecretRef(val) { // secret manager reference: api_key only, same rules as os.environ/ (see secretrefs.go)
+			if field != "api_key" {
+				return paramErr("credential_values", "credential_values."+field+" 不支持密钥管理器引用 (仅 api_key)")
+			}
+			if serr := a.checkSecretRefWrite(context.Background(), val, id, "凭据"); serr != nil {
+				return serr
 			}
 		}
 		if field == "api_base" && !a.cfg.Load().General.AllowLoopbackModelEndpoints {
@@ -366,6 +375,15 @@ func (a *App) resolveCredentials(deps []*core.Deployment, snap *runtimeSnapshot)
 				}
 			}
 			plain = envRefValue(plain)
+			if field == "api_key" && a.isSecretRef(plain) {
+				v, rerr := a.resolveSecretRef(context.Background(), plain)
+				if rerr != nil {
+					a.log.Warn("凭据引用的密钥无法解析, 已跳过该部署", "model", d.ModelName, "credential", d.CredentialName, "err", rerr)
+					ok = false
+					break
+				}
+				plain = v
+			}
 			switch field {
 			case "api_key":
 				cp.APIKey = plain

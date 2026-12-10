@@ -257,6 +257,7 @@ func (a *App) handleQueuedChat() http.HandlerFunc {
 // execute runs the routed call: directly for ordinary requests, through the request queue for queued ones.
 func (st *state) execute(req router.Request, fn router.Attempt) (*router.Lease, error) {
 	ctx := st.r.Context()
+	fn = st.tr.wrapAttempt(st.endpoint, fn) // OpenTelemetry attempt spans + upstream trace context (no-op when off)
 	if ctx.Value(queueCtxKey{}) == nil {
 		return st.a.router.Execute(ctx, req, fn)
 	}

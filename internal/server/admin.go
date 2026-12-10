@@ -111,6 +111,7 @@ func (a *App) registerAdmin(mux *routeMux) {
 	wr("POST /config/reload", a.configReload)
 	rd("GET /health", a.healthProbe)
 	a.registerRuntime(mux, rd, wr) // sessions, request queue, runtime router settings, credentials; see runtime_routes.go
+	a.registerGuardrails(rd, wr)   // runtime guardrail registry; see guardrails_admin.go
 	metrics := a.admin(false, func(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
 		a.metrics.Handler().ServeHTTP(w, r)
 		return nil
@@ -1275,9 +1276,23 @@ func (a *App) saveModel(ctx context.Context, rec *core.ModelRecord, id *auth.Ide
 		}
 	}
 	p.APIKey = envRefValue(plainKey)
+	if serr := a.checkSecretRefWrite(ctx, plainKey, id, "模型配置"); serr != nil { // vault/... references: same rules as os.environ/
+		return serr
+	} else if a.isSecretRef(plainKey) {
+		if p.APIKey, err = a.resolveSecretRef(ctx, plainKey); err != nil {
+			return core.ErrBadRequest("密钥引用无法解析")
+		}
+	}
+	cloudSecrets, cerr := a.openCloudParams(&p, id) // vertex_credentials / aws_*: decrypted here, sealed again below (cloud_params.go)
+	if cerr != nil {
+		return cerr
+	}
 	d, err := config.BuildDeployment(rec.ModelName, p, info, &cfg.Router, cfg.General.USDToCNY)
 	if err != nil {
 		return core.ErrBadRequest(err.Error())
+	}
+	if cerr := checkCloudDeployment(d); cerr != nil {
+		return cerr
 	}
 	if d.CredentialName != "" {
 		// The credential must exist now (checked against the store, not the cached snapshot).
@@ -1306,6 +1321,9 @@ func (a *App) saveModel(ctx context.Context, rec *core.ModelRecord, id *auth.Ide
 		}
 		rec.Params["api_key"] = enc
 	}
+	if err := a.sealCloudParams(rec.Params, cloudSecrets); err != nil {
+		return err
+	}
 	rec.UpdatedAt = time.Now()
 	if err := a.store.UpsertModel(ctx, rec); err != nil {
 		return err
@@ -1321,7 +1339,7 @@ func (a *App) saveModel(ctx context.Context, rec *core.ModelRecord, id *auth.Ide
 func modelView(rec *core.ModelRecord) map[string]any {
 	lp := map[string]any{}
 	for k, v := range rec.Params {
-		if k != "api_key" {
+		if k != "api_key" && !isSecretCloudParam(k) {
 			lp[k] = v
 		}
 	}
@@ -1603,6 +1621,12 @@ func (a *App) logFilter(r *http.Request) (core.LogFilter, error) {
 		return f, err
 	}
 	f.SessionID = q.Get("session_id")
+	// endpoint=a,b: only rows of these endpoint kinds (the console's MCP filter of the call log).
+	for _, e := range strings.Split(q.Get("endpoint"), ",") {
+		if e = strings.TrimSpace(e); e != "" && len(e) <= 64 && len(f.Endpoints) < 16 {
+			f.Endpoints = append(f.Endpoints, e)
+		}
+	}
 	return f, nil
 }
 
@@ -1677,6 +1701,8 @@ func (a *App) adminStatus(w http.ResponseWriter, r *http.Request, id *auth.Ident
 	if a.cache != nil {
 		out["cache"] = a.cache.Stats()
 	}
+	// redis and MCP upstream health for the console's health strip; see status_health.go
+	a.statusHealth(ctx, out)
 	for k, v := range out["identity"].(map[string]any) { // the whoami fields, also at the top level
 		if _, taken := out[k]; !taken {
 			out[k] = v

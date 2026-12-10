@@ -217,9 +217,24 @@ func TestEnterpriseSSOConsoleLogin(t *testing.T) {
 		if code, _, body := ssoFinish(t, h, attacker.callback, victim.cookie); code != 400 || handoffRe.MatchString(body) {
 			t.Fatalf("%s callback bound to another browser's flow: %d", prov, code)
 		}
-		// Tampered cookie.
-		if code, _, _ := ssoFinish(t, h, attacker.callback, &http.Cookie{Name: ssoFlowCookie, Value: attacker.cookie.Value[:10] + "A" + attacker.cookie.Value[11:]}); code != 400 {
+		// Tampered cookie: one character of the sealed flow is replaced by a DIFFERENT one. (Writing a fixed
+		// "A" is a no-op whenever that character already is "A" — 1 in 64 per provider — and the untouched
+		// cookie then rightly completes the login.)
+		flip := byte('A')
+		if attacker.cookie.Value[10] == flip {
+			flip = 'B'
+		}
+		tampered := attacker.cookie.Value[:10] + string(flip) + attacker.cookie.Value[11:]
+		if code, _, body := ssoFinish(t, h, attacker.callback, &http.Cookie{Name: ssoFlowCookie, Value: tampered}); code != 400 || handoffRe.MatchString(body) {
 			t.Fatalf("%s tampered cookie: %d", prov, code)
+		}
+		// The tampered attempt must not have consumed the flow's state: the genuine cookie still completes it
+		// (a state is spent only by a callback that proved possession of the flow), exactly once.
+		if code, _, body := ssoFinish(t, h, attacker.callback, attacker.cookie); code != 200 || !handoffRe.MatchString(body) {
+			t.Fatalf("%s genuine callback after a tampered one: %d", prov, code)
+		}
+		if code, _, body := ssoFinish(t, h, attacker.callback, attacker.cookie); code != 400 || handoffRe.MatchString(body) {
+			t.Fatalf("%s second use of a completed flow: %d", prov, code)
 		}
 
 		// Viewer by department: reads, cannot write.

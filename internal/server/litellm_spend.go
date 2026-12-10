@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"stllm/internal/auth"
 	"stllm/internal/core"
@@ -32,6 +33,9 @@ func spendLogView(l *core.SpendLog) map[string]any {
 	callType := callTypes[l.Endpoint]
 	if callType == "" {
 		callType = l.Endpoint
+	}
+	if strings.HasPrefix(l.Endpoint, "passthrough:") { // vendor pass-through routes (passthrough.go); "endpoint" keeps the vendor
+		callType = "pass_through_endpoint"
 	}
 	status := l.Status
 	if status != "success" {

@@ -118,6 +118,7 @@ func (s *Server) Handler() http.Handler {
 	both("/audio/speech", s.speech)
 	both("/audio/transcriptions", s.transcribe)
 	s.registerResources(mux)
+	s.registerCloud(mux) // Gemini / Vertex AI / Bedrock fakes (cloud_*.go)
 	// Azure-style path
 	mux.HandleFunc("POST /openai/deployments/{dep}/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Api-Key")

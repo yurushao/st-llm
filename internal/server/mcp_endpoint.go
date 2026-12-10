@@ -25,14 +25,15 @@ import (
 // Mcp-Method / Mcp-Name headers, server/discover). The era is chosen per request by how the client opens: a
 // request carrying the stateless _meta is served statelessly, anything else by the handshake rules.
 //
-// Capabilities: tools only. Every response is a single application/json body (the transport allows a server
+// Capabilities: tools always; prompts and resources when at least one upstream the caller may use them on
+// declares them (see mcp_content.go). Every response is a single application/json body (the transport allows a server
 // to answer a POST with JSON instead of an SSE stream); GET (server-initiated stream) answers 405; DELETE ends
 // a session. JSON-RPC batches (legal only in 2025-03-26) are refused.
 
 const (
 	mcpServerName    = "stllm-mcp-gateway"
 	mcpMaxBody       = 4 << 20
-	mcpInstructions  = "Tools from several MCP servers are exposed through this gateway. Tool names are namespaced as <server>-<tool>."
+	mcpInstructions  = "Tools, prompts and resources from several MCP servers are exposed through this gateway. Tool and prompt names are namespaced as <server>-<name>; resource URIs as mcpgw://<server>/<original uri>."
 	mcpSessionErrMsg = "Session not found or expired: send a new initialize request without Mcp-Session-Id"
 )
 
@@ -305,10 +306,17 @@ func (g *mcpGateway) serveLegacy(w http.ResponseWriter, r *http.Request, id *aut
 		if !mcp.IsLegacyVersion(version) {
 			version = mcp.VersionLatestLegacy
 		}
+		// What is declared depends on the caller: prompts / resources only when a server it may use has them.
+		caps := mcp.Caps{Tools: true}
+		if c, cerr := g.caller(r, id, pathServers(r)); cerr == nil {
+			caps = g.advertised(r.Context(), c)
+		} else {
+			g.a.log.Error("MCP 权限解析失败", "request_id", reqID(r), "err", cerr.Error())
+		}
 		w.Header().Set(mcp.HeaderSessionID, g.signer.Issue(owner, version, now))
 		writeMCP(w, http.StatusOK, mcpResult(m.ID, map[string]any{
 			"protocolVersion": version,
-			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
+			"capabilities":    capabilitiesWire(caps, true),
 			"serverInfo":      map[string]any{"name": mcpServerName, "title": "stllm MCP Gateway", "version": Version},
 			"instructions":    mcpInstructions,
 		}))
@@ -359,7 +367,22 @@ func (g *mcpGateway) serveLegacy(w http.ResponseWriter, r *http.Request, id *aut
 			return
 		}
 		writeMCP(w, http.StatusOK, mcpResult(m.ID, res.Wire(false)))
+	case "prompts/list", "prompts/get", "resources/list", "resources/templates/list", "resources/read":
+		c, ok := g.mcpCaller(w, r, id, m.ID)
+		if !ok {
+			return
+		}
+		res, rerr, known := g.rpcContent(r.Context(), c, m, false)
+		switch {
+		case !known:
+			writeMCPErr(w, http.StatusOK, m.ID, mcp.CodeMethodNotFound, "Method not found", nil)
+		case rerr != nil:
+			writeMCP(w, http.StatusOK, &mcp.Message{ID: m.ID, Error: rerr})
+		default:
+			writeMCP(w, http.StatusOK, mcpResult(m.ID, res))
+		}
 	default:
+		// Includes resources/subscribe and completion/complete: capabilities the gateway does not declare.
 		writeMCPErr(w, http.StatusOK, m.ID, mcp.CodeMethodNotFound, "Method not found", nil)
 	}
 }
@@ -448,17 +471,22 @@ func (g *mcpGateway) serveModern(w http.ResponseWriter, r *http.Request, id *aut
 		return
 	}
 	// The request metadata is mirrored in headers; a mismatch (or a missing header) is rejected.
-	name := ""
-	if m.Method == "tools/call" {
+	// Mcp-Name mirrors params.name of tools/call and prompts/get, and params.uri of resources/read.
+	name, named := "", false
+	switch m.Method {
+	case "tools/call", "prompts/get", "resources/read":
 		var p struct {
 			Name string `json:"name"`
+			URI  string `json:"uri"`
 		}
 		_ = json.Unmarshal(m.Params, &p)
-		name = p.Name
+		if name, named = p.Name, true; m.Method == "resources/read" {
+			name = p.URI
+		}
 	}
 	hdrName, okName := mcp.DecodeHeaderValue(r.Header.Get(mcp.HeaderName))
 	if r.Header.Get(mcp.HeaderProtocolVersion) != version || r.Header.Get(mcp.HeaderMethod) != m.Method ||
-		(m.Method == "tools/call" && (!okName || hdrName != name)) {
+		(named && (!okName || hdrName != name)) {
 		writeMCPErr(w, http.StatusBadRequest, m.ID, mcp.CodeHeaderMismatch,
 			"Header mismatch: MCP-Protocol-Version, Mcp-Method and Mcp-Name must match the request body", nil)
 		return
@@ -470,9 +498,15 @@ func (g *mcpGateway) serveModern(w http.ResponseWriter, r *http.Request, id *aut
 	ttl := g.a.cfg.Load().MCP.ToolsCacheTTL.D().Milliseconds()
 	switch m.Method {
 	case "server/discover":
+		caps := mcp.Caps{Tools: true}
+		if c, cerr := g.caller(r, id, pathServers(r)); cerr == nil {
+			caps = g.advertised(r.Context(), c)
+		} else {
+			g.a.log.Error("MCP 权限解析失败", "request_id", reqID(r), "err", cerr.Error())
+		}
 		writeMCP(w, http.StatusOK, mcpResult(m.ID, map[string]any{
 			"resultType": "complete", "supportedVersions": mcp.SupportedVersions(),
-			"capabilities": map[string]any{"tools": map[string]any{}},
+			"capabilities": capabilitiesWire(caps, false),
 			"_meta":        map[string]any{mcp.MetaServerInfo: map[string]any{"name": mcpServerName, "version": Version}},
 			"instructions": mcpInstructions, "ttlMs": ttl, "cacheScope": "private",
 		}))
@@ -501,6 +535,25 @@ func (g *mcpGateway) serveModern(w http.ResponseWriter, r *http.Request, id *aut
 			return
 		}
 		writeMCP(w, http.StatusOK, mcpResult(m.ID, res.Wire(true)))
+	case "prompts/list", "prompts/get", "resources/list", "resources/templates/list", "resources/read":
+		c, ok := g.mcpCaller(w, r, id, m.ID)
+		if !ok {
+			return
+		}
+		res, rerr, known := g.rpcContent(r.Context(), c, m, true)
+		if !known {
+			writeMCPErr(w, http.StatusNotFound, m.ID, mcp.CodeMethodNotFound, "Method not found", nil)
+			return
+		}
+		if rerr != nil {
+			status := http.StatusOK
+			if strings.HasSuffix(m.Method, "/list") {
+				status = http.StatusBadRequest // like tools/list: a list can only fail on its params
+			}
+			writeMCP(w, status, &mcp.Message{ID: m.ID, Error: rerr})
+			return
+		}
+		writeMCP(w, http.StatusOK, mcpResult(m.ID, res))
 	default:
 		// initialize, ping and the other handshake-era methods do not exist in this revision.
 		writeMCPErr(w, http.StatusNotFound, m.ID, mcp.CodeMethodNotFound, "Method not found", nil)
