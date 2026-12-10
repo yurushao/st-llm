@@ -409,6 +409,10 @@ const ICONS = {
   groups: ['M2 2.500h5v4H2zM9 2.500h5v4H9zM5.500 10h5v4h-5z', 'M4.500 6.500v1.750h7V6.500M8 8.250V10'],
   orgs: ['M5.500 2h5v3.500h-5z', 'M1.500 10.500h4V14h-4zM10.500 10.500h4V14h-4z', 'M8 5.500V8M3.500 10.500V8h9v2.500'],
   tags: ['M2 2.500h5.500l6.500 6.500-5 5L2.500 7.500z', 'M5.250 5.250h.010'],
+  sessions: ['M2 3h9v6H6l-2.500 2.500V9H2z', 'M11 6h3v5.500h-1.500V13.500L10 11.500H7.500'],
+  routing: ['M2 4h3.500l5 8H14M2 12h3.500l1.300-2.100M9.200 6.100L10.500 4H14', 'M12 2l2 2-2 2M12 10l2 2-2 2'],
+  credentials: ['M3 7h10v7H3z', 'M5.500 7V4.750a2.500 2.500 0 0 1 5 0V7', 'M8 10v1.500'],
+  projects: ['M2 4.500h4l1.500 1.500H14v7.500H2z', 'M2 4.500V3h4'],
 };
 function icon(name) {
   return sv('svg', { class: 'ico', viewBox: '0 0 16 16', 'aria-hidden': 'true' }, (ICONS[name] || []).map(d => sv('path', { d })));
@@ -1020,13 +1024,17 @@ const PAGES = [
   { id: 'keys', title: 'API 密钥', icon: 'keys', render: pageKeys, sec: '访问与配额', ta: true },
   { id: 'orgs', title: '组织', icon: 'orgs', render: pageOrgs, ta: true, oa: true },
   { id: 'teams', title: '团队', icon: 'teams', render: pageTeams },
+  { id: 'projects', title: '项目', icon: 'projects', render: pageProjects, ta: true },
   { id: 'users', title: '用户', icon: 'users', render: pageUsers },
   { id: 'customers', title: '终端客户', icon: 'customers', render: pageCustomers },
   { id: 'budgets', title: '预算模板', icon: 'budgets', render: pageBudgets },
   { id: 'tags', title: '标签', icon: 'tags', render: pageTags },
   { id: 'models', title: '模型', icon: 'models', render: pageModels, sec: '模型' },
   { id: 'groups', title: '模型访问组', icon: 'groups', render: pageGroups },
+  { id: 'credentials', title: '凭据', icon: 'credentials', render: pageCredentials },
+  { id: 'routing', title: '路由与回退', icon: 'routing', render: pageRouting },
   { id: 'logs', title: '调用日志', icon: 'logs', render: pageLogs, sec: '观测', ta: true },
+  { id: 'sessions', title: '会话', icon: 'sessions', render: pageSessions, ta: true },
   { id: 'audit', title: '审计日志', icon: 'audit', render: pageAudit },
   { id: 'system', title: '系统', icon: 'system', render: pageSystem, sec: '系统' },
 ];
@@ -1572,7 +1580,7 @@ async function pageKeys(root, params, alive) {
           S.canWrite ? { label: '清零已用额度', onclick: () => resetSpend('key', { key: k.token }, label(k), list.reload) } : null,
           { label: '查看调用日志', onclick: () => { location.hash = '#/logs?api_key=' + encodeURIComponent(k.token); } }, { label: '删除', danger: true, disabled: locked, title: tip, onclick: () => deleteKey(k) }].filter(Boolean))];
     }),
-    fetch: (limit, offset) => GET('/key/list', { search: search.value.trim(), team_id: teamSel.value, limit, offset }),
+    fetch: (limit, offset) => GET('/key/list', { search: search.value.trim(), team_id: teamSel.value, project_id: params.project_id || '', limit, offset }),
     onRow: k => keyDetail(k.token, k, teams),
     emptyTitle: '没有符合条件的密钥',
     emptyDesc: '为应用或员工创建密钥后，可以分别设置模型范围、预算和限流。',
@@ -1583,6 +1591,7 @@ async function pageKeys(root, params, alive) {
   root.appendChild(h('div', { class: 'toolbar' },
     h('label', { class: 'f w' }, h('span', null, '搜索'), search), h('label', { class: 'f' }, h('span', null, '团队'), teamSel), h('span', { class: 'grow' }),
     canKeys() ? h('button', { class: 'btn primary', type: 'button', onclick: () => keyForm(null, list.reload) }, icon('plus'), '创建密钥') : null));
+  if (params.project_id) root.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '仅显示项目 ', h('span', { class: 'mono' }, params.project_id), ' 的密钥。', h('a', { href: '#/keys' }, '查看全部')));
   root.appendChild(list.el);
   list.reload();
   const label = k => k.key_alias || k.key_prefix || shortHash(k.token);
@@ -1624,7 +1633,7 @@ async function keyDetail(ref, row, teams) {
     kvList([
       ['别名', k.key_alias || h('span', { class: 'muted' }, '未命名')], ['密钥前缀', h('span', { class: 'mono' }, k.key_prefix || k.key_name)], ['密钥摘要', h('span', { class: 'mono' }, k.token || ref)],
       ['状态', gone ? badge('已删除', 'bad') : keyStatus(k)], ['角色', ROLE[k.role] || k.role || ROLE.user],
-      ['团队', k.team_id ? teamName(teams, k.team_id) + (teamName(teams, k.team_id) !== k.team_id ? '（' + k.team_id + '）' : '') : ''], ['用户', k.user_id ? h('span', { class: 'mono' }, k.user_id) : ''],
+      ['团队', k.team_id ? teamName(teams, k.team_id) + (teamName(teams, k.team_id) !== k.team_id ? '（' + k.team_id + '）' : '') : ''], k.project_id ? ['项目', [k.project_alias || '', k.project_alias ? ' ' : '', h('span', { class: 'mono' }, k.project_id)]] : null, ['用户', k.user_id ? h('span', { class: 'mono' }, k.user_id) : ''],
       ['模型范围', k.models && k.models.length ? k.models.map(modelChip) : h('span', { class: 'muted' }, '全部模型')], ['数据驻留', k.cn_only ? '仅限境内模型' : '不限制'],
       ['已用 / 预算', budgetCell(k.spend, k.max_budget, k.budget_duration)], ['下次预算重置', fmtTime(k.budget_reset_at)], ['累计费用', fmtCNY(k.total_spend)],
       ['软预算', softBudgetCell(k.soft_budget, isTrue(k.soft_budget_exceeded))],
@@ -1659,6 +1668,19 @@ async function keyForm(k, onDone) {
   const team = sel([['', '不归属团队']].concat(teams.map(t => [t.team_id, t.team_alias ? t.team_alias + '（' + t.team_id + '）' : t.team_id])), k.team_id || '');
   if (k.team_id && !teams.some(t => t.team_id === k.team_id)) { team.appendChild(h('option', { value: k.team_id }, k.team_id)); team.value = k.team_id; }
   if (ta) team.disabled = true;
+  const projects = await allProjects().catch(() => []);
+  const project = sel([], '');
+  const fillProjects = () => {
+    const mine = projects.filter(p => p.team_id === team.value);
+    const opts = [['', '不归属项目']];
+    if (edit && k.project_id) opts.push([k.project_id, projectName(projects, k.project_id) + '（当前）']);
+    else mine.forEach(p => opts.push([p.project_id, (p.project_alias || p.project_id) + (p.blocked ? '（已禁用）' : '')]));
+    mount(project, opts.map(o => h('option', { value: o[0] }, o[1])));
+    project.value = edit && k.project_id ? k.project_id : '';
+    project.disabled = !team.value || (opts.length < 2);
+  };
+  team.addEventListener('change', fillProjects); fillProjects();
+  const tagRouting = checkbox('对这把密钥开启标签路由', !!((k.router_settings || {}).enable_tag_filtering));
   const dl = h('datalist', { id: 'dl' + (++uid) }, users.map(u => h('option', { value: u.user_id }, u.user_alias || '')));
   const user = ta ? sel([['', '不指定用户']].concat(members.map(m => [m.user_id, m.user_id + (m.user_email ? '（' + m.user_email + '）' : '')])), k.user_id || '') : inp({ value: k.user_id || '', list: dl.id, placeholder: '用户 ID，可留空' });
   if (ta && k.user_id && !members.some(m => m.user_id === k.user_id)) { user.appendChild(h('option', { value: k.user_id }, k.user_id)); user.value = k.user_id; }
@@ -1696,6 +1718,7 @@ async function keyForm(k, onDone) {
       h('h3', null, '归属'),
       field('别名', alias, '用于在列表和日志中识别这把密钥', true),
       field('团队', team), ta ? field('用户', user, '只能选择团队成员') : field('用户', h('div', null, user, dl)),
+      field('项目', project, edit && k.project_id ? '密钥不能直接换到另一个项目：先解除归属并保存，再重新选择' : '可选。项目属于上面选择的团队，密钥受项目的模型范围、预算与限流约束', true),
       h('h3', null, '可用模型'),
       field('模型范围', picker.el, ta ? '不能超出团队的模型范围；不勾选表示使用团队的全部模型' : '不勾选任何模型表示可使用全部模型', true),
       ta ? null : field('数据驻留', cn, null, true),
@@ -1710,6 +1733,7 @@ async function keyForm(k, onDone) {
       ta ? null : field('按模型预算', mbudget.el, '每一行限制这把密钥在某个模型上的花费（¥）与周期', true),
       ta ? null : h('h3', null, '模型别名'),
       ta ? null : field('别名 → 目标模型', aliases.el, ALIAS_HINT, true),
+      ta ? null : field('标签路由', tagRouting, '开启后，这把密钥带标签的请求只由标签匹配（或标记为 default）的部署或自动路由服务', true),
       h('h3', null, '安全'),
       field('IP 白名单', ips, null, true),
       ta ? null : field('安全护栏', gbox, '默认启用的护栏始终生效；这里选择额外为这把密钥开启的护栏', true),
@@ -1743,6 +1767,8 @@ async function keyForm(k, onDone) {
         if (ta) body.team_id = S.ta.team;
         if (custom.value.trim()) body.key = custom.value.trim();
       }
+      if (edit ? project.value !== (k.project_id || '') : !!project.value) body.project_id = project.value || null;
+      if (!ta && tagRouting.box.checked !== !!((k.router_settings || {}).enable_tag_filtering)) body.router_settings = Object.assign({}, k.router_settings || {}, { enable_tag_filtering: tagRouting.box.checked });
       if (dur.value !== 'keep' && (edit || dur.value !== '')) body.duration = dur.value === 'custom' ? durCustom.value.trim() : dur.value;
       if (edit) {
         if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
@@ -2734,15 +2760,19 @@ async function pageModels(root, params, alive) {
       return;
     }
     if (!alive()) return;
+    const routers = rows.filter(m => ((m.model_info || {}).provider) === 'auto_router');
+    rows = rows.filter(m => ((m.model_info || {}).provider) !== 'auto_router');
+    routers.forEach(m => { m.params = m.params || {}; m.model_info = m.model_info || {}; });
     if (!rows.length) {
-      mount(body, h('div', { class: 'panel' }, stateBox('empty', '还没有配置模型', '添加一个模型部署后，应用即可通过统一接口调用它。', S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => modelForm(null, load) }, '添加模型') : null)));
+      mount(body, routers.length ? autoRouterPanel(routers, load) : null, h('div', { class: 'panel' }, stateBox('empty', '还没有配置模型', '添加一个模型部署后，应用即可通过统一接口调用它。', S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => modelForm(null, load) }, '添加模型') : null)));
       return;
     }
     const groups = new Map();
     rows.forEach(m => { m.params = m.params || {}; m.model_info = m.model_info || {}; if (!groups.has(m.model_name)) groups.set(m.model_name, []); groups.get(m.model_name).push(m); });
     const fallbacks = (S.status && S.status.settings && S.status.settings.fallbacks) || {};
     const columns = [
-      { title: '上游部署', cls: 'narrow', cell: m => [h('div', { class: 'cell-main mono' }, m.params.model), h('div', { class: 'cell-sub mono', title: m.params.api_base }, m.params.api_base)] },
+      { title: '上游部署', cls: 'narrow', cell: m => [h('div', { class: 'cell-main mono' }, m.params.model), h('div', { class: 'cell-sub mono', title: m.params.api_base }, m.params.api_base),
+          m.params.credential_name ? h('div', { class: 'cell-sub', title: '密钥来自凭据库' }, '凭据：', h('span', { class: 'mono' }, m.params.credential_name)) : null] },
       { title: '区域 / 格式', cell: m => [regionBadge(m.model_info.region), h('div', { class: 'cell-sub mono nowrap' }, m.model_info.format)] },
       { title: '价格', cell: m => priceCell(m.model_info) },
       { title: '限制', cell: m => h('div', { class: 'num nowrap', title: '每分钟请求数 / 每分钟 Token 数 / 最大并发' },
@@ -2764,7 +2794,7 @@ async function pageModels(root, params, alive) {
       return h('div', { class: 'grouphead' }, h('b', null, name), h('span', { class: 'badge plain' }, MODE[list[0].model_info.mode] || list[0].model_info.mode || '对话'),
         h('span', { class: 'sub' }, list.length + ' 个部署' + (cooling ? '，' + cooling + ' 个冷却中' : '')),
         fb && fb.length ? h('span', { class: 'sub' }, '故障时回退到 ', fb.map(x => h('span', { class: 'chip' }, x))) : null);
-    } })));
+    } })), S.canWrite || routers.length ? autoRouterPanel(routers, load) : null);
   }
   await load();
 }
@@ -2788,6 +2818,13 @@ async function modelForm(m, onDone) {
   const upstream = inp({ value: curUpstream, placeholder: '厂商侧的模型 ID', required: true });
   const base = inp({ value: P.api_base || '', placeholder: 'https://…' });
   const apiKey = inp({ type: 'password', autocomplete: 'new-password', placeholder: edit ? '留空表示保持现有密钥不变' : '厂商提供的 API Key' });
+  let creds = [];
+  try { creds = ((await GET('/credentials')) || {}).credentials || []; } catch (e) { if (e.auth) return; }
+  const curCred = P.credential_name || ((m && m.litellm_params) || {}).litellm_credential_name || '';
+  const cred = sel([['', '不使用凭据，直接填写 API Key']].concat(creds.map(c => [c.credential_name, c.credential_name])), curCred);
+  if (curCred && !creds.some(c => c.credential_name === curCred)) { cred.appendChild(h('option', { value: curCred }, curCred + '（不存在）')); cred.value = curCred; }
+  const onCred = () => { apiKey.disabled = !!cred.value; if (cred.value) apiKey.value = ''; };
+  cred.addEventListener('change', onCred); onCred();
   const version = inp({ value: P.api_version || '', placeholder: '如 2024-10-21' });
   const versionField = field('API 版本', version, '仅 Azure OpenAI 需要');
   const region = sel([['', '跟随厂商默认'], ['cn', '境内'], ['global', '境外'], ['private', '私有']], '');
@@ -2827,6 +2864,7 @@ async function modelForm(m, onDone) {
       field('厂商', h('div', { style: 'display:grid;gap:4px' }, provider, pinfo)),
       field('上游模型', upstream),
       field('接口地址', base, '选择厂商后自动填入，可按需修改', true),
+      field('凭据', cred, '在“凭据”页面维护；选择后由凭据提供密钥（以及凭据中设置的接口地址）'),
       field('API Key', apiKey, '加密后保存，保存后不再显示明文'),
       versionField,
       field('区域', region, '影响“仅限境内模型”的数据驻留策略'),
@@ -2860,6 +2898,8 @@ async function modelForm(m, onDone) {
         if (region.value) p2.region = region.value;
         if (format.value) p2.format = format.value;
         if (apiKey.value) p2.api_key = apiKey.value;
+        if (cred.value !== curCred) { p2.litellm_credential_name = cred.value; if (cred.value) p2.api_key = ''; }
+        if (!cred.value && curCred && !apiKey.value) throw new Error('取消凭据后需要填写 API Key');
         if (proxy.value.trim()) p2.proxy = proxy.value.trim();
         body = { id: I.id, model_name: name.value.trim(), params: p2, model_info: i2 };
       } else {
@@ -2868,6 +2908,7 @@ async function modelForm(m, onDone) {
         if (region.value) params.region = region.value;
         if (format.value) params.format = format.value;
         if (apiKey.value) params.api_key = apiKey.value;
+        if (cred.value) params.litellm_credential_name = cred.value;
         if (proxy.value.trim()) params.proxy = proxy.value.trim();
         body = { model_name: name.value.trim(), params, model_info: info };
       }
@@ -2887,12 +2928,22 @@ function isExtCaller(l) { return /^jwt:/.test(l.key_hash || '') || /^sso:/.test(
 function callerName(l) {
   if (isExtCaller(l)) return [h('span', { class: 'badge plain line', title: '通过企业身份（JWT / SSO）调用，没有使用 API 密钥', style: 'margin-right:5px' }, '企业身份'), String(l.key_alias || '').replace(/^sso:/, '') || l.user_id || ''];
   if (!l.key_hash && l.key_alias === 'master') return '主密钥';
+  if (l.key_hash === 'litellm-internal-health-check') return h('span', { class: 'badge plain line', title: '网关的健康探测请求，不计入任何密钥、团队或客户' }, '健康探测');
   return l.key_alias || (l.key_hash ? h('span', { class: 'mono' }, shortHash(l.key_hash)) : h('span', { class: 'muted' }, '—'));
 }
 // The gateway's own request id (the X-Request-Id header). Rows in LiteLLM's shape carry the response id in
 // request_id and the gateway id in gateway_request_id / litellm_call_id.
 function gatewayId(l) { return l.gateway_request_id || l.litellm_call_id || l.request_id || ''; }
 function logTags(l) { return Array.isArray(l.tags) ? l.tags : Array.isArray(l.request_tags) ? l.request_tags : []; }
+// The auto-router decision of a row ("auto=<router>;via=<how>;target=<model>;reason=<text>"), or null.
+const ROUTE_VIA = { rule: '规则', rules: '规则', semantic: '语义匹配', complexity: '复杂度分级', 'default': '默认模型', sticky: '沿用上一轮的模型', helper: '路由辅助调用（向量 / 分类）' };
+function routeInfo(l) {
+  const raw = String(l.route_info || '');
+  if (!raw) return null;
+  const o = {};
+  raw.split(';').forEach(p => { const i = p.indexOf('='); if (i > 0) o[p.slice(0, i)] = p.slice(i + 1); });
+  return o.auto ? { auto: o.auto, via: o.via || '', target: o.target || '', reason: o.reason || '' } : null;
+}
 // The id of the upstream/gateway response object (chatcmpl-…, resp_…, msg_…), when the body was stored.
 function responseId(l) {
   if (l.response_id) return String(l.response_id);
@@ -2921,6 +2972,7 @@ async function pageLogs(root, params, alive) {
   const tag = inp({ type: 'search', placeholder: '完整的标签', value: params.tag || '', list: tagDl.id });
   if (!S.ta) GET('/global/spend/all_tag_names').then(r => { mount(tagDl, ((r && r.tag_names) || []).slice(0, 500).map(t => h('option', { value: t }))); }).catch(() => {});
   const userId = params.user_id || '';
+  const sessionId = params.session_id || '', projectId = params.project_id || '';
   function timeRange() {
     const now = Date.now();
     if (rangeSel.value === '1h') return [new Date(now - 3600e3).toISOString(), ''];
@@ -2942,12 +2994,15 @@ async function pageLogs(root, params, alive) {
       { title: '延迟 / 首字', cls: 'r num', cell: l => h('span', { class: 'nowrap' }, fmtMs(l.latency_ms) + ' / ' + fmtMs(l.ttft_ms)) },
       { title: '标签 / 缓存 / 重试', cell: l => {
         const retries = Math.max(0, (l.attempts || 1) - 1), tags = logTags(l), hit = isTrue(l.cache_hit);
-        if (!retries && !l.fallback_from && !hit && !tags.length) return null;
-        return [tags.slice(0, 2).map(t => h('span', { class: 'chip', title: '标签：' + t }, t)), tags.length > 2 ? h('span', { class: 'muted nowrap', title: tags.join('\n') }, '+' + (tags.length - 2) + ' ') : null,
+        const auto = routeInfo(l);
+        if (!retries && !l.fallback_from && !hit && !tags.length && !auto && !l.session_id) return null;
+        return [auto ? h('div', { class: 'cell-sub', title: '自动路由 ' + auto.auto + '：' + (ROUTE_VIA[auto.via] || auto.via || '') + (auto.reason ? '（' + auto.reason + '）' : '') }, h('span', { class: 'badge plain accent', style: 'margin-right:4px' }, '自动路由'), auto.auto + ' → ' + auto.target) : null,
+          l.session_id ? h('span', { class: 'chip', title: '会话：' + l.session_id }, '会话 ' + shortHash(l.session_id)) : null,
+          tags.slice(0, 2).map(t => h('span', { class: 'chip', title: '标签：' + t }, t)), tags.length > 2 ? h('span', { class: 'muted nowrap', title: tags.join('\n') }, '+' + (tags.length - 2) + ' ') : null,
           hit ? h('span', { class: 'badge plain accent', style: 'margin-right:4px' }, '缓存命中') : null, retries ? h('span', { class: 'badge plain warn' }, '重试 ' + retries + ' 次') : null, l.fallback_from ? h('div', { class: 'cell-sub', title: '原请求模型：' + l.fallback_from }, '回退自 ' + l.fallback_from) : null];
       } },
     ],
-    fetch: (limit, offset) => { const [s, e] = timeRange(); return GET('/spend/logs', { start_date: s, end_date: e, model: model.value, api_key: key.value, team_id: team.value, user_id: userId, status: status.value, request_id: rid.value.trim(), end_user: endUser.value.trim(), tag: tag.value.trim(), limit, offset }); },
+    fetch: (limit, offset) => { const [s, e] = timeRange(); return GET('/spend/logs', { start_date: s, end_date: e, model: model.value, api_key: key.value, team_id: team.value, user_id: userId, status: status.value, request_id: rid.value.trim(), end_user: endUser.value.trim(), tag: tag.value.trim(), session_id: sessionId, project_id: projectId, limit, offset }); },
     onRow: logDetail,
     emptyTitle: '没有符合条件的调用记录', emptyDesc: '调整筛选条件，或等待应用通过网关发起请求。',
   });
@@ -2969,12 +3024,14 @@ async function pageLogs(root, params, alive) {
     h('label', { class: 'f w' }, h('span', null, '请求 ID'), rid),
     reset, h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: () => list.reload() }, icon('refresh'), '刷新')));
   if (userId) root.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '仅显示用户 ', h('span', { class: 'mono' }, userId), ' 的调用。点击“重置”查看全部。'));
+  if (projectId) root.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '仅显示项目 ', h('span', { class: 'mono' }, projectId), ' 的调用。点击“重置”查看全部。'));
+  if (sessionId) root.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '仅显示会话 ', h('span', { class: 'mono' }, sessionId), ' 的调用。点击“重置”查看全部，或前往 ', h('a', { href: '#/sessions' }, '会话列表'), '。'));
   root.appendChild(list.el);
   await list.reload();
 
   function logDetail(l) {
     const pretty = s => { try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; } };
-    const rid2 = responseId(l), ext = isExtCaller(l), tags = logTags(l);
+    const rid2 = responseId(l), ext = isExtCaller(l), tags = logTags(l), auto = routeInfo(l);
     const bodySec = (title, text) => text ? [h('div', { class: 'kv-sec', style: 'display:flex;align-items:center;gap:10px' }, h('span', { style: 'flex:1' }, title), copyBtn(() => text)), h('pre', { class: 'code', tabindex: '0' }, pretty(text))] : null;
     openOverlay('drawer', { title: '调用详情', wide: true, body: [
       kvList([
@@ -2990,6 +3047,8 @@ async function pageLogs(root, params, alive) {
         ['尝试次数', (l.attempts || 0) + ' 次' + (l.fallback_from ? '，由 ' + l.fallback_from + ' 回退而来' : '')],
         ['缓存', isTrue(l.cache_hit) ? '命中' : '未命中'],
         rid2 ? ['响应 ID', h('span', { class: 'mono' }, rid2)] : null,
+        auto ? ['自动路由', [h('div', null, h('span', { class: 'mono' }, auto.auto), ' → ', h('span', { class: 'mono' }, auto.target)), h('div', { class: 'cell-sub' }, '依据：' + (ROUTE_VIA[auto.via] || auto.via || '—') + (auto.reason ? '（' + auto.reason + '）' : ''))]] : null,
+        l.session_id ? ['会话', [h('span', { class: 'mono' }, l.session_id), ' ', h('a', { href: '#/logs?session_id=' + encodeURIComponent(l.session_id) }, '查看该会话的全部调用')]] : null,
       ]),
       h('div', { class: 'kv-sec' }, '用量与费用'),
       kvList([['输入 tokens', fmtInt(l.prompt_tokens)], ['输出 tokens', fmtInt(l.completion_tokens)], ['缓存读取 tokens', fmtInt(l.cache_read_tokens)], ['合计 tokens', fmtInt(l.total_tokens)], ['费用', fmtCNY(l.cost, true)]]),
@@ -2998,7 +3057,7 @@ async function pageLogs(root, params, alive) {
         ext ? ['身份', [h('div', null, '企业身份（JWT / SSO），未使用 API 密钥'), h('div', { class: 'cell-sub mono' }, l.key_hash)]]
           : ['密钥', [!l.key_hash && l.key_alias === 'master' ? '主密钥' : l.key_alias || h('span', { class: 'muted' }, l.key_hash ? '未命名' : '未识别'), l.key_hash ? h('div', { class: 'cell-sub mono' }, l.key_hash) : null,
             !S.ta && /^[0-9a-f]{32,}$/.test(l.key_hash || '') ? h('button', { class: 'link', type: 'button', style: 'margin-left:-4px', onclick: () => keyDetail(l.key_hash, null, teams) }, '查看密钥（含已删除）') : null]],
-        ['团队', l.team_id ? teamName(teams, l.team_id) + '（' + l.team_id + '）' : ''], ['用户', l.user_id ? h('span', { class: 'mono' }, l.user_id) : ''], ['终端客户', l.end_user],
+        ['团队', l.team_id ? teamName(teams, l.team_id) + '（' + l.team_id + '）' : ''], l.project_id ? ['项目', h('a', { class: 'mono', href: '#/logs?project_id=' + encodeURIComponent(l.project_id) }, l.project_id)] : null, ['用户', l.user_id ? h('span', { class: 'mono' }, l.user_id) : ''], ['终端客户', l.end_user],
         ['来源 IP', h('span', { class: 'mono' }, l.client_ip)], ['User-Agent', l.user_agent], ['标签', tags.length ? tags.map(t => h('span', { class: 'chip wide', title: t }, t)) : ''], ['计费日', l.day]]),
       bodySec('请求内容', l.request_body), bodySec('响应内容', l.response_body),
       !l.request_body && !l.response_body ? h('p', { class: 'sub', style: 'margin-top:16px' }, '这条记录没有保存请求与响应内容。需要时可在配置文件中开启 store_prompts。') : null,
@@ -3148,6 +3207,451 @@ async function pageSystem(root, params, alive) {
     h('div', { class: 'panel-h' }, h('h2', null, '接入示例'), h('span', { class: 'sub' }, '把 sk-你的密钥 替换为在“API 密钥”页面创建的密钥'), h('span', { class: 'grow' }), seg, copyBtn(() => SNIPPETS[cur][1])),
     h('div', { class: 'panel-b' }, pre,
       h('p', { class: 'sub', style: 'margin-top:10px' }, '网关地址：', h('span', { class: 'mono' }, origin), '。兼容 OpenAI 接口（/v1/chat/completions、/v1/responses 等）与 Anthropic 接口（/v1/messages）。'))));
+}
+
+// ---------- 自动路由 ----------
+// 自动路由是虚拟模型：按请求内容选择真正提供服务的模型，权限、预算、限流、计费都按被选中的模型执行。
+const AR_KIND = { rules: '规则', complexity: '复杂度分级', semantic: '语义匹配' };
+const AR_TEMPLATES = {
+  rules: { default_model: '', context_window_fallbacks: [], rules: [{ name: 'long-context', min_prompt_tokens: 20000, model: '' }, { name: 'tools', has_tools: true, model: '' }, { name: 'code', keywords: ['代码', '报错'], model: '' }] },
+  complexity: { classifier_type: 'heuristic', tiers: { SIMPLE: '', MEDIUM: '', COMPLEX: '', REASONING: '' } },
+  semantic: { routes: [{ name: '', utterances: ['示例语句'], score_threshold: 0.6 }] },
+};
+function autoRouterPanel(routers, reload) {
+  const kindOf = m => (m.model_info.auto_router || {}).kind || '';
+  const summary = m => {
+    const a = m.model_info.auto_router || {};
+    if (a.kind === 'rules') return (a.rules || []).map(r => h('div', { class: 'cell-sub' }, h('span', { class: 'mono' }, r.name || '规则'), ' → ', h('span', { class: 'mono' }, r.model)));
+    if (a.kind === 'complexity') return Object.keys(a.tiers || {}).map(t => h('div', { class: 'cell-sub' }, t + ' → ', h('span', { class: 'mono' }, [].concat(a.tiers[t] || []).map(x => typeof x === 'string' ? x : JSON.stringify(x)).join('、'))));
+    if (a.kind === 'semantic') return (a.routes || []).map(r => h('div', { class: 'cell-sub' }, h('span', { class: 'mono' }, r.name), r.utterances != null ? '（' + (Array.isArray(r.utterances) ? r.utterances.length : r.utterances) + ' 条示例）' : ''));
+    return null;
+  };
+  async function del(m) {
+    if (!(await confirmDlg({ title: '删除自动路由', message: '确定删除自动路由“' + m.model_name + '”吗？', detail: '删除后以这个名称发起的请求将不再被路由。目标模型本身不受影响。', confirmText: '删除', danger: true }))) return;
+    try { await POST('/model/delete', { id: m.model_info.id }); toast('已删除自动路由'); reload(); } catch (e) { fail(e); }
+  }
+  return h('section', { class: 'panel' },
+    h('div', { class: 'panel-h' }, h('h2', null, '自动路由'), h('span', { class: 'sub' }, '虚拟模型：按请求内容选择目标模型；调用方必须同时有权访问自动路由和被选中的模型'), h('span', { class: 'grow' }),
+      S.canWrite ? h('button', { class: 'btn sm', type: 'button', onclick: () => autoRouterForm(null, reload) }, icon('plus'), '添加自动路由') : null),
+    routers.length ? buildTable([
+      { title: '名称', cell: m => [h('div', { class: 'cell-main mono' }, m.model_name), (m.model_info.tags || []).length ? h('div', { class: 'cell-sub' }, '标签：' + m.model_info.tags.join('、')) : null] },
+      { title: '方式', cell: m => badge(AR_KIND[kindOf(m)] || kindOf(m) || '—', 'plain accent') },
+      { title: '默认模型', cell: m => (m.model_info.auto_router || {}).default_model ? h('span', { class: 'mono' }, m.model_info.auto_router.default_model) : null },
+      { title: '路由', cell: summary },
+      { title: '辅助模型', cell: m => { const a = m.model_info.auto_router || {}; return [a.embedding_model ? h('div', { class: 'cell-sub' }, '向量：', h('span', { class: 'mono' }, a.embedding_model)) : null, a.classifier_model ? h('div', { class: 'cell-sub' }, '分类：', h('span', { class: 'mono' }, a.classifier_model)) : null, (a.context_window_fallbacks || []).length ? h('div', { class: 'cell-sub' }, '超长升级：', h('span', { class: 'mono' }, a.context_window_fallbacks.join('、'))) : null]; } },
+      { title: '操作', cls: 'actions', cell: m => m.model_info.source === 'db'
+        ? (S.canWrite ? [h('button', { class: 'link', type: 'button', onclick: () => autoRouterForm(m, reload) }, '编辑'), h('button', { class: 'link danger', type: 'button', onclick: () => del(m) }, '删除')] : h('span', { class: 'muted' }, '控制台添加'))
+        : h('span', { class: 'badge plain line', title: '由配置文件定义，只读。请修改配置文件后重载' }, '配置文件') },
+    ], routers) : stateBox('empty', '还没有自动路由', '添加后，应用以自动路由的名称作为 model 发起请求，网关按规则、复杂度或语义为每次请求选择目标模型。'));
+}
+async function autoRouterForm(m, onDone) {
+  const edit = !!m;
+  const lp = (m && m.litellm_params) || {};
+  const curKind = edit ? ((m.model_info.auto_router || {}).kind || 'rules') : 'rules';
+  let groups = [];
+  try { groups = await modelGroups(); } catch (e) { return fail(e); }
+  const parse = v => { if (v == null) return null; if (typeof v === 'string') { try { return JSON.parse(v); } catch (e) { return null; } } return v; };
+  const cfgOf = k => k === 'rules' ? parse(lp.auto_router_rules) : k === 'complexity' ? parse(lp.complexity_router_config) : parse(lp.auto_router_config);
+  const name = inp({ value: edit ? m.model_name : '', disabled: edit, maxlength: '128', placeholder: '应用调用时使用的模型名，如 smart' });
+  const kind = sel([['rules', '规则（按长度、图片、工具、关键词）'], ['complexity', '复杂度分级（本地打分）'], ['semantic', '语义匹配（需要向量模型）']], curKind, { disabled: edit });
+  const cfg = h('textarea', { class: 'in mono', rows: '14', spellcheck: 'false' });
+  const def = inp({ value: lp.auto_router_default_model || lp.complexity_router_default_model || '', placeholder: '没有命中或路由环节失败时使用的模型', list: 'dl-ar-models' });
+  const emb = inp({ value: lp.auto_router_embedding_model || '', placeholder: '类型为“向量”的模型名', list: 'dl-ar-models' });
+  const dl = h('datalist', { id: 'dl-ar-models' }, groups.map(g => h('option', { value: g })));
+  const defF = field('默认模型', h('div', null, def, dl), '规则方式的默认模型写在下方配置的 default_model 中'), embF = field('向量模型', emb, '提问的向量调用计入调用方消费');
+  let lastTpl = '';
+  const onKind = () => {
+    defF.hidden = kind.value === 'rules'; embF.hidden = kind.value !== 'semantic';
+    if (!edit && (cfg.value === '' || cfg.value === lastTpl)) { cfg.value = lastTpl = JSON.stringify(AR_TEMPLATES[kind.value], null, 2); }
+  };
+  cfg.value = edit ? JSON.stringify(cfgOf(curKind) || AR_TEMPLATES[curKind], null, 2) : '';
+  kind.addEventListener('change', onKind); onKind();
+  formDrawer({
+    title: edit ? '编辑自动路由' : '添加自动路由', saveText: edit ? '保存修改' : '添加自动路由', wide: true,
+    fields: [
+      field('名称', name, edit ? '创建后不可修改' : '应用把它作为 model 使用'), field('方式', kind),
+      defF, embF,
+      field('路由配置（JSON）', cfg, '目标模型必须是已配置的模型名；保存时由网关校验。可用模型：' + (groups.slice(0, 12).join('、') || '—'), true),
+    ],
+    onSubmit: async () => {
+      const n = name.value.trim();
+      if (!n) throw new Error('请填写名称');
+      let conf;
+      try { conf = JSON.parse(cfg.value); } catch (e) { throw new Error('路由配置不是合法的 JSON'); }
+      if (!conf || typeof conf !== 'object' || Array.isArray(conf)) throw new Error('路由配置必须是 JSON 对象');
+      const params = {};
+      if (kind.value === 'rules') { params.model = 'auto_router/rules'; params.auto_router_rules = conf; }
+      else if (kind.value === 'complexity') { params.model = 'auto_router/complexity_router'; params.complexity_router_config = conf; if (def.value.trim()) params.complexity_router_default_model = def.value.trim(); }
+      else {
+        if (!def.value.trim() || !emb.value.trim()) throw new Error('语义匹配需要填写默认模型和向量模型');
+        params.model = 'auto_router/' + n; params.auto_router_config = conf; params.auto_router_default_model = def.value.trim(); params.auto_router_embedding_model = emb.value.trim();
+      }
+      if (edit) await POST('/model/update', { id: m.model_info.id, model_name: n, litellm_params: params });
+      else await POST('/model/new', { model_name: n, litellm_params: params });
+      toast(edit ? '已保存自动路由' : '已添加自动路由');
+      if (onDone) onDone();
+    },
+  });
+}
+
+// ---------- 项目 ----------
+// 组织 → 团队 → 项目 → 密钥。项目隶属于一个团队，它的模型范围、预算和限流对项目下所有密钥合并生效。
+async function allProjects() { try { const l = await GET('/project/list', { team_id: S.ta ? S.ta.team : '' }); return Array.isArray(l) ? l : (l && l.data) || []; } catch (e) { if (e.auth) throw e; return []; } }
+function projectName(projects, id) { const p = (projects || []).find(x => x.project_id === id); return p && p.project_alias ? p.project_alias : id; }
+async function pageProjects(root, params, alive) {
+  if (S.ta && !S.ta.team) { location.replace('#/myteam'); return; }
+  const teams = await allTeams();
+  if (!alive()) return;
+  const canEdit = S.canWrite || !!S.ta;
+  let cache = null;
+  const teamSel = sel([['', '全部团队']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), S.ta ? S.ta.team : (params.team_id || ''), { disabled: !!S.ta });
+  const list = listView({
+    columns: [
+      { title: '项目', cell: p => [h('div', { class: 'cell-main' }, p.project_alias || h('span', { class: 'muted' }, '未命名'), p.blocked ? h('span', { class: 'badge bad', style: 'margin-left:6px' }, '已禁用') : null), h('div', { class: 'cell-sub mono' }, p.project_id)] },
+      { title: '团队', cell: p => teamName(teams, p.team_id) },
+      { title: '可用模型', cell: p => (p.models || []).includes('all-team-models') || !(p.models || []).length ? h('span', { class: 'muted' }, '继承团队') : modelsCell(p.models) },
+      { title: '已用 / 预算', cell: p => budgetCell(p.spend, p.max_budget == null ? null : p.max_budget, p.budget_duration) },
+      { title: '限流', cell: p => limitCell(p.rpm_limit, p.tpm_limit) },
+      { title: '操作', cls: 'actions', cell: p => [
+        h('button', { class: 'link', type: 'button', onclick: () => { location.hash = '#/keys?project_id=' + encodeURIComponent(p.project_id); } }, '密钥'),
+        h('button', { class: 'link', type: 'button', onclick: () => { location.hash = '#/logs?project_id=' + encodeURIComponent(p.project_id); } }, '调用日志'),
+        canEdit ? h('button', { class: 'link', type: 'button', onclick: () => projectForm(p, teams, reload) }, '编辑') : null,
+        canEdit ? h('button', { class: 'link', type: 'button', onclick: () => toggle(p) }, p.blocked ? '启用' : '禁用') : null,
+        canEdit ? h('button', { class: 'link danger', type: 'button', onclick: () => del(p) }, '删除') : null] },
+    ],
+    fetch: async (limit, offset) => {
+      if (!cache) cache = await GET('/project/list', { team_id: teamSel.value }).then(l => Array.isArray(l) ? l : (l && l.data) || []);
+      return { data: cache.slice(offset, offset + limit), total: cache.length };
+    },
+    onRow: p => projectDetail(p, teams),
+    emptyTitle: '还没有项目',
+    emptyDesc: '项目是团队之下的一层：为一个应用或一条业务线建立项目后，可以给它单独的模型范围、预算和限流，再在项目里签发密钥。',
+    emptyAction: () => canEdit && teams.length ? h('button', { class: 'btn primary', type: 'button', onclick: () => projectForm(null, teams, reload) }, '创建项目') : null,
+  });
+  const reload = () => { cache = null; return list.reset(); };
+  teamSel.addEventListener('change', reload);
+  root.appendChild(h('div', { class: 'toolbar' }, h('label', { class: 'f' }, h('span', null, '团队'), teamSel),
+    h('span', { class: 'sub' }, '项目的设置不能超出所属团队；项目内的密钥不能超出项目。'), h('span', { class: 'grow' }),
+    h('button', { class: 'btn', type: 'button', onclick: reload }, icon('refresh'), '刷新'),
+    canEdit && teams.length ? h('button', { class: 'btn primary', type: 'button', onclick: () => projectForm(null, teams, reload) }, icon('plus'), '创建项目') : null));
+  root.appendChild(list.el);
+  async function toggle(p) {
+    if (!p.blocked && !(await confirmDlg({ title: '禁用项目', message: '确定禁用项目“' + (p.project_alias || p.project_id) + '”吗？', detail: '禁用后项目下所有密钥的请求都会被拒绝，可以随时重新启用。', confirmText: '禁用', danger: true }))) return;
+    try { await POST('/project/update', { project_id: p.project_id, blocked: !p.blocked }); toast(p.blocked ? '已启用项目' : '已禁用项目'); reload(); } catch (e) { fail(e); }
+  }
+  async function del(p) {
+    if (!(await confirmDlg({ title: '删除项目', message: '确定删除项目“' + (p.project_alias || p.project_id) + '”吗？', detail: '项目下仍有密钥时不能删除：请先删除这些密钥，或在密钥上解除项目归属。历史调用日志会保留。', confirmText: '删除', danger: true }))) return;
+    try { await POST('/project/delete', { project_ids: [p.project_id] }); toast('已删除项目'); reload(); } catch (e) { fail(e); }
+  }
+  await list.reload();
+}
+async function projectDetail(p, teams) {
+  let info = p;
+  try { info = (await GET('/project/info', { project_id: p.project_id })) || p; } catch (e) { if (e.auth) return; }
+  openOverlay('drawer', { title: '项目详情', wide: true, body: [
+    kvList([
+      ['项目', [info.project_alias || h('span', { class: 'muted' }, '未命名'), h('div', { class: 'cell-sub mono' }, info.project_id)]],
+      ['说明', info.description],
+      ['状态', info.blocked ? badge('已禁用', 'bad') : badge('正常', 'ok')],
+      ['团队', teamName(teams, info.team_id) + '（' + info.team_id + '）'],
+      info.organization_id ? ['组织', h('span', { class: 'mono' }, info.organization_id)] : null,
+      ['可用模型', (info.models || []).includes('all-team-models') || !(info.models || []).length ? '继承团队的模型范围' : modelsCell(info.models)],
+      ['密钥数量', info.key_count == null ? '' : h('a', { href: '#/keys?project_id=' + encodeURIComponent(info.project_id) }, info.key_count + ' 把')],
+    ]),
+    h('div', { class: 'kv-sec' }, '预算与限流'),
+    kvList([
+      ['已用 / 预算', budgetCell(info.spend, info.max_budget == null ? null : info.max_budget, info.budget_duration)],
+      ['软预算', info.soft_budget == null ? '' : softBudgetCell(info.soft_budget, info.soft_budget_exceeded)],
+      ['下次重置', validTime(info.budget_reset_at) ? fmtTime(info.budget_reset_at) : ''],
+      ['累计消费', fmtCNY(info.total_spend)],
+      ['限流', limitCell(info.rpm_limit, info.tpm_limit)],
+      ['最大并发', info.max_parallel_requests ? String(info.max_parallel_requests) : ''],
+      ['多窗口预算', (info.budget_limits || []).length ? windowsTable(info.budget_limits) : ''],
+    ]),
+    h('p', { style: 'margin-top:14px' }, h('a', { href: '#/logs?project_id=' + encodeURIComponent(info.project_id) }, '查看这个项目的调用日志')),
+  ] });
+}
+async function projectForm(p, teams, onDone) {
+  const edit = !!p;
+  p = p || {};
+  let groups = [], agroups = [];
+  try { [groups, agroups] = await Promise.all([modelGroups(), S.ta ? [] : accessGroups()]); } catch (e) { return fail(e); }
+  const team = sel(teams.map(t => [t.team_id, t.team_alias ? t.team_alias + '（' + t.team_id + '）' : t.team_id]), p.team_id || (S.ta ? S.ta.team : (teams[0] || {}).team_id), { disabled: edit || !!S.ta });
+  const alias = inp({ value: p.project_alias || '', maxlength: '128', placeholder: '例如：客服机器人' });
+  const desc = inp({ value: p.description || '', maxlength: '500', placeholder: '可留空' });
+  const picker = modelPicker(groups, (p.models || []).filter(m => m !== 'all-team-models'), agroups);
+  const max = num({ value: p.max_budget == null ? '' : p.max_budget, step: 'any', placeholder: '留空表示不限' });
+  const soft = num({ value: p.soft_budget == null ? '' : p.soft_budget, step: 'any', placeholder: '留空表示不设' });
+  const bdur = budgetDurationSel(p.budget_duration);
+  const rpm = num({ value: p.rpm_limit || '', step: '1', placeholder: '不限' }), tpm = num({ value: p.tpm_limit || '', step: '1', placeholder: '不限' });
+  const par = num({ value: p.max_parallel_requests || '', step: '1', placeholder: '不限' });
+  const windows = budgetWindowsEditor(p.budget_limits);
+  formDrawer({
+    title: edit ? '编辑项目' : '创建项目', saveText: edit ? '保存修改' : '创建项目', wide: true,
+    fields: [
+      h('h3', null, '归属'),
+      field('团队', team, edit ? '项目创建后不在这里更换团队' : '项目隶属于一个团队'), field('项目名称', alias),
+      field('说明', desc, null, true),
+      h('h3', null, '可用模型'),
+      field('模型范围', picker.el, '不勾选表示继承团队的模型范围；勾选的模型必须在团队的范围之内', true),
+      h('h3', null, '预算与限流'),
+      field('预算上限（¥）', max, '项目下所有密钥共享；不能超过团队预算'), field('预算周期', bdur, edit ? '修改周期会重新开始计算重置时间' : null),
+      field('软预算（¥）', soft, '仅用于告警：超过后不会拦截请求'), field('最大并发请求', par),
+      field('每分钟请求数 RPM', rpm), field('每分钟 Token 数 TPM', tpm),
+      field('多窗口预算', windows.el, '多个周期的预算同时生效，与上面的预算上限叠加', true),
+    ],
+    onSubmit: async () => {
+      const models = picker.get();
+      const next = { project_alias: alias.value.trim(), description: desc.value.trim(), models: models.length ? models : ['all-team-models'],
+        max_budget: numVal(max), soft_budget: numVal(soft), budget_duration: bdur.value, rpm_limit: numVal(rpm) || 0, tpm_limit: numVal(tpm) || 0,
+        max_parallel_requests: numVal(par) || 0, budget_limits: windows.get() };
+      if (edit) {
+        const body = changed(next, { project_alias: p.project_alias || '', description: p.description || '', models: (p.models || []).length ? p.models : ['all-team-models'],
+          max_budget: p.max_budget == null ? null : p.max_budget, soft_budget: p.soft_budget == null ? null : p.soft_budget, budget_duration: p.budget_duration || '',
+          rpm_limit: p.rpm_limit || 0, tpm_limit: p.tpm_limit || 0, max_parallel_requests: p.max_parallel_requests || 0, budget_limits: windowsCfg(p.budget_limits) });
+        if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
+        body.project_id = p.project_id;
+        await POST('/project/update', body);
+        toast('已保存项目');
+      } else {
+        if (!team.value) throw new Error('请选择团队');
+        const body = { team_id: team.value };
+        for (const f in next) { const v = next[f]; if (v === '' || v === 0 || v === null || (Array.isArray(v) && !v.length)) continue; body[f] = v; }
+        await POST('/project/new', body);
+        toast('已创建项目');
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+
+// ---------- 会话 ----------
+// 会话 ID 取自请求（X-Stllm-Session-Id / X-Litellm-Session-Id 头、metadata.session_id、Claude Code 的会话标记等），
+// 网关不会自行生成；这里按会话汇总调用，点开可查看该会话的全部请求。
+async function pageSessions(root, params, alive) {
+  if (S.ta && !S.ta.team) { location.replace('#/myteam'); return; }
+  const rangeSel = sel([['24h', '近 24 小时'], ['7d', '近 7 天'], ['30d', '近 30 天']], '7d');
+  const since = () => new Date(Date.now() - ({ '24h': 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 })[rangeSel.value]).toISOString();
+  const open = s => { location.hash = '#/logs?session_id=' + encodeURIComponent(s.session_id); };
+  const list = listView({
+    pageSize: 50,
+    columns: [
+      { title: '会话 ID', cls: 'clip', cell: s => h('span', { class: 'mono', title: s.session_id }, s.session_id) },
+      { title: '请求数', cls: 'r num', cell: s => fmtInt(s.requests) },
+      { title: '失败', cls: 'r num', cell: s => s.failures ? h('span', { style: 'color:var(--bad)' }, fmtInt(s.failures)) : '0' },
+      { title: 'Tokens', cls: 'r num', cell: s => fmtInt(s.total_tokens) },
+      { title: '费用', cls: 'r num', cell: s => h('span', { class: 'nowrap' }, fmtCNY(s.cost, true)) },
+      { title: '开始', cell: s => h('span', { class: 'num nowrap' }, fmtTime(s.first_start_time)) },
+      { title: '最近一次请求', cell: s => h('span', { class: 'num nowrap' }, fmtTime(s.last_start_time)) },
+      { title: '操作', cls: 'actions', cell: s => h('button', { class: 'link', type: 'button', onclick: () => open(s) }, '查看调用') },
+    ],
+    fetch: (limit, offset) => GET('/spend/sessions', { start_date: since(), team_id: S.ta ? S.ta.team : '', limit, offset }),
+    onRow: open,
+    emptyTitle: '所选时间范围内没有带会话 ID 的调用',
+    emptyDesc: '调用方通过 X-Stllm-Session-Id（或 X-Litellm-Session-Id）请求头、请求体的 metadata.session_id 标明会话；Claude Code 等客户端自带的会话标记会被自动识别。',
+  });
+  rangeSel.addEventListener('change', () => list.reset());
+  root.appendChild(h('div', { class: 'toolbar' }, h('label', { class: 'f' }, h('span', null, '时间范围'), rangeSel),
+    h('span', { class: 'sub' }, '同一会话（一次对话或一次智能体任务）的调用汇总在一行。'), h('span', { class: 'grow' }),
+    h('button', { class: 'btn', type: 'button', onclick: () => list.reload() }, icon('refresh'), '刷新')));
+  root.appendChild(list.el);
+  await list.reload();
+}
+
+// ---------- 路由设置（运行时） ----------
+const RS_SOURCE = { config: ['配置文件', 'line'], db: ['运行时设置', 'accent'], 'default': ['默认值', ''] };
+const FB_TYPES = [['general', 'fallbacks', '通用回退', '模型组重试耗尽后改用的模型'],
+  ['context_window', 'context_window_fallbacks', '上下文超长回退', '上游报告上下文超长时改用的模型'],
+  ['content_policy', 'content_policy_fallbacks', '内容策略回退', '上游内容策略拒绝时改用的模型']];
+async function pageRouting(root, params, alive) {
+  mount(root, h('div', { class: 'panel' }, stateBox('loading', '正在加载路由设置…')));
+  let rs, queue, groups;
+  try {
+    [rs, queue, groups] = await Promise.all([GET('/router/settings'), GET('/queue/status').catch(e => { if (e.auth) throw e; return null; }), modelGroups()]);
+  } catch (e) { if (e.auth || !alive()) return; mount(root, h('div', { class: 'panel' }, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: route }, '重试')))); return; }
+  if (!alive()) return;
+  clear(root);
+  if (!S.canWrite) root.appendChild(h('div', { class: 'readonly-note' }, '当前为只读身份：可以查看全部数据，但不能创建、修改或删除。'));
+  const values = rs.current_values || {}, source = rs.source || {};
+  const srcBadge = name => { const s = RS_SOURCE[source[name]] || [source[name] || '—', '']; return h('span', { class: 'badge plain ' + s[1] }, s[0]); };
+  const owned = name => source[name] === 'config';
+  const scalar = (rs.fields || []).filter(f => !/fallbacks$/.test(f.field_name));
+  const showVal = f => {
+    const v = values[f.field_name];
+    if (f.field_name === 'routing_strategy') return (rs.routing_strategy_descriptions || {})[v] ? v + '（' + rs.routing_strategy_descriptions[v] + '）' : String(v);
+    if (f.field_name === 'cooldown_time' || f.field_name === 'retry_after') return v + ' 秒';
+    return String(v);
+  };
+  root.appendChild(h('section', { class: 'panel' },
+    h('div', { class: 'panel-h' }, h('h2', null, '路由参数'), h('span', { class: 'sub' }, '写在配置文件 router 段里的项由配置文件决定，不能在这里修改；其余项可在运行时调整，保存后立即在本副本生效，其他副本在 10 秒内同步')),
+    buildTable([
+      { title: '参数', cell: f => [h('div', { class: 'cell-main mono' }, f.field_name), h('div', { class: 'cell-sub' }, f.field_description || '')] },
+      { title: '当前值', cell: f => h('span', { class: 'num' }, showVal(f)) },
+      { title: '来源', cell: f => srcBadge(f.field_name) },
+      { title: '操作', cls: 'actions', cell: f => !S.canWrite ? null : owned(f.field_name)
+        ? h('span', { class: 'muted', title: '该项写在配置文件中，请修改配置文件后重载' }, '由配置文件管理')
+        : [h('button', { class: 'link', type: 'button', onclick: () => settingForm(f) }, '修改'),
+          source[f.field_name] === 'db' ? h('button', { class: 'link danger', type: 'button', onclick: () => resetSetting(f) }, '恢复默认') : null] },
+    ], scalar)));
+
+  FB_TYPES.forEach(([typ, key, title, desc]) => {
+    const rules = (values[key] || []).map(r => { const m = Object.keys(r)[0]; return { model: m, targets: r[m] || [] }; });
+    const locked = owned(key);
+    root.appendChild(h('section', { class: 'panel' },
+      h('div', { class: 'panel-h' }, h('h2', null, title), h('span', { class: 'sub' }, desc), srcBadge(key), h('span', { class: 'grow' }),
+        S.canWrite && !locked ? h('button', { class: 'btn sm', type: 'button', onclick: () => fallbackForm(typ, title, null) }, icon('plus'), '添加规则') : null),
+      rules.length ? buildTable([
+        { title: '模型', cell: r => h('span', { class: 'mono' }, r.model) },
+        { title: '回退顺序', cell: r => r.targets.map((x, i) => [i ? h('span', { class: 'muted' }, ' 然后 ') : null, h('span', { class: 'chip' }, x)]) },
+        { title: '操作', cls: 'actions', cell: r => !S.canWrite ? null : locked ? h('span', { class: 'muted', title: '该类回退写在配置文件中，请修改配置文件后重载' }, '由配置文件管理')
+          : [h('button', { class: 'link', type: 'button', onclick: () => fallbackForm(typ, title, r) }, '修改'), h('button', { class: 'link danger', type: 'button', onclick: () => delFallback(typ, r) }, '删除')] },
+      ], rules) : stateBox('empty', '没有' + title + '规则', locked ? '该类回退由配置文件管理。' : null)));
+  });
+  const df = values.default_fallbacks || [];
+  root.appendChild(h('section', { class: 'panel' },
+    h('div', { class: 'panel-h' }, h('h2', null, '默认回退'), h('span', { class: 'sub' }, '没有单独规则的模型使用'), srcBadge('default_fallbacks'), h('span', { class: 'grow' }),
+      S.canWrite && !owned('default_fallbacks') ? h('button', { class: 'btn sm', type: 'button', onclick: defaultFallbackForm }, '修改') : null),
+    h('div', { class: 'panel-b' }, df.length ? df.map((x, i) => [i ? h('span', { class: 'muted' }, ' 然后 ') : null, h('span', { class: 'chip' }, x)]) : h('span', { class: 'muted' }, '未设置'))));
+
+  if (queue) {
+    const gq = Object.keys(queue.groups || {}).sort();
+    root.appendChild(h('section', { class: 'panel' },
+      h('div', { class: 'panel-h' }, h('h2', null, '请求队列'), h('span', { class: 'sub' }, '经 /queue/chat/completions 发起的请求在模型没有可用容量时排队等待，priority 越小越优先（0–255，默认 128）'), h('span', { class: 'grow' }),
+        h('button', { class: 'btn sm', type: 'button', onclick: route }, icon('refresh'), '刷新')),
+      h('div', { class: 'panel-b' }, kvList([
+        ['当前排队', h('span', { class: 'num' }, fmtInt(queue.waiting) + ' / ' + fmtInt(queue.max_size))],
+        ['按模型', gq.length ? gq.map(g => h('span', { class: 'chip', title: g }, g + '：' + queue.groups[g])) : ''],
+        ['最长等待', (queue.max_wait_seconds || 0) + ' 秒'],
+        ['累计', '入队 ' + fmtInt(queue.enqueued_total) + '，排队后送达 ' + fmtInt(queue.served_total) + '，等待超时 ' + fmtInt(queue.timed_out_total) + '，队列已满被拒 ' + fmtInt(queue.rejected_total)],
+      ]), h('p', { class: 'sub', style: 'margin-top:10px' }, '队列在每个网关副本内各自维护；上限在配置文件 queue 段设置。'))));
+  }
+
+  function settingForm(f) {
+    const name = f.field_name, cur = values[name];
+    let ctl;
+    if (name === 'routing_strategy') ctl = sel((f.options || []).map(o => [o, o + '（' + ((rs.routing_strategy_descriptions || {})[o] || '') + '）']), cur);
+    else ctl = num({ value: cur == null ? '' : cur, step: name === 'cooldown_time' ? 'any' : '1', required: true });
+    formDrawer({
+      title: '修改 ' + name, saveText: '保存',
+      fields: [field(f.field_description || name, ctl, '默认值：' + (f.field_default == null ? '—' : f.field_default) + '。保存后立即生效。', true)],
+      onSubmit: async () => {
+        const v = name === 'routing_strategy' ? ctl.value : numVal(ctl);
+        if (v === null || (typeof v === 'number' && isNaN(v))) throw new Error('请填写取值');
+        await POST('/config/update', { router_settings: { [name]: v } });
+        toast('已保存 ' + name); route();
+      },
+    });
+  }
+  async function resetSetting(f) {
+    if (!(await confirmDlg({ title: '恢复默认', message: '确定移除 ' + f.field_name + ' 的运行时设置吗？', detail: '移除后使用默认值 ' + (f.field_default == null ? '' : f.field_default) + '。', confirmText: '恢复默认' }))) return;
+    try { await POST('/config/update', { router_settings: { [f.field_name]: null } }); toast('已恢复默认'); route(); } catch (e) { fail(e); }
+  }
+  function fallbackForm(typ, title, rule) {
+    const model = sel([['', '请选择模型']].concat(groups.map(g => [g, g])), rule ? rule.model : '', { disabled: !!rule });
+    if (rule && !groups.includes(rule.model)) { model.appendChild(h('option', { value: rule.model }, rule.model)); model.value = rule.model; }
+    const targets = inp({ value: rule ? rule.targets.join(', ') : '', placeholder: '按顺序填写模型名，用逗号分隔', list: 'dl-fb-' + typ });
+    const dl = h('datalist', { id: 'dl-fb-' + typ }, groups.map(g => h('option', { value: g })));
+    formDrawer({
+      title: (rule ? '修改' : '添加') + title + '规则', saveText: '保存',
+      fields: [field('模型', model, rule ? '如需改为其他模型，请删除后重新添加' : null, true), field('回退顺序', h('div', null, targets, dl), '依次尝试；必须是已配置的模型，且不能包含模型自身', true)],
+      onSubmit: async () => {
+        const list = listVal(targets);
+        if (!model.value) throw new Error('请选择模型');
+        if (!list.length) throw new Error('请至少填写一个回退模型');
+        await POST('/fallback', { model: model.value, fallback_models: list, fallback_type: typ });
+        toast('已保存回退规则'); route();
+      },
+    });
+  }
+  async function delFallback(typ, r) {
+    if (!(await confirmDlg({ title: '删除回退规则', message: '确定删除模型“' + r.model + '”的回退规则吗？', confirmText: '删除', danger: true }))) return;
+    try { await api('DELETE', '/fallback/' + r.model.split('/').map(encodeURIComponent).join('/') + '?fallback_type=' + typ); toast('已删除回退规则'); route(); } catch (e) { fail(e); }
+  }
+  function defaultFallbackForm() {
+    const targets = inp({ value: df.join(', '), placeholder: '按顺序填写模型名，用逗号分隔；留空表示不设' });
+    formDrawer({
+      title: '修改默认回退', saveText: '保存',
+      fields: [field('默认回退顺序', targets, '没有单独回退规则的模型在重试耗尽后依次尝试这些模型', true)],
+      onSubmit: async () => {
+        const list = listVal(targets);
+        await POST('/config/update', { router_settings: { default_fallbacks: list.length ? list : null } });
+        toast('已保存默认回退'); route();
+      },
+    });
+  }
+}
+
+// ---------- 凭据 ----------
+// 可复用的厂商凭据：模型通过名称引用，轮换密钥时只需修改一处。密钥只能写入，任何接口都不会返回。
+async function pageCredentials(root) {
+  let cache = null;
+  const list = listView({
+    columns: [
+      { title: '凭据名称', cell: c => [h('div', { class: 'cell-main mono' }, c.credential_name), (c.credential_info || {}).description ? h('div', { class: 'cell-sub' }, String(c.credential_info.description)) : null] },
+      { title: '接口地址', cls: 'clip', cell: c => (c.credential_values || {}).api_base ? h('span', { class: 'mono', title: c.credential_values.api_base }, c.credential_values.api_base) : null },
+      { title: '密钥', cell: c => (c.secret_fields || []).includes('api_key') ? badge('已设置（不可查看）', 'plain') : badge('未设置', 'bad') },
+      { title: '引用的模型', cell: c => (c.used_by || []).length ? c.used_by.slice(0, 4).map(m => h('span', { class: 'chip', title: m }, m)).concat(c.used_by.length > 4 ? [h('span', { class: 'muted', title: c.used_by.join('\n') }, '+' + (c.used_by.length - 4))] : []) : null },
+      { title: '更新时间', cell: c => [h('span', { class: 'num nowrap' }, fmtTime(c.updated_at)), c.updated_by ? h('div', { class: 'cell-sub' }, c.updated_by) : null] },
+      { title: '操作', cls: 'actions', cell: c => S.canWrite ? [
+        h('button', { class: 'link', type: 'button', onclick: () => credentialForm(c, reload) }, '修改 / 轮换'),
+        h('button', { class: 'link danger', type: 'button', onclick: () => del(c) }, '删除')] : null },
+    ],
+    fetch: async (limit, offset) => {
+      if (!cache) { const l = await GET('/credentials'); cache = (l && l.credentials) || []; }
+      return { data: cache.slice(offset, offset + limit), total: cache.length };
+    },
+    emptyTitle: '还没有凭据',
+    emptyDesc: '把厂商密钥保存为凭据后，多个模型可以引用同一份凭据；轮换密钥时只需在这里修改一次。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => credentialForm(null, reload) }, '创建凭据') : null,
+  });
+  const reload = () => { cache = null; return list.reload(); };
+  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '凭据在数据库中加密保存，创建后任何接口和页面都不会再显示密钥内容。模型在“模型”页面通过凭据名称引用。'), h('span', { class: 'grow' }),
+    h('button', { class: 'btn', type: 'button', onclick: reload }, icon('refresh'), '刷新'),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => credentialForm(null, reload) }, icon('plus'), '创建凭据') : null));
+  root.appendChild(list.el);
+  async function del(c) {
+    if ((c.used_by || []).length) { toast('凭据仍被模型引用，不能删除：' + c.used_by.join('、'), true); return; }
+    if (!(await confirmDlg({ title: '删除凭据', message: '确定删除凭据“' + c.credential_name + '”吗？', detail: '删除后不可恢复。', confirmText: '删除', danger: true }))) return;
+    try { await api('DELETE', '/credentials/' + encodeURIComponent(c.credential_name)); toast('已删除凭据'); reload(); } catch (e) { fail(e); }
+  }
+  await list.reload();
+}
+function credentialForm(c, onDone) {
+  const edit = !!c;
+  c = c || {};
+  const vals = c.credential_values || {};
+  const name = inp({ value: c.credential_name || '', disabled: edit, maxlength: '64', placeholder: '如 azure-prod、dashscope-main' });
+  const desc = inp({ value: (c.credential_info || {}).description || '', maxlength: '200', placeholder: '可留空' });
+  const key = inp({ type: 'password', autocomplete: 'new-password', placeholder: edit ? '留空表示不修改' : '厂商 API 密钥' });
+  const base = inp({ value: vals.api_base || '', placeholder: '可留空，使用模型或厂商预置的地址' });
+  const ver = inp({ value: vals.api_version || '', placeholder: '仅 Azure 需要，可留空' });
+  formDrawer({
+    title: edit ? '修改凭据' : '创建凭据', saveText: edit ? '保存修改' : '创建凭据',
+    fields: [
+      field('凭据名称', name, edit ? '创建后不可修改' : '字母、数字和 _ . -，模型通过这个名称引用', true),
+      field('说明', desc, null, true),
+      field('API 密钥', key, edit ? '填写新密钥即完成轮换，所有引用这份凭据的模型随即使用新密钥' : '保存后不会再显示', true),
+      field('接口地址（api_base）', base, null, true), field('API 版本（api_version）', ver, null, true),
+    ],
+    onSubmit: async () => {
+      const values = {};
+      if (key.value) values.api_key = key.value;
+      if (base.value.trim() !== (vals.api_base || '')) values.api_base = base.value.trim();
+      if (ver.value.trim() !== (vals.api_version || '')) values.api_version = ver.value.trim();
+      const info = desc.value.trim() ? { description: desc.value.trim() } : {};
+      if (edit) {
+        await api('PATCH', '/credentials/' + encodeURIComponent(c.credential_name), { credential_values: values, credential_info: info });
+        toast(values.api_key ? '已轮换密钥' : '已保存凭据');
+      } else {
+        const n = name.value.trim();
+        if (!n) throw new Error('请填写凭据名称');
+        if (!values.api_key) throw new Error('请填写 API 密钥');
+        await POST('/credentials', { credential_name: n, credential_values: values, credential_info: info });
+        toast('已创建凭据');
+      }
+      if (onDone) onDone();
+    },
+  });
 }
 
 // ---------- boot ----------
