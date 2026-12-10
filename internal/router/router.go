@@ -97,6 +97,25 @@ type Request struct {
 	// classes (take precedence over the configured ones).
 	ContextWindowFallbacks []string
 	ContentPolicyFallbacks []string
+	// Strategy overrides the configured routing strategy for this request ("" or an unknown name = configured).
+	Strategy string
+}
+
+// strategyOf maps a routing_strategy name to its constant; ok is false for unknown names.
+func strategyOf(name string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "simple-shuffle":
+		return strategyShuffle, true
+	case "least-busy":
+		return strategyLeastBusy, true
+	case "latency-based-routing":
+		return strategyLatency, true
+	case "usage-based-routing", "usage-based-routing-v2":
+		return strategyUsage, true
+	case "cost-based-routing":
+		return strategyCost, true
+	}
+	return 0, false
 }
 
 // MaxRequestRetries bounds a per-request NumRetries: a caller must not be able to multiply upstream load

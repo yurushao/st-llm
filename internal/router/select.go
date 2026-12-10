@@ -50,7 +50,7 @@ func (r *Router) pick(snap *snapshot, g *group, req *Request, tried []*state) (*
 	scan:
 		for _, e := range g.entries {
 			d, st := e.dep, e.st
-			if !modeMatches(d, req.Mode) {
+			if d.Blocked || !modeMatches(d, req.Mode) {
 				continue
 			}
 			if req.Filter != nil && !req.Filter(d) {
@@ -88,7 +88,13 @@ func (r *Router) pick(snap *snapshot, g *group, req *Request, tried []*state) (*
 		cands = preferUntried(cands, tried)
 		cands = lowestTier(cands)
 		cands = dropBackups(cands)
-		e := r.choose(snap.cfg.strategy, cands)
+		strategy := snap.cfg.strategy
+		if req.Strategy != "" {
+			if s, ok := strategyOf(req.Strategy); ok {
+				strategy = s
+			}
+		}
+		e := r.choose(strategy, cands)
 		if acquire(e, est) {
 			return e, minute, nd
 		}
