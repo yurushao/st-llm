@@ -11,3 +11,4 @@ config.yaml
 !conformance/config.yaml
 conformance/.venv/
 conformance/results/
+.env.*
