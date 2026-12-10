@@ -42,6 +42,9 @@ type Options struct {
 	UserAgent           string        // default "stllm/1.0"
 	// GuardControl, when set, is installed as the dialer Control hook for deployments with Guarded=true.
 	GuardControl func(network, address string, c syscall.RawConn) error
+	// Propagate, when set, may add trace-context headers (W3C traceparent / tracestate) to an outgoing
+	// request from its context. It runs after every other header is in place.
+	Propagate func(ctx context.Context, h http.Header)
 }
 
 // Client sends requests to upstream deployments. It is safe for concurrent use.
@@ -49,6 +52,7 @@ type Client struct {
 	opts       Options
 	transports sync.Map // transportKey -> *http.Transport
 	mu         sync.Mutex
+	gcp        gcpTokens // Vertex AI access tokens (gcpauth.go)
 }
 
 type transportKey struct {
@@ -111,6 +115,10 @@ type Call struct {
 	// RawBody returns the 2xx response body unread as Response.Raw (file downloads): no size cap, no buffering.
 	// Deployment.Timeout then only bounds the time to response headers.
 	RawBody bool
+
+	// native is set by the native cloud adapters (native.go) on the calls they issue themselves: it replaces
+	// the URL, authenticates the request and selects the error classifier and stream framing.
+	native *nativeCall
 }
 
 // Response is a successful (2xx) upstream response.
@@ -194,8 +202,14 @@ func (c *Client) Do(ctx context.Context, dep *core.Deployment, call Call) (*Resp
 	if model == "" {
 		model = dep.UpstreamModel
 	}
-	target, err := URL(dep, call.Endpoint, model)
-	if err != nil {
+	if call.native == nil && isNative(dep) { // Gemini / Vertex AI / Bedrock: translated and sent by native.go
+		return c.doNative(ctx, dep, call, model)
+	}
+	var target string
+	var err error
+	if call.native != nil {
+		target = call.native.url
+	} else if target, err = URL(dep, call.Endpoint, model); err != nil {
 		return nil, err
 	}
 	if call.Path != "" || call.Query != "" {
@@ -238,8 +252,17 @@ func (c *Client) Do(ctx context.Context, dep *core.Deployment, call Call) (*Resp
 		req.GetBody = nil
 	}
 	c.buildHeader(req, dep, call)
+	if c.opts.Propagate != nil {
+		c.opts.Propagate(ctx, req.Header)
+	}
 	if reqBody == nil {
 		req.Header.Del("Content-Type")
+	}
+	if call.native != nil { // provider authentication (API key header, OAuth token, SigV4): last, it may sign headers
+		if perr := call.native.prepare(ctx, req); perr != nil {
+			cancel()
+			return nil, perr
+		}
 	}
 
 	// dep.Timeout: total deadline for non-stream calls, time-to-headers for stream calls.
@@ -276,6 +299,9 @@ func (c *Client) Do(ctx context.Context, dep *core.Deployment, call Call) (*Resp
 			return nil, ctxError(dep.Provider, e)
 		}
 		ce := ClassifyError(dep.Provider, resp.StatusCode, resp.Header, body)
+		if call.native != nil {
+			ce = call.native.classify(ce, resp.StatusCode, resp.Header, body)
+		}
 		ce.Message = redact(ce.Message, dep.APIKey)
 		return nil, ce
 	}
@@ -315,6 +341,10 @@ func (c *Client) Do(ctx context.Context, dep *core.Deployment, call Call) (*Resp
 				cancel()
 				return nil, transportError(ctx, dep, false, zerr, phaseBody)
 			}
+		}
+		if call.native != nil && call.native.stream != nil { // AWS event-stream framing instead of SSE
+			out.Stream = call.native.stream(body, dep.StreamIdle, cancel, ctx)
+			return out, nil
 		}
 		out.Stream = newSSEStream(body, dep.StreamIdle, cancel, ctx, dep.Provider, dep.APIKey)
 		return out, nil
