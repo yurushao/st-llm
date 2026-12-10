@@ -389,7 +389,7 @@ func buildDeltas(logs []core.SpendLog) []core.SpendDelta {
 		if l.Cost > 0 {
 			deltas = append(deltas, core.SpendDelta{
 				RequestID: l.RequestID, KeyHash: l.KeyHash, TeamID: l.TeamID, UserID: l.UserID, EndUser: l.EndUser,
-				CreateEndUser: l.AutoCreateEndUser, SkipUserSpend: l.SkipUserSpend,
+				CreateEndUser: l.AutoCreateEndUser, SkipUserSpend: l.SkipUserSpend, Charges: l.Charges,
 				Cost: l.Cost, At: l.EndTime,
 			})
 		}

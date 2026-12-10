@@ -1,10 +1,14 @@
 package observe
 
 import (
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -40,9 +44,7 @@ func (l *labelLimiter) get(v, empty string) string {
 	if v == "" {
 		return empty
 	}
-	if len(v) > maxLabelLen {
-		v = v[:maxLabelLen]
-	}
+	v = safeLabel(v)
 	if _, ok := l.seen.Load(v); ok {
 		return v
 	}
@@ -53,6 +55,55 @@ func (l *labelLimiter) get(v, empty string) string {
 		l.n.Add(1)
 	}
 	return v
+}
+
+// safeLabel makes a caller- or admin-controlled string usable as a label value: valid UTF-8 (the Prometheus
+// client panics on anything else), no control characters or Unicode line separators, at most maxLabelLen
+// bytes, cut on a rune boundary. Clean values are returned as they are, without allocating.
+func safeLabel(v string) string {
+	clean := len(v) <= maxLabelLen
+	if clean {
+		for i := 0; i < len(v); i++ {
+			if c := v[i]; c < 0x20 || c >= 0x7f {
+				clean = false
+				break
+			}
+		}
+	}
+	if clean {
+		return v
+	}
+	dirty := false
+	for i, r := range v {
+		_, size := utf8.DecodeRuneInString(v[i:])
+		if (r == utf8.RuneError && size <= 1) || unsafeLabelRune(r) {
+			dirty = true
+			break
+		}
+	}
+	if !dirty && len(v) <= maxLabelLen {
+		return v
+	}
+	var b strings.Builder
+	b.Grow(maxLabelLen)
+	for i, r := range v {
+		_, size := utf8.DecodeRuneInString(v[i:])
+		switch {
+		case r == utf8.RuneError && size <= 1:
+			r = utf8.RuneError
+		case unsafeLabelRune(r):
+			r = ' '
+		}
+		if b.Len()+utf8.RuneLen(r) > maxLabelLen {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func unsafeLabelRune(r rune) bool {
+	return r < 0x20 || r == 0x7f || r == 0x2028 || r == 0x2029
 }
 
 // Metrics owns a private Prometheus registry with the gateway series plus Go/process collectors.
@@ -77,10 +128,29 @@ type Metrics struct {
 	alerts        *prometheus.CounterVec
 
 	models, providers, teams, guardrails, deployments, channels *labelLimiter
+
+	// lite holds the opt-in LiteLLM-compatible per-key families; nil when logging.metrics_per_key is off.
+	lite *liteMetrics
 }
 
-// NewMetrics builds the registry and registers every series.
-func NewMetrics() *Metrics {
+// DefaultMetricsMaxSeries is the default cap on distinct label sets per LiteLLM-compatible family.
+const DefaultMetricsMaxSeries = 2000
+
+// MetricsOptions are the startup settings of the registry (logging.metrics_per_key / metrics_max_series).
+type MetricsOptions struct {
+	// PerKey additionally exports the LiteLLM-compatible litellm_* families, which carry one series per
+	// virtual key / team / user / model. Off by default: per-key series are unbounded by nature.
+	PerKey bool
+	// MaxSeries caps the distinct label sets of each litellm_* family; <= 0 means DefaultMetricsMaxSeries.
+	MaxSeries int
+}
+
+// NewMetrics builds the registry with the default options (bounded stllm_* families only).
+func NewMetrics() *Metrics { return NewMetricsWith(MetricsOptions{}) }
+
+// NewMetricsWith builds the registry and registers every series. The options are fixed for the lifetime of
+// the registry: changing them needs a restart.
+func NewMetricsWith(opts MetricsOptions) *Metrics {
 	m := &Metrics{
 		reg: prometheus.NewRegistry(),
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -143,8 +213,15 @@ func NewMetrics() *Metrics {
 		m.requests, m.tokens, m.spend, m.latency, m.ttft, m.cacheHitReqs, m.inFlight, m.rateLimited, m.guardrail,
 		m.cacheLookups, m.upstream, m.upstreamLat, m.deployHealthy, m.recorder, m.alerts,
 	)
+	if opts.PerKey {
+		m.lite = newLiteMetrics(m.reg, opts.MaxSeries)
+	}
 	return m
 }
+
+// PerKeyEnabled reports whether the LiteLLM-compatible per-key families are exported. Callers can use it to
+// skip gathering the arguments of SetBudget.
+func (m *Metrics) PerKeyEnabled() bool { return m != nil && m.lite != nil }
 
 // Registry exposes the underlying registry (for tests and extra collectors).
 func (m *Metrics) Registry() *prometheus.Registry { return m.reg }
@@ -211,6 +288,9 @@ func (m *Metrics) ObserveRequest(l *core.SpendLog) {
 	}
 	if l.CacheHit {
 		m.cacheHitReqs.WithLabelValues(model).Inc()
+	}
+	if m.lite != nil {
+		m.lite.observe(l)
 	}
 }
 
@@ -305,4 +385,413 @@ func (m *Metrics) AlertEvent(channel string, ok bool) {
 		result = "ok"
 	}
 	m.alerts.WithLabelValues(m.channels.get(channel, labelUnknown), result).Inc()
+}
+
+// ---- LiteLLM-compatible per-key families (opt-in: logging.metrics_per_key) ----
+//
+// Family names, types and label sets mirror LiteLLM's Prometheus integration with its default settings
+// (litellm/types/integrations/prometheus.py: PrometheusMetricLabels + the org_id/org_alias labels that
+// get_labels appends), so dashboards built on LiteLLM keep working. Values:
+//
+//   - an absent value is "None" on the request families (LiteLLM hands Python None to the client, which
+//     renders it as the string "None") and "" for the alias labels of the budget gauges (LiteLLM: `alias or ""`);
+//   - hashed_api_key = SpendLog.KeyHash, api_key_alias = KeyAlias, team = TeamID, user = UserID,
+//     model = UpstreamModel, requested_model = ModelGroup, model_id = DeploymentID, api_provider = Provider;
+//   - end_user, client_ip and user_agent are always "None": LiteLLM keeps end_user off Prometheus by default
+//     for cardinality, and one series per client address or agent string would exhaust the series cap;
+//   - team_alias, user_email, route, service_tier, org_id, org_alias are "None": the spend log does not
+//     carry them;
+//   - spend is SpendLog.Cost (CNY), the number the spend log row carries.
+//
+// Every family holds at most MaxSeries label sets. Counter increments beyond the cap go to one series per
+// family whose caller/model labels are all "other", so totals stay correct; budget gauges beyond the cap are not exported
+// (a shared gauge would be meaningless). stllm_metrics_per_key_overflow_total counts both.
+
+const (
+	liteNone  = "None"  // what LiteLLM emits for a missing label value
+	liteOther = "other" // LiteLLM's own bucket for unrecognized requested_model values, reused for overflow
+)
+
+// Budget scopes accepted by SetBudget and ForgetBudget.
+const (
+	BudgetKey  = "key"
+	BudgetTeam = "team"
+	BudgetUser = "user"
+)
+
+var (
+	liteTokenLabels = []string{"end_user", "hashed_api_key", "api_key_alias", "model", "team", "team_alias", "user",
+		"user_email", "requested_model", "model_id", "api_provider", "org_id", "org_alias"}
+	liteRequestLabels = []string{"end_user", "hashed_api_key", "api_key_alias", "model", "team", "team_alias", "user",
+		"user_email", "client_ip", "user_agent", "requested_model", "model_id", "api_provider", "org_id", "org_alias"}
+	liteSpendLabels = []string{"end_user", "hashed_api_key", "api_key_alias", "model", "team", "team_alias", "user",
+		"user_email", "client_ip", "user_agent", "requested_model", "model_id", "api_provider", "service_tier",
+		"org_id", "org_alias"}
+	liteProxyTotalLabels = []string{"end_user", "hashed_api_key", "api_key_alias", "requested_model", "team",
+		"team_alias", "user", "status_code", "user_email", "route", "client_ip", "user_agent", "model_id",
+		"api_provider", "org_id", "org_alias"}
+	liteProxyFailedLabels = []string{"end_user", "hashed_api_key", "api_key_alias", "requested_model", "team",
+		"team_alias", "user", "user_email", "exception_status", "exception_class", "route", "client_ip", "user_agent",
+		"model_id", "api_provider", "service_tier", "org_id", "org_alias"}
+)
+
+// usageSeries are the resolved counters of one caller/model label set.
+type usageSeries struct {
+	requests, spend, total, input, output prometheus.Counter
+}
+
+// proxySeries are the resolved client-facing request counters of one label set; failed is nil for 2xx.
+type proxySeries struct {
+	total, failed prometheus.Counter
+}
+
+// seriesTable resolves a label-set key to its counters and caps the number of label sets at max.
+type seriesTable[T any] struct {
+	mu        sync.RWMutex
+	m         map[string]T
+	max       int
+	full      atomic.Bool // set once len(m) == max; label sets are never removed
+	otherOnce sync.Once
+	other     T
+}
+
+func (t *seriesTable[T]) lookup(key []byte) (T, bool) {
+	t.mu.RLock()
+	v, ok := t.m[string(key)] // no allocation: the compiler elides the conversion for map reads
+	t.mu.RUnlock()
+	return v, ok
+}
+
+// insert adds the label set unless the table is full; ok=false means the caller must use the overflow series.
+func (t *seriesTable[T]) insert(key []byte, mk func() T) (v T, ok bool) {
+	if t.full.Load() { // the caller's lookup already missed: stay off the write lock once the table is full
+		return v, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if v, ok = t.m[string(key)]; ok {
+		return v, true
+	}
+	if len(t.m) >= t.max {
+		t.full.Store(true)
+		return v, false
+	}
+	v = mk()
+	t.m[string(key)] = v
+	return v, true
+}
+
+func (t *seriesTable[T]) overflow(mk func() T) T {
+	t.otherOnce.Do(func() { t.other = mk() })
+	return t.other
+}
+
+type budgetSeries struct {
+	alias                 string
+	remaining, max, hours prometheus.Gauge // max and hours are nil while the entity has no budget / no reset time
+}
+
+type budgetTable struct {
+	mu                    sync.Mutex
+	m                     map[string]*budgetSeries
+	withAlias             bool
+	remaining, max, hours *prometheus.GaugeVec
+	overflow              prometheus.Counter
+}
+
+type liteMetrics struct {
+	requests, spend, totalTokens, inputTokens, outputTokens *prometheus.CounterVec
+	proxyTotal, proxyFailed                                 *prometheus.CounterVec
+	overflow                                                *prometheus.CounterVec
+	usageOverflow, proxyOverflow                            prometheus.Counter
+
+	usage   seriesTable[*usageSeries]
+	proxy   seriesTable[*proxySeries]
+	budgets map[string]*budgetTable
+	max     int
+
+	errClasses *labelLimiter
+}
+
+func newLiteMetrics(reg *prometheus.Registry, max int) *liteMetrics {
+	if max <= 0 {
+		max = DefaultMetricsMaxSeries
+	}
+	counter := func(name, help string, labels []string) *prometheus.CounterVec {
+		c := prometheus.NewCounterVec(prometheus.CounterOpts{Name: name, Help: help}, labels)
+		reg.MustRegister(c)
+		return c
+	}
+	gauge := func(name, help string, labels ...string) *prometheus.GaugeVec {
+		g := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name, Help: help}, labels)
+		reg.MustRegister(g)
+		return g
+	}
+	lm := &liteMetrics{
+		requests: counter("litellm_requests_metric_total",
+			"deprecated - use litellm_proxy_total_requests_metric. Total number of LLM calls to litellm - track total per API Key, team, user",
+			liteRequestLabels),
+		spend:        counter("litellm_spend_metric_total", "Total spend on LLM requests", liteSpendLabels),
+		totalTokens:  counter("litellm_total_tokens_metric_total", "Total number of input + output tokens from LLM requests", liteTokenLabels),
+		inputTokens:  counter("litellm_input_tokens_metric_total", "Total number of input tokens from LLM requests", liteTokenLabels),
+		outputTokens: counter("litellm_output_tokens_metric_total", "Total number of output tokens from LLM requests", liteTokenLabels),
+		proxyTotal: counter("litellm_proxy_total_requests_metric_total",
+			"Total number of requests made to the proxy server - track number of client side requests", liteProxyTotalLabels),
+		proxyFailed: counter("litellm_proxy_failed_requests_metric_total",
+			"Total number of failed responses from proxy - the client did not get a success response from litellm proxy",
+			liteProxyFailedLabels),
+		overflow: counter("stllm_metrics_per_key_overflow_total",
+			"Updates of LiteLLM-compatible series beyond logging.metrics_max_series: counters are folded into the \"other\" series, budget gauges are not exported.",
+			[]string{"series"}),
+		usage:      seriesTable[*usageSeries]{m: map[string]*usageSeries{}, max: max},
+		proxy:      seriesTable[*proxySeries]{m: map[string]*proxySeries{}, max: max},
+		max:        max,
+		errClasses: newLabelLimiter(200),
+	}
+	lm.usageOverflow, lm.proxyOverflow = lm.overflow.WithLabelValues("usage"), lm.overflow.WithLabelValues("proxy")
+	lm.budgets = map[string]*budgetTable{
+		BudgetKey: {
+			m: map[string]*budgetSeries{}, withAlias: true,
+			remaining: gauge("litellm_remaining_api_key_budget_metric", "Remaining budget for api key", "hashed_api_key", "api_key_alias"),
+			max:       gauge("litellm_api_key_max_budget_metric", "Maximum budget set for api key", "hashed_api_key", "api_key_alias"),
+			hours: gauge("litellm_api_key_budget_remaining_hours_metric", "Remaining hours for api key budget to be reset",
+				"hashed_api_key", "api_key_alias"),
+			overflow: lm.overflow.WithLabelValues("budget_key"),
+		},
+		BudgetTeam: {
+			m: map[string]*budgetSeries{}, withAlias: true,
+			remaining: gauge("litellm_remaining_team_budget_metric", "Remaining budget for team", "team", "team_alias"),
+			max:       gauge("litellm_team_max_budget_metric", "Maximum budget set for team", "team", "team_alias"),
+			hours:     gauge("litellm_team_budget_remaining_hours_metric", "Remaining days for team budget to be reset", "team", "team_alias"),
+			overflow:  lm.overflow.WithLabelValues("budget_team"),
+		},
+		BudgetUser: {
+			m:         map[string]*budgetSeries{},
+			remaining: gauge("litellm_remaining_user_budget_metric", "Remaining budget for user", "user"),
+			max:       gauge("litellm_user_max_budget_metric", "Maximum budget set for user", "user"),
+			hours:     gauge("litellm_user_budget_remaining_hours_metric", "Remaining hours for user budget to be reset", "user"),
+			overflow:  lm.overflow.WithLabelValues("budget_user"),
+		},
+	}
+	return lm
+}
+
+// liteLabel is the LiteLLM rendering of an optional label value.
+func liteLabel(v string) string {
+	if v == "" {
+		return liteNone
+	}
+	return safeLabel(v)
+}
+
+func appendKey(k []byte, vs ...string) []byte {
+	for _, v := range vs {
+		k = append(k, v...)
+		k = append(k, 0xff) // never part of a safeLabel value (those are valid UTF-8)
+	}
+	return k
+}
+
+func (lm *liteMetrics) observe(l *core.SpendLog) {
+	key, alias, team, user := liteLabel(l.KeyHash), liteLabel(l.KeyAlias), liteLabel(l.TeamID), liteLabel(l.UserID)
+	model, modelID, provider := liteLabel(l.UpstreamModel), liteLabel(l.DeploymentID), liteLabel(l.Provider)
+	// A request that never resolved to a deployment may carry the raw client-supplied model string; like
+	// LiteLLM (_bounded_requested_model_label) it is reported as "other" so callers cannot mint series.
+	resolved := l.Provider != "" || l.DeploymentID != "" || l.CacheHit
+	group := liteLabel(l.ModelGroup)
+	if !resolved && l.ModelGroup != "" {
+		group, model = liteOther, liteNone
+	}
+	success := l.Status == "success"
+	var buf [512]byte
+
+	// litellm_requests_metric / spend / tokens: LiteLLM's success path, plus any failed request that was billed.
+	if success || l.Cost > 0 || l.TotalTokens > 0 {
+		k := appendKey(buf[:0], key, alias, team, user, model, group, modelID, provider)
+		s, ok := lm.usage.lookup(k)
+		if !ok {
+			if s, ok = lm.usage.insert(k, func() *usageSeries {
+				return lm.usageSeries(key, alias, team, user, model, group, modelID, provider)
+			}); !ok {
+				s = lm.usage.overflow(func() *usageSeries {
+					return lm.usageSeries(liteOther, liteOther, liteOther, liteOther, liteOther, liteOther, liteOther, liteOther)
+				})
+				lm.usageOverflow.Inc()
+			}
+		}
+		if success {
+			s.requests.Inc()
+		}
+		if l.Cost > 0 {
+			s.spend.Add(l.Cost)
+		}
+		if l.TotalTokens > 0 {
+			s.total.Add(float64(l.TotalTokens))
+		}
+		if l.PromptTokens > 0 {
+			s.input.Add(float64(l.PromptTokens))
+		}
+		if l.CompletionTokens > 0 {
+			s.output.Add(float64(l.CompletionTokens))
+		}
+	}
+
+	// litellm_proxy_total_requests_metric (+ litellm_proxy_failed_requests_metric): one per client request.
+	// LiteLLM labels a fallback-served request with the group the client asked for.
+	if l.FallbackFrom != "" {
+		group = liteLabel(l.FallbackFrom)
+	}
+	status := 200
+	class := ""
+	if !success {
+		status = l.HTTPStatus
+		class = lm.errClasses.get(l.ErrorCode, liteNone)
+	}
+	k := appendKey(buf[:0], key, alias, team, user, group, modelID, provider, class)
+	k = strconv.AppendInt(k, int64(status), 10)
+	p, ok := lm.proxy.lookup(k)
+	if !ok {
+		if p, ok = lm.proxy.insert(k, func() *proxySeries {
+			code := liteNone
+			if status != 0 {
+				code = strconv.Itoa(status)
+			}
+			return lm.proxySeries(key, alias, team, user, group, modelID, provider, code, class, !success)
+		}); !ok {
+			p = lm.proxy.overflow(func() *proxySeries {
+				return lm.proxySeries(liteOther, liteOther, liteOther, liteOther, liteOther, liteOther, liteOther, liteOther, liteOther, true)
+			})
+			lm.proxyOverflow.Inc()
+		}
+	}
+	p.total.Inc()
+	if !success {
+		p.failed.Inc()
+	}
+}
+
+func (lm *liteMetrics) usageSeries(key, alias, team, user, model, group, modelID, provider string) *usageSeries {
+	n := liteNone
+	// label order: liteRequestLabels / liteSpendLabels / liteTokenLabels
+	return &usageSeries{
+		requests: lm.requests.WithLabelValues(n, key, alias, model, team, n, user, n, n, n, group, modelID, provider, n, n),
+		spend:    lm.spend.WithLabelValues(n, key, alias, model, team, n, user, n, n, n, group, modelID, provider, n, n, n),
+		total:    lm.totalTokens.WithLabelValues(n, key, alias, model, team, n, user, n, group, modelID, provider, n, n),
+		input:    lm.inputTokens.WithLabelValues(n, key, alias, model, team, n, user, n, group, modelID, provider, n, n),
+		output:   lm.outputTokens.WithLabelValues(n, key, alias, model, team, n, user, n, group, modelID, provider, n, n),
+	}
+}
+
+func (lm *liteMetrics) proxySeries(key, alias, team, user, group, modelID, provider, status, class string, failed bool) *proxySeries {
+	n := liteNone
+	// label order: liteProxyTotalLabels / liteProxyFailedLabels
+	p := &proxySeries{
+		total: lm.proxyTotal.WithLabelValues(n, key, alias, group, team, n, user, status, n, n, n, n, modelID, provider, n, n),
+	}
+	if failed {
+		p.failed = lm.proxyFailed.WithLabelValues(n, key, alias, group, team, n, user, n, status, class, n, n, n, modelID, provider, n, n, n)
+	}
+	return p
+}
+
+// SetBudget publishes the LiteLLM-compatible budget gauges of one key, team or user. It is a no-op unless
+// logging.metrics_per_key is on (and on a nil receiver), so it is safe to call unconditionally.
+//
+//   - scope: BudgetKey, BudgetTeam or BudgetUser; anything else is ignored.
+//   - id: the key hash (the value of SpendLog.KeyHash), team id or user id; "" is ignored.
+//   - alias: the key or team alias, "" when there is none; unused for users.
+//   - maxBudget, spend: the entity's budget and its spend in the current budget window, both CNY, as on
+//     core.Key / core.Team / core.User. The remaining-budget gauge is maxBudget-spend (it may go negative), or
+//     +Inf when maxBudget is nil, exactly like LiteLLM; the max-budget gauge exists only while maxBudget != nil.
+//   - resetAt: the next budget reset; the remaining-hours gauge exists only while it is non-nil. It is a
+//     snapshot taken at call time, not a live countdown.
+//
+// Gauges are last-write-wins: call it whenever the spend or the budget changes (after a request is billed,
+// after an admin update), and ForgetBudget when the entity is deleted. Entities beyond
+// logging.metrics_max_series per scope are not exported.
+func (m *Metrics) SetBudget(scope, id, alias string, maxBudget *float64, spend float64, resetAt *time.Time) {
+	if m == nil || m.lite == nil || id == "" {
+		return
+	}
+	t := m.lite.budgets[scope]
+	if t == nil {
+		return
+	}
+	id = safeLabel(id)
+	if alias != "" {
+		alias = safeLabel(alias)
+	}
+	remaining := math.Inf(1)
+	if maxBudget != nil {
+		remaining = *maxBudget - spend
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.m[id]
+	if s != nil && s.alias != alias { // renamed: drop the series carrying the old alias
+		t.drop(id, s)
+		s = nil
+	}
+	if s == nil {
+		if len(t.m) >= m.lite.max {
+			t.overflow.Inc()
+			return
+		}
+		s = &budgetSeries{alias: alias, remaining: t.remaining.WithLabelValues(t.labels(id, alias)...)}
+		t.m[id] = s
+	}
+	s.remaining.Set(remaining)
+	switch {
+	case maxBudget == nil && s.max != nil:
+		t.max.DeleteLabelValues(t.labels(id, alias)...)
+		s.max = nil
+	case maxBudget != nil:
+		if s.max == nil {
+			s.max = t.max.WithLabelValues(t.labels(id, alias)...)
+		}
+		s.max.Set(*maxBudget)
+	}
+	switch {
+	case resetAt == nil && s.hours != nil:
+		t.hours.DeleteLabelValues(t.labels(id, alias)...)
+		s.hours = nil
+	case resetAt != nil:
+		if s.hours == nil {
+			s.hours = t.hours.WithLabelValues(t.labels(id, alias)...)
+		}
+		s.hours.Set(time.Until(*resetAt).Hours())
+	}
+}
+
+// ForgetBudget removes the budget gauges of a deleted key, team or user (same scope and id as SetBudget) and
+// frees its slot under the series cap. No-op when logging.metrics_per_key is off.
+func (m *Metrics) ForgetBudget(scope, id string) {
+	if m == nil || m.lite == nil || id == "" {
+		return
+	}
+	t := m.lite.budgets[scope]
+	if t == nil {
+		return
+	}
+	id = safeLabel(id)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if s := t.m[id]; s != nil {
+		t.drop(id, s)
+	}
+}
+
+func (t *budgetTable) labels(id, alias string) []string {
+	if t.withAlias {
+		return []string{id, alias}
+	}
+	return []string{id}
+}
+
+func (t *budgetTable) drop(id string, s *budgetSeries) {
+	lv := t.labels(id, s.alias)
+	t.remaining.DeleteLabelValues(lv...)
+	t.max.DeleteLabelValues(lv...)
+	t.hours.DeleteLabelValues(lv...)
+	delete(t.m, id)
 }
