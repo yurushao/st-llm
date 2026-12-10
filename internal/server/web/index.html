@@ -1,0 +1,1870 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>stllm 模型网关控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect width='18' height='18' rx='3' fill='%2313232f'/%3E%3Cpath d='M2 5h4l3 4 3-4h4M2 13h4l3-4 3 4h4' fill='none' stroke='%234fc0d8' stroke-width='2'/%3E%3C/svg%3E">
+<script>
+(function () {
+  var t = null;
+  try { t = localStorage.getItem('stllm_theme'); } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #edf0f2; --surface: #ffffff; --surface-2: #f5f7f8; --surface-3: #e9edf0;
+  --line: #dbe1e6; --line-strong: #c3ccd3;
+  --ink: #17222c; --ink-2: #4c5b67; --ink-3: #7a8893;
+  --accent: #0b6b83; --accent-hover: #095a6f; --accent-ink: #ffffff; --accent-soft: #e0eff3; --accent-text: #0a6076;
+  --side-bg: #13232f; --side-ink: #b9c7d0; --side-ink-strong: #ffffff; --side-line: #22384a; --side-active: #1d3546; --side-mark: #4fc0d8;
+  --ok: #14813a; --ok-soft: #e2f3e7; --ok-fill: #1f9d49;
+  --warn: #8f5a00; --warn-soft: #fbf0d9; --warn-fill: #e0a019;
+  --bad: #bb2d2c; --bad-soft: #fbe6e5; --bad-fill: #d64545;
+  --series: #257de0; --series-soft: rgba(37,125,224,.10); --grid: #e7ebee; --axis: #c2cad0;
+  --shadow: 0 1px 2px rgba(19,35,47,.06), 0 8px 28px rgba(19,35,47,.10);
+  --radius: 6px;
+  --sans: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1418; --surface: #151f26; --surface-2: #1a262e; --surface-3: #22303a;
+  --line: #27353f; --line-strong: #3a4a55;
+  --ink: #e5ebee; --ink-2: #a5b3bc; --ink-3: #77868f;
+  --accent: #46b1c9; --accent-hover: #63c2d8; --accent-ink: #06222a; --accent-soft: #143540; --accent-text: #6cc7dc;
+  --side-bg: #0a1014; --side-ink: #9fafb9; --side-ink-strong: #ffffff; --side-line: #1a262e; --side-active: #16242d; --side-mark: #4fc0d8;
+  --ok: #57c873; --ok-soft: #143222; --ok-fill: #2fa652;
+  --warn: #efb548; --warn-soft: #3a2c0f; --warn-fill: #d99a1c;
+  --bad: #f17f7e; --bad-soft: #3d1b1c; --bad-fill: #e05858;
+  --series: #338ced; --series-soft: rgba(51,140,237,.14); --grid: #25323b; --axis: #40505b;
+  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 32px rgba(0,0,0,.45);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p { margin: 0; }
+a { color: var(--accent-text); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.mono { font-family: var(--mono); font-size: 12px; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-3); }
+.sub { color: var(--ink-2); font-size: 12px; }
+.nowrap { white-space: nowrap; }
+.r { text-align: right; }
+[hidden] { display: none !important; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- shell ---------- */
+.shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: 100%; }
+.side { background: var(--side-bg); color: var(--side-ink); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
+.brand { padding: 18px 18px 14px; border-bottom: 1px solid var(--side-line); }
+.brand-name { font: 600 19px/1.1 var(--mono); letter-spacing: -.02em; color: var(--side-ink-strong); display: flex; align-items: center; gap: 8px; }
+.brand-mark { width: 18px; height: 18px; flex: none; }
+.brand-sub { font-size: 12px; margin-top: 5px; color: var(--side-ink); }
+.nav { padding: 10px 8px; display: flex; flex-direction: column; gap: 1px; flex: 1; overflow-y: auto; }
+.nav a { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 5px; color: var(--side-ink); font-size: 13.5px; position: relative; }
+.nav a:hover { background: var(--side-active); color: var(--side-ink-strong); text-decoration: none; }
+.nav a[aria-current="page"] { background: var(--side-active); color: var(--side-ink-strong); font-weight: 600; }
+.nav a[aria-current="page"]::before { content: ""; position: absolute; left: -8px; top: 7px; bottom: 7px; width: 3px; background: var(--side-mark); border-radius: 0 2px 2px 0; }
+.nav a:focus-visible { outline-color: var(--side-mark); }
+.nav .sep { height: 1px; background: var(--side-line); margin: 8px 10px; }
+.ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.side-foot { padding: 12px 18px 14px; border-top: 1px solid var(--side-line); font-size: 12px; display: grid; gap: 4px; }
+.side-foot .row { display: flex; align-items: center; gap: 7px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok-fill); flex: none; }
+.dot.bad { background: var(--bad-fill); border-radius: 1px; }
+.dot.warn { background: var(--warn-fill); border-radius: 1px; transform: rotate(45deg); }
+
+.main { min-width: 0; display: flex; flex-direction: column; }
+.top { display: flex; align-items: center; gap: 12px; padding: 0 20px; height: 54px; background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+.top h1 { font-size: 16px; font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.page { padding: 20px 20px 40px; display: grid; gap: 16px; max-width: 1560px; width: 100%; align-content: start; }
+.readonly-note { background: var(--warn-soft); color: var(--warn); border: 1px solid transparent; border-radius: var(--radius); padding: 8px 12px; }
+
+/* ---------- controls ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); border-radius: 5px; cursor: pointer; white-space: nowrap; font-weight: 500; }
+.btn:hover { background: var(--surface-2); border-color: var(--ink-3); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.danger { background: var(--bad-fill); border-color: var(--bad-fill); color: #fff; }
+.btn.danger:hover { filter: brightness(.93); }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
+.btn.ghost:hover { background: var(--surface-3); color: var(--ink); }
+.btn.sm { height: 26px; padding: 0 8px; font-size: 12px; }
+.btn.icon { width: 32px; padding: 0; }
+.link { background: none; border: 0; padding: 2px 4px; color: var(--accent-text); cursor: pointer; border-radius: 3px; font-weight: 500; white-space: nowrap; }
+.link:hover { background: var(--accent-soft); }
+.link.danger { color: var(--bad); }
+.link.danger:hover { background: var(--bad-soft); }
+.link:disabled { opacity: .5; cursor: not-allowed; }
+.in, select.in, textarea.in { width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--surface); color: var(--ink); min-width: 0; }
+textarea.in { height: auto; padding: 7px 10px; resize: vertical; line-height: 1.5; }
+.in::placeholder { color: var(--ink-3); }
+.in:hover { border-color: var(--ink-3); }
+.in:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
+.in:disabled { background: var(--surface-3); color: var(--ink-3); }
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 5px; overflow: hidden; background: var(--surface); }
+.seg button { border: 0; background: transparent; height: 30px; padding: 0 12px; cursor: pointer; color: var(--ink-2); border-right: 1px solid var(--line); }
+.seg button:last-child { border-right: 0; }
+.seg button:hover { background: var(--surface-2); }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.seg button:focus-visible { outline-offset: -2px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.toolbar .grow { flex: 1; }
+.toolbar .f { display: grid; gap: 3px; }
+.toolbar .f > span { font-size: 12px; color: var(--ink-2); }
+.toolbar .f .in { width: 150px; }
+.toolbar .f.w .in { width: 200px; }
+.check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+.check input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+
+/* ---------- surfaces ---------- */
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+.panel-h { display: flex; align-items: center; gap: 10px; padding: 11px 16px; border-bottom: 1px solid var(--line); min-height: 46px; flex-wrap: wrap; }
+.panel-h h2 { font-size: 14px; font-weight: 600; }
+.panel-h .grow { flex: 1; }
+.panel-b { padding: 14px 16px; }
+.grid { display: grid; gap: 16px; }
+.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 3px; font-size: 12px; font-weight: 500; white-space: nowrap; background: var(--surface-3); color: var(--ink-2); }
+.badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.badge.plain::before { display: none; }
+.badge.ok { background: var(--ok-soft); color: var(--ok); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+.badge.warn::before { border-radius: 1px; transform: rotate(45deg); }
+.badge.bad { background: var(--bad-soft); color: var(--bad); }
+.badge.bad::before { border-radius: 1px; }
+.badge.accent { background: var(--accent-soft); color: var(--accent-text); }
+.badge.line { background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.chip { display: inline-block; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; padding: 1px 6px; border-radius: 3px; background: var(--surface-3); color: var(--ink-2); font: 12px/1.5 var(--mono); margin: 1px 4px 1px 0; }
+
+/* ---------- tables ---------- */
+.tablewrap { overflow-x: auto; }
+table.t { width: 100%; border-collapse: collapse; }
+.t th.narrow, .t th.clip { max-width: none; }
+.t th { text-align: left; font-weight: 500; font-size: 12px; color: var(--ink-2); background: var(--surface-2); padding: 8px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.t td { padding: 8px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.t tr:last-child td { border-bottom: 0; }
+.t th.r, .t td.r { text-align: right; }
+.t tbody tr.click { cursor: pointer; }
+.t tbody tr:hover td { background: var(--surface-2); }
+.t tbody tr.click:focus-visible { outline-offset: -2px; }
+.t td { max-width: 340px; }
+.t td > .c { overflow-wrap: anywhere; min-width: 4.5em; }
+.t td.num > .c, .t td.actions > .c, .t td.clip > .c { min-width: 0; }
+.t td.clip > .c { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t .cell-main { font-weight: 500; min-width: 7em; }
+.t .cell-sub { color: var(--ink-3); font-size: 12px; }
+.t .actions { white-space: nowrap; text-align: right; }
+.t td.narrow { max-width: 220px; }
+.t td.clip { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t th:first-child, .t td:first-child { padding-left: 16px; } .t th:last-child, .t td:last-child { padding-right: 16px; }
+.t tr.grouprow td { background: var(--surface); padding-top: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line-strong); max-width: none; }
+.t tr.grouprow:hover td { background: var(--surface); }
+.grouphead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.grouphead b { font: 600 14px var(--mono); }
+.menu { position: fixed; z-index: 60; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px; box-shadow: var(--shadow); padding: 4px; display: grid; min-width: 120px; }
+.menu button { border: 0; background: none; text-align: left; padding: 7px 10px; border-radius: 4px; cursor: pointer; }
+.menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--surface-3); }
+.menu button.danger { color: var(--bad); }
+.menu button:disabled { opacity: .5; cursor: not-allowed; }
+.state { padding: 44px 16px; text-align: center; color: var(--ink-2); display: grid; gap: 8px; justify-items: center; }
+.state .state-t { font-size: 14px; font-weight: 600; color: var(--ink); }
+.state.err .state-t { color: var(--bad); }
+.spin { width: 18px; height: 18px; border: 2px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.pager { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 12px; }
+.pager .grow { flex: 1; }
+
+.meter { display: grid; gap: 3px; min-width: 112px; white-space: nowrap; }
+.meter-track { height: 4px; border-radius: 2px; background: var(--accent-soft); overflow: hidden; }
+.meter-fill { height: 100%; border-radius: 2px; background: var(--accent); }
+.meter.warn .meter-track { background: var(--warn-soft); } .meter.warn .meter-fill { background: var(--warn-fill); }
+.meter.bad .meter-track { background: var(--bad-soft); } .meter.bad .meter-fill { background: var(--bad-fill); }
+
+/* ---------- overview ---------- */
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.kpi { padding: 14px 16px 15px; border-right: 1px solid var(--line); min-width: 0; }
+.kpi:last-child { border-right: 0; }
+.kpi-l { color: var(--ink-2); font-size: 12px; }
+.kpi-v { font-size: 24px; font-weight: 600; line-height: 1.25; margin-top: 4px; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi-v small { font-size: 13px; font-weight: 500; color: var(--ink-2); margin-left: 2px; }
+.kpi-s { color: var(--ink-3); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rack { display: flex; flex-wrap: wrap; gap: 3px; }
+.rack a { width: 14px; height: 26px; border-radius: 2px; background: var(--ok-fill); display: block; }
+.rack a.cool { background: repeating-linear-gradient(135deg, var(--bad-fill) 0 3px, var(--bad-soft) 3px 6px); box-shadow: inset 0 0 0 1px var(--bad-fill); }
+.rack a:hover { filter: brightness(1.15); }
+.rack-wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; }
+.rack-sum { display: flex; gap: 18px; white-space: nowrap; }
+.rack-sum b { font-size: 18px; font-weight: 600; margin-right: 4px; }
+.cool-list { margin-top: 12px; display: grid; gap: 6px; }
+.cool-list > div { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; }
+.chart text { font: 11px var(--sans); fill: var(--ink-3); font-variant-numeric: tabular-nums; }
+.chart-t { font-size: 12px; color: var(--ink-2); margin-bottom: 4px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow); border-radius: 5px; padding: 8px 10px; font-size: 12px; z-index: 3; min-width: 150px; white-space: nowrap; }
+.tip b { display: block; margin-bottom: 4px; }
+.tip div { display: flex; justify-content: space-between; gap: 16px; color: var(--ink-2); }
+.tip div span:last-child { color: var(--ink); font-variant-numeric: tabular-nums; }
+.bars { display: grid; gap: 11px; }
+.bar-row { display: grid; gap: 4px; }
+.bar-head { display: flex; gap: 10px; justify-content: space-between; align-items: baseline; }
+.bar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bar-val { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 500; }
+.bar-track { height: 6px; }
+.bar-fill { height: 100%; background: var(--series); border-radius: 0 3px 3px 0; min-width: 2px; }
+
+/* ---------- overlays ---------- */
+.scrim { position: fixed; inset: 0; background: rgba(10,18,24,.45); z-index: 40; display: flex; }
+.drawer { margin-left: auto; width: min(560px, 100vw); height: 100%; background: var(--surface); box-shadow: var(--shadow); display: flex; flex-direction: column; animation: slidein .16s ease-out; }
+.drawer.wide { width: min(760px, 100vw); }
+@keyframes slidein { from { transform: translateX(24px); opacity: 0; } }
+.modal { margin: auto; width: min(480px, calc(100vw - 32px)); max-height: calc(100vh - 32px); background: var(--surface); border-radius: 8px; box-shadow: var(--shadow); display: flex; flex-direction: column; }
+.ov-h { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.ov-h h2 { font-size: 15px; font-weight: 600; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ov-b { padding: 16px 18px; overflow-y: auto; flex: 1; }
+.ov-f { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface-2); border-radius: 0 0 8px 8px; }
+.form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 14px; }
+.field { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.field.wide { grid-column: 1 / -1; }
+.field > label, .field > .lbl { font-weight: 500; font-size: 12.5px; }
+.field .hint { color: var(--ink-3); font-size: 12px; }
+.form h3 { grid-column: 1 / -1; font-size: 13px; font-weight: 600; padding-top: 10px; border-top: 1px solid var(--line); margin-top: 2px; }
+.form h3:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.pick { border: 1px solid var(--line-strong); border-radius: 5px; max-height: 148px; overflow-y: auto; padding: 6px 10px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+.pick .check { min-width: 0; } .pick .check span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+.pick-empty { grid-column: 1 / -1; color: var(--ink-3); }
+.inline { display: flex; gap: 8px; }
+.secret { font: 13px/1.5 var(--mono); background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: 5px; padding: 10px 12px; overflow-wrap: anywhere; user-select: all; }
+.callout { border-radius: 5px; padding: 9px 12px; background: var(--warn-soft); color: var(--warn); margin-top: 12px; }
+.callout.info { background: var(--accent-soft); color: var(--accent-text); }
+.callout.bad { background: var(--bad-soft); color: var(--bad); }
+.kv { margin: 0; display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 7px 14px; }
+.kv dt { color: var(--ink-2); } .kv dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.kv-sec { font-size: 13px; font-weight: 600; margin: 18px 0 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+pre.code { margin: 0; font: 12px/1.6 var(--mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 10px 12px; overflow: auto; max-height: 360px; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre.code.nowrap { white-space: pre; overflow-wrap: normal; }
+.toasts { position: fixed; right: 16px; bottom: 16px; z-index: 80; display: grid; gap: 8px; width: min(380px, calc(100vw - 32px)); }
+.toast { background: var(--surface); border: 1px solid var(--line-strong); border-left: 3px solid var(--ok-fill); box-shadow: var(--shadow); border-radius: 5px; padding: 10px 12px; display: flex; gap: 10px; align-items: flex-start; overflow-wrap: anywhere; }
+.toast.err { border-left-color: var(--bad-fill); }
+.toast span { flex: 1; min-width: 0; }
+
+/* ---------- login ---------- */
+.login { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+.login-side { border-right: 1px solid var(--side-line); background: var(--side-bg); color: var(--side-ink); padding: 56px 48px; display: flex; flex-direction: column; justify-content: space-between; }
+.login-side .brand-name { font-size: 26px; }
+.login-side p { font-size: 15px; line-height: 1.8; max-width: 30em; margin-top: 18px; }
+.login-facts { display: grid; gap: 10px; font-size: 13px; }
+.login-facts div { display: flex; gap: 10px; align-items: baseline; }
+.login-facts div::before { content: ""; width: 14px; height: 2px; background: var(--side-mark); flex: none; transform: translateY(-4px); }
+.login-main { display: grid; place-items: center; padding: 32px; position: relative; }
+.login-form { width: min(360px, 100%); display: grid; gap: 14px; }
+.login-form h1 { font-size: 20px; font-weight: 600; }
+.login-form .btn { height: 38px; }
+.login-form .in { height: 38px; font-family: var(--mono); }
+.login-err { color: var(--bad); min-height: 20px; }
+.login-theme { position: absolute; top: 16px; right: 16px; }
+
+@media (max-width: 1180px) {
+  .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .kpi:nth-child(3) { border-right: 0; }
+  .kpi:nth-child(-n+3) { border-bottom: 1px solid var(--line); }
+  .cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 860px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .side { position: static; height: auto; }
+  .brand { padding: 12px 16px; display: flex; align-items: baseline; gap: 12px; }
+  .brand-sub { margin: 0; }
+  .nav { flex-direction: row; overflow-x: auto; padding: 6px 8px; }
+  .nav a { white-space: nowrap; }
+  .nav a[aria-current="page"]::before { left: 10px; right: 10px; top: auto; bottom: 0; width: auto; height: 2px; }
+  .nav .sep, .side-foot { display: none; }
+  .top { padding: 0 16px; position: static; }
+  .page { padding: 16px; }
+  .cols-3, .cols-2 { grid-template-columns: minmax(0, 1fr); }
+  .rack-wrap { grid-template-columns: minmax(0, 1fr); }
+  .login { grid-template-columns: minmax(0, 1fr); }
+  .login-side { padding: 28px 24px; gap: 20px; }
+  .login-facts { display: none; }
+}
+@media (max-width: 560px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi { border-right: 1px solid var(--line) !important; border-bottom: 1px solid var(--line); }
+  .form { grid-template-columns: minmax(0, 1fr); }
+  .kv { grid-template-columns: minmax(0, 1fr); gap: 2px; } .kv dd { margin-bottom: 8px; }
+  .top .hide-s { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<noscript>控制台需要启用 JavaScript。</noscript>
+<script>
+'use strict';
+/* =====================================================================
+   stllm admin console — single file, no external resources.
+   All server data reaches the DOM through text nodes (h() / textContent);
+   innerHTML is never used.
+   ===================================================================== */
+
+// ---------- DOM helpers ----------
+const SVGNS = 'http://www.w3.org/2000/svg';
+function append(el, kids) {
+  for (const k of kids) {
+    if (k == null || k === false || k === true) continue;
+    if (Array.isArray(k)) append(el, k);
+    else el.appendChild(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+}
+function setAttrs(el, attrs) {
+  let value;
+  for (const k in attrs) {
+    const v = attrs[k];
+    if (v == null || v === false) continue;
+    if (k === 'class') el.setAttribute('class', v);
+    else if (k === 'value') value = v;
+    else if (k.slice(0, 2) === 'on' && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (k === 'checked' || k === 'disabled' || k === 'required' || k === 'readOnly' || k === 'hidden' || k === 'selected') el[k] = !!v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  return value;
+}
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  const value = attrs ? setAttrs(el, attrs) : undefined;
+  append(el, kids);
+  if (value !== undefined) el.value = value;
+  return el;
+}
+function sv(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVGNS, tag);
+  if (attrs) setAttrs(el, attrs);
+  append(el, kids);
+  return el;
+}
+function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+function mount(el, ...kids) { clear(el); append(el, kids); return el; }
+
+const ICONS = {
+  overview: ['M2 9h5V2H2zM9 14h5V7H9zM2 14h5v-2.5H2zM9 4.5h5V2H9z'],
+  keys: ['M10.5 2a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z', 'M8 8l-6 6M4.5 11.5l2 2'],
+  teams: ['M6 7a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', 'M1.5 14c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4', 'M11 6.8a2.2 2.2 0 0 0 0-4.3M12.3 10c1.4.4 2.2 1.7 2.2 3.5'],
+  users: ['M8 7.5A2.75 2.75 0 1 0 8 2a2.75 2.75 0 0 0 0 5.5z', 'M2.5 14c0-2.8 2.4-4.5 5.5-4.5s5.5 1.7 5.5 4.5'],
+  models: ['M8 2l6 3-6 3-6-3z', 'M2 8l6 3 6-3M2 11l6 3 6-3'],
+  logs: ['M3 2h10v12H3z', 'M5.5 5.5h5M5.5 8h5M5.5 10.5h3'],
+  audit: ['M8 1.5l5.5 2v4.2c0 3.2-2.3 5.6-5.5 6.8-3.2-1.2-5.5-3.6-5.5-6.8V3.5z', 'M5.8 8l1.6 1.6 3-3.2'],
+  system: ['M2 4h7M12 4h2M2 8h2M7 8h7M2 12h8M13 12h1', 'M10.5 2.5v3M5.5 6.5v3M11.5 10.5v3'],
+  sun: ['M8 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', 'M8 1v1.5M8 13.500V15M1 8h1.5M13.500 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1'],
+  moon: ['M13.500 9.500A6 6 0 0 1 6.500 2.500a5.500 5.500 0 1 0 7 7z'],
+  logout: ['M6 2H3v12h3', 'M10 5l3 3-3 3M13 8H6'],
+  close: ['M3.500 3.500l9 9M12.500 3.500l-9 9'],
+  plus: ['M8 3v10M3 8h10'],
+  refresh: ['M13.500 8a5.500 5.500 0 1 1-1.600-3.900', 'M13.500 2.500v3h-3'],
+  copy: ['M5.500 5.500h8v8h-8z', 'M10.500 5.500v-3h-8v8h3'],
+  pulse: ['M1.500 8h3l2-5 3 10 2-5h3'],
+};
+function icon(name) {
+  return sv('svg', { class: 'ico', viewBox: '0 0 16 16', 'aria-hidden': 'true' }, (ICONS[name] || []).map(d => sv('path', { d })));
+}
+function brandMark() {
+  return sv('svg', { class: 'brand-mark', viewBox: '0 0 18 18', 'aria-hidden': 'true' },
+    sv('path', { d: 'M1 4h5l3 5 3-5h5M1 14h5l3-5 3 5h5', fill: 'none', stroke: '#4fc0d8', 'stroke-width': '2', 'stroke-linejoin': 'round' }));
+}
+
+// ---------- formatting ----------
+const pad2 = n => String(n).padStart(2, '0');
+function validTime(v) {
+  if (!v) return null;
+  const d = new Date(v);
+  if (isNaN(d) || d.getUTCFullYear() < 1971) return null; // Go zero time serialises as year 1
+  return d;
+}
+function fmtTime(v) {
+  const d = validTime(v);
+  if (!d) return '—';
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+}
+function fmtInt(n) { return Math.round(Number(n) || 0).toLocaleString('en-US'); }
+function trimZeros(s) { return s.indexOf('.') < 0 ? s : s.replace(/0+$/, '').replace(/\.$/, ''); }
+function fmtCompact(n) {
+  n = Number(n) || 0;
+  const a = Math.abs(n);
+  if (a >= 1e8) return trimZeros((n / 1e8).toFixed(2)) + ' 亿';
+  if (a >= 1e4) return trimZeros((n / 1e4).toFixed(a >= 1e6 ? 0 : 1)) + ' 万';
+  return fmtInt(n);
+}
+function fmtCNY(v, precise) {
+  v = Number(v) || 0;
+  const a = Math.abs(v);
+  let digits = 2;
+  if (precise && a > 0 && a < 1) digits = a < 0.0001 ? 6 : 4;
+  return '¥' + v.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+function fmtCNYCompact(v) {
+  v = Number(v) || 0;
+  if (Math.abs(v) >= 1e4) return '¥' + fmtCompact(v);
+  return fmtCNY(v);
+}
+function fmtMs(ms) {
+  ms = Number(ms) || 0;
+  if (ms <= 0) return '—';
+  if (ms >= 10000) return (ms / 1000).toFixed(1) + ' s';
+  if (ms >= 1000) return (ms / 1000).toFixed(2) + ' s';
+  return Math.round(ms) + ' ms';
+}
+function fmtPct(a, b) { return b > 0 ? (a / b * 100).toFixed(a === b || a === 0 ? 0 : 1) + '%' : '—'; }
+function fmtUptime(s) {
+  s = Number(s) || 0;
+  const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return (d ? d + ' 天 ' : '') + (d || hh ? hh + ' 小时 ' : '') + m + ' 分钟';
+}
+function fmtBytes(b) {
+  b = Number(b) || 0;
+  if (b >= 1 << 30) return (b / (1 << 30)).toFixed(1) + ' GB';
+  if (b >= 1 << 20) return (b / (1 << 20)).toFixed(1) + ' MB';
+  if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+  return b + ' B';
+}
+const SPAN_UNITS = { s: '秒', m: '分钟', h: '小时', d: '天', w: '周', mo: '个月' };
+function fmtSpan(s) {
+  if (!s) return '不重置';
+  if (s === '1d') return '每日'; if (s === '7d' || s === '1w') return '每周'; if (s === '1mo') return '每月';
+  const m = /^(\d+)(mo|s|m|h|d|w)$/.exec(s);
+  return m ? '每 ' + m[1] + ' ' + SPAN_UNITS[m[2]] : s;
+}
+const REGION = { cn: '境内', global: '境外', private: '私有' };
+const ROLE = { master: '主密钥', admin: '管理员', viewer: '只读', user: '普通' };
+const MODE = { chat: '对话', completion: '补全', embedding: '向量', image: '图像', rerank: '重排', audio: '语音' };
+const LOG_STATUS = { success: ['成功', 'ok'], failure: ['失败', 'bad'], blocked: ['已拦截', 'warn'] };
+const ACTIONS = {
+  'key.generate': '创建密钥', 'key.update': '修改密钥', 'key.delete': '删除密钥', 'key.regenerate': '轮换密钥', 'key.block': '禁用密钥', 'key.unblock': '启用密钥',
+  'team.new': '创建团队', 'team.update': '修改团队', 'team.delete': '删除团队',
+  'user.new': '创建用户', 'user.update': '修改用户', 'user.delete': '删除用户',
+  'model.new': '添加模型', 'model.update': '修改模型', 'model.delete': '删除模型', 'config.reload': '重载配置',
+};
+function shortHash(s) { s = String(s || ''); return s.length > 14 ? s.slice(0, 12) + '…' : s; }
+function badge(text, cls) { return h('span', { class: 'badge ' + (cls || '') }, text); }
+function regionBadge(r) { return h('span', { class: 'badge plain ' + (r === 'cn' ? 'accent' : r === 'global' ? 'line' : '') }, REGION[r] || r || '—'); }
+
+// ---------- state / api ----------
+const SS_KEY = 'stllm_admin_key';
+const BASE = location.pathname.replace(/\/ui(\/.*)?$/, '');
+const S = { key: null, status: null, role: '', canWrite: false, isMaster: false };
+try { S.key = sessionStorage.getItem(SS_KEY); } catch (e) {}
+
+function qs(o) {
+  const p = new URLSearchParams();
+  for (const k in o) if (o[k] != null && o[k] !== '') p.set(k, o[k]);
+  const s = p.toString();
+  return s ? '?' + s : '';
+}
+async function api(method, path, body, opt) {
+  const headers = { Authorization: 'Bearer ' + ((opt && opt.key) || S.key || '') };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let res;
+  try {
+    res = await fetch(BASE + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'omit' });
+  } catch (e) {
+    throw new Error('无法连接到网关，请检查网络或服务是否运行');
+  }
+  let data = null;
+  try { const t = await res.text(); data = t ? JSON.parse(t) : null; } catch (e) {}
+  if (!res.ok) {
+    const msg = (data && data.error && typeof data.error.message === 'string' && data.error.message) || ('请求失败 (HTTP ' + res.status + ')');
+    const err = new Error(msg);
+    err.status = res.status;
+    if (res.status === 401 && !(opt && opt.login)) { err.auth = true; logout('登录已失效，请重新输入管理密钥'); }
+    throw err;
+  }
+  return data;
+}
+const GET = (p, q) => api('GET', p + qs(q || {}));
+const POST = (p, b) => api('POST', p, b || {});
+
+function toast(msg, isErr) {
+  const box = document.getElementById('toasts');
+  const t = h('div', { class: 'toast' + (isErr ? ' err' : ''), role: isErr ? 'alert' : null }, h('span', null, msg),
+    h('button', { class: 'link', type: 'button', 'aria-label': '关闭提示', onclick: () => t.remove() }, '关闭'));
+  box.appendChild(t);
+  while (box.children.length > 4) box.firstChild.remove();
+  setTimeout(() => t.remove(), isErr ? 9000 : 4000);
+}
+function fail(e) { if (e && e.auth) return; toast((e && e.message) || '操作失败', true); }
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+  } catch (e) {}
+  const ta = h('textarea', { 'aria-hidden': 'true', style: 'position:fixed;left:-999px;top:0' });
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) {}
+  ta.remove();
+  return ok;
+}
+function copyBtn(getText, label) {
+  const b = h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+    const ok = await copyText(getText());
+    toast(ok ? '已复制到剪贴板' : '复制失败，请手动选择文本复制', !ok);
+  } }, icon('copy'), label || '复制');
+  return b;
+}
+
+// ---------- theme ----------
+function theme() { return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'; }
+function themeBtn() {
+  const b = h('button', { class: 'btn ghost icon', type: 'button' });
+  const paint = () => { const dark = theme() === 'dark'; mount(b, icon(dark ? 'sun' : 'moon')); b.setAttribute('aria-label', dark ? '切换到浅色主题' : '切换到深色主题'); b.title = b.getAttribute('aria-label'); };
+  b.addEventListener('click', () => {
+    const next = theme() === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('stllm_theme', next); } catch (e) {}
+    paint();
+    window.dispatchEvent(new Event('stllm-theme'));
+  });
+  paint();
+  return b;
+}
+if (window.matchMedia) {
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
+    let stored = null;
+    try { stored = localStorage.getItem('stllm_theme'); } catch (x) {}
+    if (!stored) { document.documentElement.setAttribute('data-theme', e.matches ? 'dark' : 'light'); }
+  });
+}
+
+// ---------- overlays (modal / drawer) ----------
+const overlays = [];
+function openOverlay(kind, o) {
+  const prev = document.activeElement;
+  const titleId = 'ov' + Math.random().toString(36).slice(2, 8);
+  const closeBtn = o.locked ? null : h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': '关闭', onclick: () => close() }, icon('close'));
+  const body = h('div', { class: 'ov-b' }, o.body);
+  const foot = o.footer ? h('div', { class: 'ov-f' }, o.footer) : null;
+  const box = h('div', { class: kind + (o.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1' },
+    h('div', { class: 'ov-h' }, h('h2', { id: titleId }, o.title), closeBtn), body, foot);
+  const scrim = h('div', { class: 'scrim' }, box);
+  let closed = false;
+  function close(result) {
+    if (closed) return;
+    closed = true;
+    scrim.remove();
+    overlays.splice(overlays.indexOf(ctl), 1);
+    if (prev && document.contains(prev) && prev.focus) prev.focus();
+    if (o.onClose) o.onClose(result);
+  }
+  scrim.addEventListener('mousedown', e => { if (e.target === scrim && !o.locked) close(); });
+  box.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !o.locked) { e.stopPropagation(); close(); return; }
+    if (e.key !== 'Tab') return;
+    const f = [...box.querySelectorAll('a[href],button,input,select,textarea,[tabindex="0"]')].filter(x => !x.disabled && x.offsetParent !== null);
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === box)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+  const ctl = { close, box, body };
+  overlays.push(ctl);
+  document.body.appendChild(scrim);
+  const auto = box.querySelector('[data-autofocus]') || body.querySelector('input:not([type=hidden]):not(:disabled),select,textarea') || box;
+  auto.focus();
+  return ctl;
+}
+function closeAllOverlays() { overlays.slice().forEach(o => o.close()); if (typeof closeMenu === 'function') closeMenu(); }
+function confirmDlg(o) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (!done) { done = true; resolve(v); } };
+    const ok = h('button', { class: 'btn ' + (o.danger ? 'danger' : 'primary'), type: 'button', onclick: () => { finish(true); ctl.close(); } }, o.confirmText || '确定');
+    const cancel = h('button', { class: 'btn', type: 'button', 'data-autofocus': '', onclick: () => ctl.close() }, '取消');
+    const ctl = openOverlay('modal', { title: o.title, body: [h('p', null, o.message), o.detail ? h('p', { class: 'sub', style: 'margin-top:8px' }, o.detail) : null], footer: [cancel, ok], onClose: () => finish(false) });
+  });
+}
+function showSecret(title, plain, note) {
+  const ctl = openOverlay('modal', {
+    title, locked: true,
+    body: [
+      h('div', { class: 'secret', tabindex: '0', 'aria-label': '密钥明文' }, plain),
+      h('div', { style: 'margin-top:10px' }, copyBtn(() => plain, '复制密钥')),
+      h('div', { class: 'callout', role: 'alert' }, '请立即复制并妥善保存。关闭后将无法再次查看这把密钥的明文，遗失后只能轮换。'),
+      note ? h('p', { class: 'sub', style: 'margin-top:10px' }, note) : null,
+    ],
+    footer: h('button', { class: 'btn primary', type: 'button', 'data-autofocus': '', onclick: () => ctl.close() }, '我已保存，关闭'),
+  });
+}
+
+// ---------- form helpers ----------
+let uid = 0;
+function inp(attrs) { return h('input', Object.assign({ class: 'in', autocomplete: 'off', spellcheck: 'false' }, attrs)); }
+function num(attrs) { return inp(Object.assign({ type: 'number', min: '0', inputmode: 'decimal' }, attrs)); }
+function sel(options, value, attrs) {
+  const mk = o => h('option', { value: o[0] }, o[1]);
+  const kids = options.map(o => o.group ? h('optgroup', { label: o.group }, o.items.map(mk)) : mk(o));
+  return h('select', Object.assign({ class: 'in', value: value == null ? '' : value }, attrs), kids);
+}
+function field(label, control, hint, wide) {
+  const labelled = /^(INPUT|SELECT|TEXTAREA)$/.test(control.tagName);
+  if (labelled && !control.id) control.id = 'f' + (++uid);
+  if (!labelled) { control.setAttribute('role', 'group'); control.setAttribute('aria-label', label); }
+  return h('div', { class: 'field' + (wide ? ' wide' : '') },
+    labelled ? h('label', { for: control.id }, label) : h('div', { class: 'lbl' }, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
+}
+function checkbox(label, checked, attrs) {
+  const box = h('input', Object.assign({ type: 'checkbox', checked: !!checked }, attrs));
+  const el = h('label', { class: 'check' }, box, h('span', null, label));
+  el.box = box;
+  return el;
+}
+function numVal(el) { const v = el.value.trim(); return v === '' ? null : Number(v); }
+function listVal(el) { return el.value.split(/[\s,，;；]+/).map(s => s.trim()).filter(Boolean); }
+function jsonVal(el, label) {
+  const v = el.value.trim();
+  if (!v) return null;
+  let o;
+  try { o = JSON.parse(v); } catch (e) { throw new Error(label + ' 不是合法的 JSON'); }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(label + ' 必须是 JSON 对象');
+  return o;
+}
+// models multi-select: known groups as checkboxes + free text for wildcards
+function modelPicker(groups, selected) {
+  const set = new Set(selected || []);
+  const all = [...new Set([...(groups || []), ...set])];
+  const box = h('div', { class: 'pick' });
+  function paint() {
+    mount(box, all.length ? all.map(m => checkbox(m, set.has(m), { onchange: e => { e.target.checked ? set.add(m) : set.delete(m); } }))
+      : h('div', { class: 'pick-empty' }, '尚未配置模型，可在下方手动输入'));
+  }
+  const add = inp({ placeholder: '手动添加，支持通配符，如 qwen-*', 'aria-label': '手动添加模型或通配符' });
+  const doAdd = () => { listVal(add).forEach(m => { if (!all.includes(m)) all.push(m); set.add(m); }); add.value = ''; paint(); };
+  add.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } });
+  paint();
+  const el = h('div', { style: 'display:grid;gap:6px' }, box, h('div', { class: 'inline' }, add, h('button', { class: 'btn', type: 'button', onclick: doAdd }, '添加')));
+  return { el, get: () => { doAdd(); return all.filter(m => set.has(m)); } };
+}
+function budgetDurationSel(cur) {
+  const opts = [['', '不重置（一次性预算）'], ['1d', '每日'], ['7d', '每周'], ['1mo', '每月']];
+  if (cur && !opts.some(o => o[0] === cur)) opts.push([cur, fmtSpan(cur) + '（' + cur + '）']);
+  return sel(opts, cur || '');
+}
+// Opens a drawer holding a <form>; onSubmit may throw to surface an error toast.
+function formDrawer(o) {
+  const formId = 'form' + (++uid);
+  const save = h('button', { class: 'btn primary', type: 'submit', form: formId }, o.saveText || '保存');
+  const cancel = h('button', { class: 'btn', type: 'button', onclick: () => ctl.close() }, '取消');
+  const form = h('form', { class: 'form', id: formId, novalidate: null, onsubmit: async e => {
+    e.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    try { await o.onSubmit(); ctl.close(); }
+    catch (err) { fail(err); }
+    finally { save.disabled = false; }
+  } }, o.fields);
+  const ctl = openOverlay('drawer', { title: o.title, body: form, footer: [cancel, save], wide: o.wide });
+  return ctl;
+}
+// Only send fields that changed (some, like budget_duration, have side effects when present).
+function changed(next, orig) {
+  const out = {};
+  for (const k in next) if (JSON.stringify(next[k]) !== JSON.stringify(orig[k])) out[k] = next[k];
+  return out;
+}
+
+// ---------- table / list ----------
+function stateBox(kind, title, desc, action) {
+  return h('div', { class: 'state' + (kind === 'err' ? ' err' : '') },
+    kind === 'loading' ? h('div', { class: 'spin', 'aria-hidden': 'true' }) : null,
+    h('div', { class: kind === 'loading' ? '' : 'state-t' }, title), desc ? h('div', null, desc) : null, action || null);
+}
+function buildTable(columns, rows, onRow, group) {
+  const thead = h('thead', null, h('tr', null, columns.map(c => h('th', { class: c.cls || null, scope: 'col' }, c.title))));
+  let lastGroup;
+  const tbody = h('tbody', null, rows.map(row => {
+    let head = null;
+    if (group && group.key(row) !== lastGroup) { lastGroup = group.key(row); head = h('tr', { class: 'grouprow' }, h('td', { colspan: String(columns.length) }, group.head(lastGroup))); }
+    const tr = h('tr', onRow ? { class: 'click', tabindex: '0' } : null, columns.map(c => {
+      let v = c.cell(row);
+      if (v == null || v === '') v = h('span', { class: 'muted' }, '—');
+      return h('td', { class: c.cls || null }, h('div', { class: 'c' }, v));
+    }));
+    if (onRow) {
+      tr.addEventListener('click', e => { if (!e.target.closest('button,a,input,select')) onRow(row); });
+      tr.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === tr) onRow(row); });
+    }
+    return [head, tr];
+  }));
+  return h('div', { class: 'tablewrap' }, h('table', { class: 't' }, thead, tbody));
+}
+// Server-paginated list with loading / error / empty states.
+function listView(o) {
+  const st = { offset: 0, limit: o.pageSize || 20, seq: 0 };
+  const el = h('div', { class: 'panel' });
+  async function load() {
+    const seq = ++st.seq;
+    mount(el, stateBox('loading', '正在加载…'));
+    let res;
+    try { res = await o.fetch(st.limit, st.offset); }
+    catch (e) {
+      if (seq !== st.seq || e.auth) return;
+      mount(el, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: load }, '重试')));
+      return;
+    }
+    if (seq !== st.seq) return;
+    const rows = (res && res.data) || [];
+    const total = res && typeof res.total === 'number' ? res.total : rows.length;
+    if (!rows.length && st.offset > 0) { st.offset = Math.max(0, st.offset - st.limit); return load(); }
+    if (!rows.length) { mount(el, stateBox('empty', o.emptyTitle || '暂无数据', o.emptyDesc, o.emptyAction ? o.emptyAction() : null)); return; }
+    const pages = Math.max(1, Math.ceil(total / st.limit)), page = Math.floor(st.offset / st.limit) + 1;
+    mount(el, buildTable(o.columns, rows, o.onRow), h('div', { class: 'pager' },
+      h('span', { class: 'num' }, '共 ' + fmtInt(total) + ' 条'), h('span', { class: 'grow' }),
+      h('span', { class: 'num' }, '第 ' + page + ' / ' + pages + ' 页'),
+      h('button', { class: 'btn sm', type: 'button', disabled: page <= 1, onclick: () => { st.offset = Math.max(0, st.offset - st.limit); load(); } }, '上一页'),
+      h('button', { class: 'btn sm', type: 'button', disabled: page >= pages, onclick: () => { st.offset += st.limit; load(); } }, '下一页')));
+  }
+  return { el, reload: load, reset: () => { st.offset = 0; return load(); } };
+}
+let menuEl = null;
+function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
+document.addEventListener('mousedown', e => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }, true);
+window.addEventListener('scroll', closeMenu, true);
+window.addEventListener('resize', closeMenu);
+function menuBtn(label, items) {
+  const b = h('button', { class: 'link', type: 'button', 'aria-haspopup': 'menu' }, label);
+  b.addEventListener('click', () => {
+    if (menuEl) { closeMenu(); return; }
+    const r = b.getBoundingClientRect();
+    menuEl = h('div', { class: 'menu', role: 'menu' }, items.map(it => h('button', { type: 'button', role: 'menuitem', class: it.danger ? 'danger' : null, disabled: it.disabled, title: it.title, onclick: () => { closeMenu(); it.onclick(); } }, it.label)));
+    document.body.appendChild(menuEl);
+    const mh = menuEl.offsetHeight;
+    menuEl.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
+    menuEl.style.top = (r.bottom + mh + 8 > window.innerHeight ? r.top - mh - 4 : r.bottom + 4) + 'px';
+    menuEl.addEventListener('keydown', e => {
+      const btns = [...menuEl.querySelectorAll('button:not(:disabled)')], i = btns.indexOf(document.activeElement);
+      if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMenu(); b.focus(); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); btns[(i + 1) % btns.length].focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); btns[(i - 1 + btns.length) % btns.length].focus(); }
+    });
+    const first = menuEl.querySelector('button:not(:disabled)');
+    if (first) first.focus();
+  });
+  return b;
+}
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+function budgetCell(spend, max, duration) {
+  spend = Number(spend) || 0;
+  if (max == null) return h('div', { class: 'meter' }, h('span', { class: 'num' }, fmtCNY(spend), h('span', { class: 'muted' }, ' / 不限')));
+  const ratio = max > 0 ? spend / max : (spend > 0 ? 1 : 0);
+  const cls = ratio >= 1 ? ' bad' : ratio >= 0.8 ? ' warn' : '';
+  const fill = h('div', { class: 'meter-fill' });
+  fill.style.width = Math.min(100, Math.max(0, ratio * 100)).toFixed(1) + '%';
+  return h('div', { class: 'meter' + cls, title: '已用 ' + fmtPct(spend, max) + (duration ? '，' + fmtSpan(duration) + '重置' : '') },
+    h('span', { class: 'num' }, fmtCNY(spend), h('span', { class: 'muted' }, ' / ' + fmtCNY(max).replace(/\.00$/, '') + (duration ? ' ' + fmtSpan(duration) : ''))),
+    h('div', { class: 'meter-track', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(Math.min(1, ratio) * 100)), 'aria-label': '预算使用' }, fill));
+}
+function modelsCell(models) {
+  if (!models || !models.length) return h('span', { class: 'muted' }, '全部模型');
+  return [models.slice(0, 2).map(m => h('span', { class: 'chip', title: m }, m)), models.length > 2 ? h('span', { class: 'muted nowrap', title: models.join('\n') }, '+' + (models.length - 2)) : null];
+}
+function limitCell(rpm, tpm) {
+  if (!rpm && !tpm) return h('span', { class: 'muted' }, '不限');
+  return h('span', { class: 'num nowrap' }, (rpm ? fmtCompact(rpm).replace(' ', '') : '不限') + ' / ' + (tpm ? fmtCompact(tpm).replace(' ', '') : '不限'));
+}
+
+// ---------- shared lookups ----------
+async function allTeams() { try { return ((await GET('/team/list', { limit: 1000 })) || {}).data || []; } catch (e) { if (e.auth) throw e; return []; } }
+async function allUsers() { try { return ((await GET('/user/list', { limit: 1000 })) || {}).data || []; } catch (e) { if (e.auth) throw e; return []; } }
+async function allKeys() { try { return ((await GET('/key/list', { limit: 1000 })) || {}).data || []; } catch (e) { if (e.auth) throw e; return []; } }
+async function modelGroups() {
+  try { return [...new Set((((await GET('/model/info')) || {}).data || []).map(m => m.model_name))]; }
+  catch (e) { if (e.auth) throw e; return []; }
+}
+function teamName(teams, id) { const t = teams.find(x => x.team_id === id); return t && t.team_alias ? t.team_alias : id; }
+
+// =====================================================================
+// Pages
+// =====================================================================
+const PAGES = [
+  { id: 'overview', title: '概览', icon: 'overview', render: pageOverview },
+  { id: 'keys', title: 'API 密钥', icon: 'keys', render: pageKeys },
+  { id: 'teams', title: '团队', icon: 'teams', render: pageTeams },
+  { id: 'users', title: '用户', icon: 'users', render: pageUsers },
+  { id: 'models', title: '模型', icon: 'models', render: pageModels, sep: true },
+  { id: 'logs', title: '调用日志', icon: 'logs', render: pageLogs, sep: true },
+  { id: 'audit', title: '审计日志', icon: 'audit', render: pageAudit },
+  { id: 'system', title: '系统', icon: 'system', render: pageSystem, sep: true },
+];
+
+// ---------- login ----------
+function renderLogin(message) {
+  closeAllOverlays();
+  const key = inp({ type: 'password', id: 'login-key', placeholder: 'sk-…', autocomplete: 'off', required: true });
+  const err = h('div', { class: 'login-err', role: 'alert' }, message || '');
+  const btn = h('button', { class: 'btn primary', type: 'submit' }, '登录');
+  const form = h('form', { class: 'login-form', onsubmit: async e => {
+    e.preventDefault();
+    const k = key.value.trim();
+    if (!k) { err.textContent = '请输入管理密钥'; key.focus(); return; }
+    btn.disabled = true; btn.textContent = '正在验证…'; err.textContent = '';
+    try {
+      const st = await api('GET', '/admin/status', undefined, { key: k, login: true });
+      S.key = k;
+      try { sessionStorage.setItem(SS_KEY, k); } catch (x) {}
+      applyStatus(st);
+      route();
+    } catch (ex) {
+      err.textContent = ex.status === 401 ? '密钥无效，请检查后重试' : ex.message;
+      btn.disabled = false; btn.textContent = '登录';
+      key.select();
+    }
+  } },
+    h('h1', null, '登录控制台'),
+    h('p', { class: 'sub' }, '使用主密钥，或具有管理员 / 只读角色的密钥登录。'),
+    h('div', { class: 'field' }, h('label', { for: 'login-key' }, '管理密钥'), key),
+    btn, err,
+    h('p', { class: 'sub' }, '密钥只保存在当前浏览器标签页的会话中，关闭标签页或退出登录后即清除。'));
+  mount(document.getElementById('app'), h('div', { class: 'login' },
+    h('div', { class: 'login-side' },
+      h('div', null, h('div', { class: 'brand-name' }, brandMark(), 'stllm'), h('p', null, '企业大模型统一接入网关：一套接口接入境内外与私有化模型，密钥、预算、限流与审计集中管理。')),
+      h('div', { class: 'login-facts' }, h('div', null, '所有界面资源随程序内置，可在隔离内网中使用'), h('div', null, '管理操作全部写入审计日志'), h('div', null, '密钥只以摘要形式存储，明文仅在创建时显示一次'))),
+    h('div', { class: 'login-main' }, h('div', { class: 'login-theme' }, themeBtn()), form)));
+  key.focus();
+}
+function logout(message) {
+  S.key = null; S.status = null; S.role = ''; S.canWrite = false; S.isMaster = false;
+  try { sessionStorage.removeItem(SS_KEY); } catch (e) {}
+  renderLogin(message);
+}
+function applyStatus(st) {
+  S.status = st || {};
+  S.role = S.status.role || '';
+  S.isMaster = S.role === 'master';
+  S.canWrite = S.isMaster || S.role === 'admin';
+}
+
+// ---------- shell + routing ----------
+let pageSeq = 0;
+function parseHash() {
+  const raw = location.hash.replace(/^#\/?/, '');
+  const i = raw.indexOf('?');
+  const id = i < 0 ? raw : raw.slice(0, i);
+  const params = {};
+  if (i >= 0) new URLSearchParams(raw.slice(i + 1)).forEach((v, k) => { params[k] = v; });
+  return { id, params };
+}
+function renderShell(page) {
+  const st = S.status || {};
+  const nav = h('nav', { class: 'nav', 'aria-label': '主导航' }, PAGES.map(p => [
+    p.sep ? h('div', { class: 'sep', role: 'presentation' }) : null,
+    h('a', { href: '#/' + p.id, 'aria-current': p.id === page.id ? 'page' : null }, icon(p.icon), p.title)]));
+  const content = h('main', { class: 'page', id: 'page' });
+  const shell = h('div', { class: 'shell' },
+    h('aside', { class: 'side' },
+      h('div', { class: 'brand' }, h('div', { class: 'brand-name' }, brandMark(), 'stllm'), h('div', { class: 'brand-sub' }, '模型网关控制台')),
+      nav,
+      h('div', { class: 'side-foot' },
+        h('div', { class: 'row' }, h('span', { class: 'dot' + (st.db_ok ? '' : ' bad') }), st.db_ok ? '数据库正常' : '数据库异常'),
+        h('div', { class: 'row mono' }, '版本 ' + (st.version || '—')))),
+    h('div', { class: 'main' },
+      h('header', { class: 'top' },
+        h('h1', null, page.title),
+        h('span', { class: 'badge plain ' + (S.canWrite ? 'accent' : 'warn'), title: '当前登录身份' }, ROLE[S.role] || S.role || '未知'),
+        themeBtn(),
+        h('button', { class: 'btn', type: 'button', 'aria-label': '退出登录', onclick: () => logout('') }, icon('logout'), h('span', { class: 'hide-s' }, '退出登录'))),
+      content));
+  mount(document.getElementById('app'), shell);
+  if (!S.canWrite) content.appendChild(h('div', { class: 'readonly-note' }, '当前为只读身份：可以查看全部数据，但不能创建、修改或删除。'));
+  return content;
+}
+async function route() {
+  const seq = ++pageSeq;
+  closeAllOverlays();
+  if (!S.key) { renderLogin(''); return; }
+  if (!S.status) {
+    mount(document.getElementById('app'), stateBox('loading', '正在连接网关…'));
+    try { applyStatus(await GET('/admin/status')); }
+    catch (e) {
+      if (e.auth || seq !== pageSeq) return;
+      if (e.status === 403) { logout(e.message); return; }
+      mount(document.getElementById('app'), stateBox('err', '无法连接网关', e.message, h('div', { class: 'inline' },
+        h('button', { class: 'btn primary', type: 'button', onclick: route }, '重试'), h('button', { class: 'btn', type: 'button', onclick: () => logout('') }, '退出登录'))));
+      return;
+    }
+    if (seq !== pageSeq) return;
+  }
+  const { id, params } = parseHash();
+  const page = PAGES.find(p => p.id === id);
+  if (!page) { location.replace('#/overview'); return; }
+  document.title = page.title + ' - stllm 控制台';
+  const root = renderShell(page);
+  try { await page.render(root, params, () => seq === pageSeq); }
+  catch (e) { if (!e.auth && seq === pageSeq) root.appendChild(h('div', { class: 'panel' }, stateBox('err', '页面加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: route }, '重试')))); }
+}
+window.addEventListener('hashchange', route);
+
+// ---------- 概览 ----------
+function serverDay(d) {
+  const tz = S.status && S.status.settings && S.status.settings.timezone;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz || undefined, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d);
+    const g = t => parts.find(p => p.type === t).value;
+    return g('year') + '-' + g('month') + '-' + g('day');
+  } catch (e) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+}
+function addDays(day, n) { const d = new Date(day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function niceTicks(max, integer) {
+  if (!(max > 0)) max = integer ? 4 : 1;
+  const raw = max / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / p;
+  let step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
+  if (integer) step = Math.max(1, Math.ceil(step));
+  const out = [];
+  for (let v = 0; v < max + step * 0.999; v += step) out.push(+v.toPrecision(12));
+  return out;
+}
+// One measure per chart (no dual axis). kind: 'bar' | 'line'. rows: [{day, ...}]
+function trendChart(o) {
+  const box = h('div', { class: 'chart' });
+  const tip = h('div', { class: 'tip', hidden: true });
+  function draw() {
+    const W = Math.max(280, box.clientWidth || 600), H = 168, L = 52, R = 14, T = 10, B = 24;
+    const iw = W - L - R, ih = H - T - B, n = o.rows.length;
+    const vals = o.rows.map(o.value);
+    const ticks = niceTicks(Math.max(0, ...vals), o.integer);
+    const top = ticks[ticks.length - 1];
+    const y = v => T + ih - (v / top) * ih;
+    const band = iw / n, cx = i => L + band * (i + 0.5);
+    const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, height: H, role: 'img', 'aria-label': o.title + '，共 ' + n + ' 天，可切换为表格查看具体数值' });
+    ticks.forEach((t, i) => {
+      svg.appendChild(sv('line', { x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: i === 0 ? 'var(--axis)' : 'var(--grid)', 'stroke-width': 1 }));
+      svg.appendChild(sv('text', { x: L - 8, y: y(t) + 4, 'text-anchor': 'end' }, o.tick(t)));
+    });
+    const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(iw / 52))));
+    o.rows.forEach((r, i) => { if ((n - 1 - i) % every === 0) svg.appendChild(sv('text', { x: cx(i), y: H - 6, 'text-anchor': 'middle' }, r.day.slice(5))); });
+    const marks = [];
+    if (o.kind === 'bar') {
+      const bw = Math.max(2, Math.min(24, band - 2));
+      vals.forEach((v, i) => {
+        const hgt = Math.max(v > 0 ? 1.5 : 0, T + ih - y(v)), x = cx(i) - bw / 2, yy = T + ih - hgt, rr = Math.min(4, bw / 2, hgt);
+        const d = 'M' + x + ' ' + (T + ih) + 'V' + (yy + rr) + 'Q' + x + ' ' + yy + ' ' + (x + rr) + ' ' + yy + 'H' + (x + bw - rr) + 'Q' + (x + bw) + ' ' + yy + ' ' + (x + bw) + ' ' + (yy + rr) + 'V' + (T + ih) + 'Z';
+        const m = sv('path', { d, fill: 'var(--series)' });
+        marks.push(m); svg.appendChild(m);
+      });
+    } else {
+      const pts = vals.map((v, i) => cx(i) + ' ' + y(v));
+      svg.appendChild(sv('path', { d: 'M' + cx(0) + ' ' + (T + ih) + 'L' + pts.join('L') + 'L' + cx(n - 1) + ' ' + (T + ih) + 'Z', fill: 'var(--series-soft)' }));
+      svg.appendChild(sv('path', { d: 'M' + pts.join('L'), fill: 'none', stroke: 'var(--series)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+      vals.forEach((v, i) => {
+        const m = sv('circle', { cx: cx(i), cy: y(v), r: 4, fill: 'var(--series)', stroke: 'var(--surface)', 'stroke-width': 2, opacity: i === n - 1 ? 1 : 0 });
+        marks.push(m); svg.appendChild(m);
+      });
+    }
+    const cross = sv('line', { y1: T, y2: T + ih, stroke: 'var(--axis)', 'stroke-width': 1, opacity: 0 });
+    svg.insertBefore(cross, svg.firstChild);
+    const hit = sv('rect', { x: L, y: T, width: iw, height: ih + B, fill: 'transparent' });
+    svg.appendChild(hit);
+    const leave = () => {
+      tip.hidden = true; cross.setAttribute('opacity', 0);
+      marks.forEach((m, i) => m.setAttribute('opacity', o.kind === 'bar' ? 1 : (i === n - 1 ? 1 : 0)));
+    };
+    hit.addEventListener('mousemove', e => {
+      const rect = svg.getBoundingClientRect();
+      const px = (e.clientX - rect.left) * (W / rect.width);
+      const i = Math.max(0, Math.min(n - 1, Math.floor((px - L) / band)));
+      cross.setAttribute('x1', cx(i)); cross.setAttribute('x2', cx(i)); cross.setAttribute('opacity', 1);
+      marks.forEach((m, j) => m.setAttribute('opacity', o.kind === 'bar' ? (j === i ? 1 : 0.45) : (j === i ? 1 : 0)));
+      mount(tip, h('b', null, o.rows[i].day), o.tip(o.rows[i]).map(p => h('div', null, h('span', null, p[0]), h('span', null, p[1]))));
+      tip.hidden = false;
+      const tx = cx(i) / W * rect.width;
+      tip.style.top = '6px';
+      if (tx > rect.width / 2) { tip.style.left = 'auto'; tip.style.right = (rect.width - tx + 12) + 'px'; }
+      else { tip.style.right = 'auto'; tip.style.left = (tx + 12) + 'px'; }
+    });
+    hit.addEventListener('mouseleave', leave);
+    mount(box, svg, tip);
+  }
+  if (window.ResizeObserver) {
+    let w = 0;
+    new ResizeObserver(() => { if (box.isConnected && Math.abs(box.clientWidth - w) > 2) { w = box.clientWidth; draw(); } }).observe(box);
+  }
+  setTimeout(draw, 0);
+  return h('div', null, h('div', { class: 'chart-t' }, o.title), box);
+}
+function barList(rows, label, emptyText) {
+  if (!rows.length) return stateBox('empty', emptyText || '所选时间范围内没有调用');
+  const max = Math.max(...rows.map(r => r.cost), 0) || 1;
+  return h('div', { class: 'bars' }, rows.map(r => {
+    const fill = h('div', { class: 'bar-fill' });
+    fill.style.width = Math.max(0, r.cost / max * 100).toFixed(1) + '%';
+    return h('div', { class: 'bar-row', title: fmtInt(r.requests) + ' 次请求，' + fmtCompact(r.total_tokens) + ' tokens' },
+      h('div', { class: 'bar-head' }, h('span', { class: 'bar-name' }, label(r)), h('span', { class: 'bar-val' }, fmtCNY(r.cost))),
+      h('div', { class: 'bar-track' }, fill));
+  }));
+}
+async function pageOverview(root, params, alive) {
+  const RANGES = [['today', '今天', 1], ['7d', '近 7 天', 7], ['30d', '近 30 天', 30]];
+  let range = '7d';
+  try { const r = sessionStorage.getItem('stllm_range'); if (RANGES.some(x => x[0] === r)) range = r; } catch (e) {}
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': '统计时间范围' });
+  const body = h('div', { class: 'grid' });
+  const refresh = h('button', { class: 'btn', type: 'button', onclick: () => load() }, icon('refresh'), '刷新');
+  function paintSeg() {
+    mount(seg, RANGES.map(r => h('button', { type: 'button', 'aria-pressed': String(r[0] === range), onclick: () => { range = r[0]; try { sessionStorage.setItem('stllm_range', range); } catch (e) {} paintSeg(); load(); } }, r[1])));
+  }
+  paintSeg();
+  root.appendChild(h('div', { class: 'toolbar' }, seg, h('span', { class: 'grow' }), refresh));
+  root.appendChild(body);
+  let seq = 0;
+  async function load() {
+    const my = ++seq;
+    const days = RANGES.find(r => r[0] === range)[2];
+    const today = serverDay(new Date());
+    const q = { start_date: addDays(today, -(days - 1)), end_date: today };
+    const trendDays = Math.max(days, 7);
+    const tq = { start_date: addDays(today, -(trendDays - 1)), end_date: today };
+    mount(body, h('div', { class: 'panel' }, stateBox('loading', '正在加载统计数据…')));
+    const jobs = [GET('/spend/summary', q), GET('/spend/summary', Object.assign({ group_by: 'day' }, tq)), GET('/spend/summary', Object.assign({ group_by: 'model' }, q)),
+      GET('/spend/summary', Object.assign({ group_by: 'team' }, q)), GET('/spend/summary', Object.assign({ group_by: 'key' }, q)), GET('/admin/status'), allTeams(), allKeys()];
+    const res = await Promise.allSettled(jobs);
+    if (my !== seq || !alive()) return;
+    if (res.some(r => r.status === 'rejected' && r.reason && r.reason.auth)) return;
+    const val = i => res[i].status === 'fulfilled' ? res[i].value : null;
+    const errOf = i => res[i].status === 'rejected' ? res[i].reason.message : '';
+    const rowsOf = i => (val(i) && val(i).data) || [];
+    if (val(5)) applyStatus(val(5));
+    const teams = val(6) || [], keys = val(7) || [];
+    clear(body);
+
+    // KPI tiles
+    if (!val(0)) body.appendChild(h('div', { class: 'panel' }, stateBox('err', '统计数据加载失败', errOf(0), h('button', { class: 'btn', type: 'button', onclick: load }, '重试'))));
+    else {
+      const t = rowsOf(0)[0] || {};
+      const req = t.requests || 0, failN = t.failures || 0;
+      const kpi = (label, value, unit, sub) => h('div', { class: 'kpi' }, h('div', { class: 'kpi-l' }, label), h('div', { class: 'kpi-v', title: sub || null }, value, unit ? h('small', null, unit) : null), h('div', { class: 'kpi-s' }, sub || ' '));
+      const compact = fmtCompact(t.total_tokens || 0).split(' ');
+      body.appendChild(h('section', { class: 'kpis', 'aria-label': '关键指标' },
+        kpi('请求数', fmtInt(req), '', !req ? '暂无请求' : failN ? fmtInt(failN) + ' 次未成功' : '全部成功'),
+        kpi('成功率', req ? fmtPct(req - failN, req) : '—', '', req ? '成功 ' + fmtInt(req - failN) + ' 次' : '暂无请求'),
+        kpi('总费用', fmtCNYCompact(t.cost || 0), '', req ? '平均每次 ' + fmtCNY((t.cost || 0) / req, true) : ''),
+        kpi('Token 用量', compact[0], compact[1] || '', '输入 ' + fmtCompact(t.prompt_tokens || 0) + '，输出 ' + fmtCompact(t.completion_tokens || 0)),
+        kpi('平均延迟', req ? fmtMs(t.avg_latency_ms).replace(/ (ms|s)$/, '') : '—', req ? (/ s$/.test(fmtMs(t.avg_latency_ms)) ? 's' : 'ms') : '', '请求完成耗时均值'),
+        kpi('缓存命中率', req ? fmtPct(t.cache_hits || 0, req) : '—', '', fmtInt(t.cache_hits || 0) + ' 次命中')));
+    }
+
+    // deployment health strip
+    const deps = (S.status && S.status.deployments) || [];
+    const cooling = deps.filter(d => !d.Healthy);
+    const healthBody = !deps.length ? stateBox('empty', '尚未配置模型部署', '在“模型”页面添加第一个模型后，这里会显示各部署的实时状态。', S.canWrite ? h('a', { class: 'btn', href: '#/models' }, '前往模型页面') : null)
+      : [h('div', { class: 'rack-wrap' },
+          h('div', { class: 'rack' }, deps.map(d => h('a', { href: '#/models', class: d.Healthy ? '' : 'cool', title: d.Group + ' → ' + d.Provider + '/' + d.UpstreamModel + '：' + (d.Healthy ? '健康' : '冷却中'), 'aria-label': d.Group + ' ' + d.Provider + ' ' + (d.Healthy ? '健康' : '冷却中') }))),
+          h('div', { class: 'rack-sum' }, h('span', null, h('b', { class: 'num' }, String(deps.length - cooling.length)), '健康'), h('span', null, h('b', { class: 'num' }, String(cooling.length)), '冷却中'))),
+        cooling.length ? h('div', { class: 'cool-list' }, cooling.map(d => h('div', null, badge('冷却中', 'bad'), h('span', { class: 'mono' }, d.Group + ' → ' + d.Provider + '/' + d.UpstreamModel),
+          h('span', { class: 'sub' }, '至 ' + fmtTime(d.CooldownUntil)), d.LastError ? h('span', { class: 'sub' }, d.LastError) : null))) : null];
+    body.appendChild(h('section', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, '部署健康'), h('span', { class: 'sub' }, '每格代表一个上游部署'), h('span', { class: 'grow' }), h('a', { href: '#/models' }, '查看全部部署')), h('div', { class: 'panel-b' }, healthBody)));
+
+    // trend
+    const byDay = {};
+    rowsOf(1).forEach(r => { byDay[r.group] = r; });
+    const series = [];
+    for (let i = trendDays - 1; i >= 0; i--) { const d = addDays(today, -i); series.push(Object.assign({ day: d, requests: 0, failures: 0, cost: 0, total_tokens: 0 }, byDay[d] || {})); }
+    const tipRows = r => [['费用', fmtCNY(r.cost, true)], ['请求数', fmtInt(r.requests)], ['未成功', fmtInt(r.failures)], ['Tokens', fmtCompact(r.total_tokens)]];
+    let asTable = false;
+    const trendBody = h('div', { class: 'panel-b' });
+    const toggle = h('button', { class: 'btn sm', type: 'button', onclick: () => { asTable = !asTable; paintTrend(); } });
+    function paintTrend() {
+      toggle.textContent = asTable ? '显示图表' : '显示表格';
+      if (!val(1)) { mount(trendBody, stateBox('err', '趋势数据加载失败', errOf(1))); return; }
+      if (!series.some(r => r.requests > 0)) { toggle.hidden = true; mount(trendBody, stateBox('empty', '近 ' + trendDays + ' 天没有调用', '应用通过网关发起请求后，这里会显示每日费用与请求数。')); return; }
+      if (asTable) {
+        mount(trendBody, buildTable([{ title: '日期', cell: r => r.day }, { title: '费用', cls: 'r num', cell: r => fmtCNY(r.cost, true) }, { title: '请求数', cls: 'r num', cell: r => fmtInt(r.requests) },
+          { title: '未成功', cls: 'r num', cell: r => fmtInt(r.failures) }, { title: 'Tokens', cls: 'r num', cell: r => fmtInt(r.total_tokens) }], series.slice().reverse()));
+        return;
+      }
+      mount(trendBody, h('div', { class: 'grid cols-2' },
+        trendChart({ title: '每日费用（¥）', kind: 'bar', rows: series, value: r => r.cost || 0, tick: v => '¥' + (v > 0 && v < 10 ? trimZeros(v.toFixed(2)) : fmtCompact(v).replace(' ', '')), tip: tipRows }),
+        trendChart({ title: '每日请求数', kind: 'line', integer: true, rows: series, value: r => r.requests || 0, tick: v => fmtCompact(v).replace(' ', ''), tip: tipRows })));
+    }
+    paintTrend();
+    body.appendChild(h('section', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, '费用与请求趋势'), h('span', { class: 'sub' }, '近 ' + trendDays + ' 天，按日汇总'), h('span', { class: 'grow' }), toggle), trendBody));
+
+    // top lists
+    const keyMap = {};
+    keys.forEach(k => { keyMap[k.token] = k; });
+    const top = (i, label, empty) => val(i) ? barList(rowsOf(i).slice().sort((a, b) => b.cost - a.cost).slice(0, 6), label, empty) : stateBox('err', '加载失败', errOf(i));
+    const rangeLabel = RANGES.find(r => r[0] === range)[1];
+    const listPanel = (title, content) => h('section', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, title), h('span', { class: 'sub' }, rangeLabel + '，按费用')), h('div', { class: 'panel-b' }, content));
+    body.appendChild(h('div', { class: 'grid cols-3' },
+      listPanel('模型排行', top(2, r => r.group || '（未知模型）')),
+      listPanel('团队排行', top(3, r => r.group ? teamName(teams, r.group) : '（未归属团队）')),
+      listPanel('密钥排行', top(4, r => { const k = keyMap[r.group]; return k ? (k.key_alias || k.key_prefix) : (r.group ? shortHash(r.group) : '（主密钥或已删除）'); }))));
+  }
+  await load();
+}
+
+// ---------- API 密钥 ----------
+function keyStatus(k) {
+  if (k.blocked) return badge('已禁用', 'bad');
+  const exp = validTime(k.expires);
+  if (exp && exp < new Date()) return badge('已过期', 'warn');
+  if (k.max_budget != null && (k.spend || 0) >= k.max_budget) return badge('预算用尽', 'warn');
+  return badge('正常', 'ok');
+}
+function keyColumns(teams, actions) {
+  const cols = [
+    { title: '别名', cell: k => [h('div', { class: 'cell-main' }, k.key_alias || h('span', { class: 'muted' }, '未命名')), k.role && k.role !== 'user' ? h('span', { class: 'badge plain accent' }, ROLE[k.role] || k.role) : null] },
+    { title: '密钥前缀', cell: k => h('span', { class: 'mono nowrap' }, k.key_prefix || k.key_name || '') },
+    { title: '团队', cell: k => k.team_id ? h('span', { title: k.team_id }, teamName(teams, k.team_id)) : null },
+    { title: '用户', cell: k => k.user_id ? h('span', { class: 'mono' }, k.user_id) : null },
+    { title: '模型范围', cell: k => [modelsCell(k.models), k.cn_only ? h('span', { class: 'badge plain accent', title: '只能调用境内与私有化部署的模型' }, '仅境内') : null] },
+    { title: '已用 / 预算', cell: k => budgetCell(k.spend, k.max_budget, k.budget_duration) },
+    { title: 'RPM / TPM', cell: k => limitCell(k.rpm_limit, k.tpm_limit) },
+    { title: '过期时间', cell: k => validTime(k.expires) ? h('div', { class: 'num nowrap' }, fmtTime(k.expires).slice(0, 10), h('div', { class: 'cell-sub' }, fmtTime(k.expires).slice(11))) : h('span', { class: 'muted nowrap' }, '永不过期') },
+    { title: '状态', cell: keyStatus },
+  ];
+  if (actions) cols.push({ title: '操作', cls: 'actions', cell: actions });
+  return cols;
+}
+async function pageKeys(root, params, alive) {
+  const teams = await allTeams();
+  if (!alive()) return;
+  const search = inp({ type: 'search', placeholder: '按别名或密钥前缀搜索', value: params.search || '' });
+  const teamSel = sel([['', '全部团队']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), params.team_id || '');
+  const list = listView({
+    columns: keyColumns(teams, S.canWrite ? k => {
+      const locked = k.role && k.role !== 'user' && !S.isMaster;
+      const tip = locked ? '管理角色的密钥只能由主密钥修改' : null;
+      return [
+        h('button', { class: 'link', type: 'button', disabled: locked, title: tip, onclick: () => keyForm(k, list.reload) }, '编辑'),
+        menuBtn('更多', [{ label: k.blocked ? '启用' : '禁用', onclick: () => toggleKey(k) }, { label: '轮换密钥', disabled: locked, title: tip, onclick: () => rotateKey(k) },
+          { label: '查看调用日志', onclick: () => { location.hash = '#/logs?api_key=' + encodeURIComponent(k.token); } }, { label: '删除', danger: true, disabled: locked, title: tip, onclick: () => deleteKey(k) }])];
+    } : null),
+    fetch: (limit, offset) => GET('/key/list', { search: search.value.trim(), team_id: teamSel.value, limit, offset }),
+    emptyTitle: '没有符合条件的密钥',
+    emptyDesc: '为应用或员工创建密钥后，可以分别设置模型范围、预算和限流。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => keyForm(null, list.reload) }, '创建密钥') : null,
+  });
+  search.addEventListener('input', debounce(() => list.reset(), 300));
+  teamSel.addEventListener('change', () => list.reset());
+  root.appendChild(h('div', { class: 'toolbar' },
+    h('label', { class: 'f w' }, h('span', null, '搜索'), search), h('label', { class: 'f' }, h('span', null, '团队'), teamSel), h('span', { class: 'grow' }),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => keyForm(null, list.reload) }, icon('plus'), '创建密钥') : null));
+  root.appendChild(list.el);
+  list.reload();
+  const label = k => k.key_alias || k.key_prefix || shortHash(k.token);
+  async function toggleKey(k) {
+    if (!k.blocked && !(await confirmDlg({ title: '禁用密钥', message: '禁用后，使用密钥“' + label(k) + '”的请求会立即被拒绝。可以随时重新启用。', confirmText: '禁用', danger: true }))) return;
+    try { await POST(k.blocked ? '/key/unblock' : '/key/block', { key: k.token }); toast(k.blocked ? '已启用密钥' : '已禁用密钥'); list.reload(); } catch (e) { fail(e); }
+  }
+  async function rotateKey(k) {
+    if (!(await confirmDlg({ title: '轮换密钥', message: '将为“' + label(k) + '”生成新的密钥，旧密钥立即失效。', detail: '配置、预算和历史用量保持不变；使用旧密钥的应用需要更新为新密钥。', confirmText: '轮换', danger: true }))) return;
+    try { const r = await POST('/key/regenerate', { key: k.token }); list.reload(); showSecret('新密钥已生成', r.key, '别名：' + (r.key_alias || '未命名')); } catch (e) { fail(e); }
+  }
+  async function deleteKey(k) {
+    if (!(await confirmDlg({ title: '删除密钥', message: '确定删除密钥“' + label(k) + '”吗？', detail: '删除后无法恢复，使用这把密钥的请求会立即被拒绝。历史调用日志会保留。', confirmText: '删除', danger: true }))) return;
+    try { await POST('/key/delete', { keys: [k.token] }); toast('已删除密钥'); list.reload(); } catch (e) { fail(e); }
+  }
+}
+async function keyForm(k, onDone) {
+  let groups, teams, users;
+  try { [groups, teams, users] = await Promise.all([modelGroups(), allTeams(), allUsers()]); } catch (e) { return fail(e); }
+  const edit = !!k;
+  k = k || {};
+  const guards = (S.status && S.status.guardrails) || [];
+  const alias = inp({ value: k.key_alias || '', maxlength: '128', placeholder: '例如：客服机器人-生产' });
+  const team = sel([['', '不归属团队']].concat(teams.map(t => [t.team_id, t.team_alias ? t.team_alias + '（' + t.team_id + '）' : t.team_id])), k.team_id || '');
+  if (k.team_id && !teams.some(t => t.team_id === k.team_id)) { team.appendChild(h('option', { value: k.team_id }, k.team_id)); team.value = k.team_id; }
+  const dl = h('datalist', { id: 'dl' + (++uid) }, users.map(u => h('option', { value: u.user_id }, u.user_alias || '')));
+  const user = inp({ value: k.user_id || '', list: dl.id, placeholder: '用户 ID，可留空' });
+  const picker = modelPicker(groups, k.models);
+  const budget = num({ value: k.max_budget == null ? '' : k.max_budget, step: 'any', placeholder: '留空表示不限' });
+  const bdur = budgetDurationSel(k.budget_duration);
+  const rpm = num({ value: k.rpm_limit || '', step: '1', placeholder: '不限' });
+  const tpm = num({ value: k.tpm_limit || '', step: '1', placeholder: '不限' });
+  const par = num({ value: k.max_parallel_requests || '', step: '1', placeholder: '不限' });
+  const durOpts = (edit ? [['keep', validTime(k.expires) ? '保持不变（' + fmtTime(k.expires) + ' 过期）' : '保持不变（永不过期）']] : []).concat([['', '永不过期'], ['30d', '30 天'], ['90d', '90 天'], ['6mo', '6 个月'], ['12mo', '1 年'], ['custom', '自定义…']]);
+  const dur = sel(durOpts, edit ? 'keep' : '');
+  const durCustom = inp({ placeholder: '如 12h、7d、2w、3mo', hidden: true, 'aria-label': '自定义有效期' });
+  dur.addEventListener('change', () => { durCustom.hidden = dur.value !== 'custom'; if (!durCustom.hidden) durCustom.focus(); });
+  const ips = h('textarea', { class: 'in', rows: '2', placeholder: '每行一个 IP 或 CIDR，如 10.20.0.0/16；留空表示不限制', spellcheck: 'false' });
+  ips.value = (k.allowed_ips || []).join('\n');
+  const cn = checkbox('仅限境内模型（只路由到境内与私有化部署）', k.cn_only);
+  const gset = new Set(k.guardrails || []);
+  const gbox = h('div', { class: 'pick' }, guards.length ? guards.map(g => checkbox(g, gset.has(g), { onchange: e => { e.target.checked ? gset.add(g) : gset.delete(g); } })) : h('div', { class: 'pick-empty' }, '配置文件中没有定义可选的安全护栏'));
+  const role = sel([['user', '普通（仅调用模型）'], ['viewer', '只读（可查看控制台）'], ['admin', '管理员（可管理控制台）']], k.role || 'user');
+  const custom = inp({ type: 'password', placeholder: '留空则自动生成；需以 sk- 开头，长度 20~200', autocomplete: 'new-password' });
+  const meta = h('textarea', { class: 'in mono', rows: '3', placeholder: '{"cost_center": "A-1024"}', spellcheck: 'false' });
+  meta.value = k.metadata && Object.keys(k.metadata).length ? JSON.stringify(k.metadata, null, 2) : '';
+
+  formDrawer({
+    title: edit ? '编辑密钥' : '创建密钥', saveText: edit ? '保存修改' : '创建密钥',
+    fields: [
+      h('h3', null, '归属'),
+      field('别名', alias, '用于在列表和日志中识别这把密钥', true),
+      field('团队', team), field('用户', h('div', null, user, dl)),
+      h('h3', null, '可用模型'),
+      field('模型范围', picker.el, '不勾选任何模型表示可使用全部模型', true),
+      field('数据驻留', cn, null, true),
+      h('h3', null, '预算与限流'),
+      field('预算上限（¥）', budget), field('预算周期', bdur, edit ? '修改周期会重新开始计算重置时间' : null),
+      field('每分钟请求数 RPM', rpm), field('每分钟 Token 数 TPM', tpm),
+      field('最大并发请求', par),
+      field('有效期', h('div', { style: 'display:grid;gap:6px' }, dur, durCustom), '从现在起计算'),
+      h('h3', null, '安全'),
+      field('IP 白名单', ips, null, true),
+      field('安全护栏', gbox, '默认启用的护栏始终生效；这里选择额外为这把密钥开启的护栏', true),
+      S.isMaster ? field('角色', role, '管理员与只读角色的密钥可以登录本控制台', true) : null,
+      h('h3', null, '高级'),
+      edit ? null : field('自定义密钥', custom, null, true),
+      field('元数据（JSON）', meta, '附加到这把密钥的自定义信息', true),
+    ],
+    onSubmit: async () => {
+      if (dur.value === 'custom' && !durCustom.value.trim()) throw new Error('请填写自定义有效期');
+      const metaV = jsonVal(meta, '元数据');
+      const next = {
+        key_alias: alias.value.trim(), team_id: team.value, user_id: user.value.trim(), models: picker.get(),
+        max_budget: numVal(budget), budget_duration: bdur.value, rpm_limit: numVal(rpm) || 0, tpm_limit: numVal(tpm) || 0,
+        max_parallel_requests: numVal(par) || 0, allowed_ips: listVal(ips), cn_only: cn.box.checked, guardrails: [...gset], metadata: metaV || {},
+      };
+      if (S.isMaster) next.role = role.value;
+      let body;
+      if (edit) {
+        body = changed(next, { key_alias: k.key_alias || '', team_id: k.team_id || '', user_id: k.user_id || '', models: k.models || [], max_budget: k.max_budget == null ? null : k.max_budget,
+          budget_duration: k.budget_duration || '', rpm_limit: k.rpm_limit || 0, tpm_limit: k.tpm_limit || 0, max_parallel_requests: k.max_parallel_requests || 0,
+          allowed_ips: k.allowed_ips || [], cn_only: !!k.cn_only, guardrails: k.guardrails || [], metadata: k.metadata || {}, role: k.role || 'user' });
+      } else {
+        body = {};
+        for (const f in next) { const v = next[f]; if (v === '' || v === 0 || v === null || v === false || (Array.isArray(v) && !v.length) || (f === 'metadata' && !metaV) || (f === 'role' && v === 'user')) continue; body[f] = v; }
+        if (custom.value.trim()) body.key = custom.value.trim();
+      }
+      if (dur.value !== 'keep' && (edit || dur.value !== '')) body.duration = dur.value === 'custom' ? durCustom.value.trim() : dur.value;
+      if (edit) {
+        if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
+        body.key = k.token;
+        await POST('/key/update', body);
+        toast('已保存密钥修改');
+      } else {
+        const r = await POST('/key/generate', body);
+        setTimeout(() => showSecret('密钥已创建', r.key, '别名：' + (r.key_alias || '未命名')), 0);
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+
+// ---------- 团队 ----------
+async function pageTeams(root) {
+  const list = listView({
+    columns: [
+      { title: '团队', cell: t => [h('div', { class: 'cell-main' }, t.team_alias || t.team_id), h('div', { class: 'cell-sub mono' }, t.team_id)] },
+      { title: '模型范围', cell: t => [modelsCell(t.models), t.cn_only ? h('span', { class: 'badge plain accent' }, '仅境内') : null] },
+      { title: '已用 / 预算', cell: t => budgetCell(t.spend, t.max_budget, t.budget_duration) },
+      { title: '累计费用', cls: 'r num', cell: t => fmtCNY(t.total_spend) },
+      { title: 'RPM / TPM', cell: t => limitCell(t.rpm_limit, t.tpm_limit) },
+      { title: '状态', cell: t => t.blocked ? badge('已禁用', 'bad') : badge('正常', 'ok') },
+      { title: '创建时间', cell: t => h('span', { class: 'num nowrap' }, fmtTime(t.created_at)) },
+      { title: '操作', cls: 'actions', cell: t => [
+        h('button', { class: 'link', type: 'button', onclick: () => teamDetail(t.team_id) }, '详情'),
+        S.canWrite ? h('button', { class: 'link', type: 'button', onclick: () => teamForm(t, list.reload) }, '编辑') : null,
+        S.canWrite ? h('button', { class: 'link danger', type: 'button', onclick: () => del(t) }, '删除') : null] },
+    ],
+    fetch: (limit, offset) => GET('/team/list', { limit, offset }),
+    onRow: t => teamDetail(t.team_id),
+    emptyTitle: '还没有团队',
+    emptyDesc: '团队对应部门或项目，团队下的密钥共享同一份预算和限流。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => teamForm(null, list.reload) }, '创建团队') : null,
+  });
+  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '团队对应部门或项目，团队下的密钥共享预算与限流。点击某一行查看团队的密钥。'), h('span', { class: 'grow' }),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => teamForm(null, list.reload) }, icon('plus'), '创建团队') : null));
+  root.appendChild(list.el);
+  async function del(t) {
+    if (!(await confirmDlg({ title: '删除团队', message: '确定删除团队“' + (t.team_alias || t.team_id) + '”吗？', detail: '删除后无法恢复。团队下的密钥不会被删除，但会立即失效（鉴权时拒绝），请先迁移仍需使用的密钥。', confirmText: '删除', danger: true }))) return;
+    try { await POST('/team/delete', { team_ids: [t.team_id] }); toast('已删除团队'); list.reload(); } catch (e) { fail(e); }
+  }
+  await list.reload();
+}
+async function teamForm(t, onDone) {
+  let groups;
+  try { groups = await modelGroups(); } catch (e) { return fail(e); }
+  const edit = !!t;
+  t = t || {};
+  const id = inp({ value: t.team_id || '', disabled: edit, placeholder: '留空自动生成，如 team-rd', maxlength: '128' });
+  const alias = inp({ value: t.team_alias || '', placeholder: '例如：研发中心' });
+  const picker = modelPicker(groups, t.models);
+  const budget = num({ value: t.max_budget == null ? '' : t.max_budget, step: 'any', placeholder: '留空表示不限' });
+  const bdur = budgetDurationSel(t.budget_duration);
+  const rpm = num({ value: t.rpm_limit || '', step: '1', placeholder: '不限' });
+  const tpm = num({ value: t.tpm_limit || '', step: '1', placeholder: '不限' });
+  const cn = checkbox('仅限境内模型', t.cn_only);
+  const blocked = checkbox('禁用团队（团队下所有密钥的请求都会被拒绝）', t.blocked);
+  const meta = h('textarea', { class: 'in mono', rows: '3', spellcheck: 'false', placeholder: '{"owner": "zhangsan"}' });
+  meta.value = t.metadata && Object.keys(t.metadata).length ? JSON.stringify(t.metadata, null, 2) : '';
+  formDrawer({
+    title: edit ? '编辑团队' : '创建团队', saveText: edit ? '保存修改' : '创建团队',
+    fields: [
+      field('团队 ID', id, edit ? '创建后不可修改' : '只能包含字母、数字和 _ . : @ -'), field('团队名称', alias),
+      field('模型范围', picker.el, '不勾选任何模型表示可使用全部模型', true),
+      field('预算上限（¥）', budget), field('预算周期', bdur, edit ? '修改周期会重新开始计算重置时间' : null),
+      field('每分钟请求数 RPM', rpm), field('每分钟 Token 数 TPM', tpm),
+      field('数据驻留', cn, null, true), field('状态', blocked, null, true),
+      field('元数据（JSON）', meta, null, true),
+    ],
+    onSubmit: async () => {
+      const metaV = jsonVal(meta, '元数据');
+      const next = { team_alias: alias.value.trim(), models: picker.get(), max_budget: numVal(budget), budget_duration: bdur.value, rpm_limit: numVal(rpm) || 0, tpm_limit: numVal(tpm) || 0,
+        cn_only: cn.box.checked, blocked: blocked.box.checked, metadata: metaV || {} };
+      if (edit) {
+        const body = changed(next, { team_alias: t.team_alias || '', models: t.models || [], max_budget: t.max_budget == null ? null : t.max_budget, budget_duration: t.budget_duration || '',
+          rpm_limit: t.rpm_limit || 0, tpm_limit: t.tpm_limit || 0, cn_only: !!t.cn_only, blocked: !!t.blocked, metadata: t.metadata || {} });
+        if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
+        body.team_id = t.team_id;
+        await POST('/team/update', body);
+        toast('已保存团队修改');
+      } else {
+        if (!next.budget_duration) delete next.budget_duration;
+        if (next.max_budget == null) delete next.max_budget;
+        if (id.value.trim()) next.team_id = id.value.trim();
+        await POST('/team/new', next);
+        toast('已创建团队');
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+function kvList(pairs) {
+  return h('dl', { class: 'kv' }, pairs.filter(Boolean).map(p => [h('dt', null, p[0]), h('dd', null, p[1] == null || p[1] === '' ? h('span', { class: 'muted' }, '—') : p[1])]));
+}
+async function teamDetail(teamId) {
+  const body = h('div', null, stateBox('loading', '正在加载…'));
+  openOverlay('drawer', { title: '团队详情', body, wide: true });
+  try {
+    const r = await GET('/team/info', { team_id: teamId });
+    const t = r.team_info || {}, keys = r.keys || [];
+    mount(body,
+      kvList([['团队名称', t.team_alias], ['团队 ID', h('span', { class: 'mono' }, t.team_id)], ['状态', t.blocked ? badge('已禁用', 'bad') : badge('正常', 'ok')],
+        ['已用 / 预算', budgetCell(t.spend, t.max_budget, t.budget_duration)], ['下次预算重置', fmtTime(t.budget_reset_at)], ['累计费用', fmtCNY(t.total_spend)],
+        ['模型范围', modelsCell(t.models)], ['数据驻留', t.cn_only ? '仅限境内模型' : '不限制'], ['RPM / TPM', limitCell(t.rpm_limit, t.tpm_limit)], ['创建时间', fmtTime(t.created_at)],
+        t.metadata && Object.keys(t.metadata).length ? ['元数据', h('pre', { class: 'code' }, JSON.stringify(t.metadata, null, 2))] : null]),
+      h('div', { class: 'kv-sec' }, '团队的密钥（' + keys.length + '）'),
+      keys.length ? h('div', { class: 'panel' }, buildTable(keyColumns([t], null).filter(c => c.title !== '团队' && c.title !== 'RPM / TPM'), keys))
+        : stateBox('empty', '这个团队还没有密钥', '在“API 密钥”页面创建密钥时选择这个团队。'),
+      h('p', { style: 'margin-top:14px' }, h('a', { href: '#/logs?team_id=' + encodeURIComponent(t.team_id || teamId) }, '查看这个团队的调用日志')));
+  } catch (e) { if (!e.auth) mount(body, stateBox('err', '加载失败', e.message)); }
+}
+
+// ---------- 用户 ----------
+async function pageUsers(root, params, alive) {
+  const teams = await allTeams();
+  if (!alive()) return;
+  const list = listView({
+    columns: [
+      { title: '用户', cell: u => [h('div', { class: 'cell-main' }, u.user_alias || u.user_id), h('div', { class: 'cell-sub mono' }, u.user_id)] },
+      { title: '邮箱', cell: u => u.user_email || null },
+      { title: '团队', cell: u => u.team_id ? h('span', { title: u.team_id }, teamName(teams, u.team_id)) : null },
+      { title: '已用 / 预算', cell: u => budgetCell(u.spend, u.max_budget, u.budget_duration) },
+      { title: '累计费用', cls: 'r num', cell: u => fmtCNY(u.total_spend) },
+      { title: '状态', cell: u => u.blocked ? badge('已禁用', 'bad') : badge('正常', 'ok') },
+      { title: '创建时间', cell: u => h('span', { class: 'num nowrap' }, fmtTime(u.created_at)) },
+      { title: '操作', cls: 'actions', cell: u => [
+        h('button', { class: 'link', type: 'button', onclick: () => userDetail(u.user_id, teams) }, '详情'),
+        S.canWrite ? h('button', { class: 'link', type: 'button', onclick: () => userForm(u, teams, list.reload) }, '编辑') : null,
+        S.canWrite ? h('button', { class: 'link danger', type: 'button', onclick: () => del(u) }, '删除') : null] },
+    ],
+    fetch: (limit, offset) => GET('/user/list', { limit, offset }),
+    onRow: u => userDetail(u.user_id, teams),
+    emptyTitle: '还没有用户',
+    emptyDesc: '用户对应企业内的员工，可以为每位员工设置个人预算并归集其名下密钥的用量。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => userForm(null, teams, list.reload) }, '创建用户') : null,
+  });
+  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '用户对应企业内的员工，可设置个人预算并归集其名下密钥的用量。'), h('span', { class: 'grow' }),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => userForm(null, teams, list.reload) }, icon('plus'), '创建用户') : null));
+  root.appendChild(list.el);
+  async function del(u) {
+    if (!(await confirmDlg({ title: '删除用户', message: '确定删除用户“' + (u.user_alias || u.user_id) + '”吗？', detail: '删除后无法恢复。用户名下的密钥不会被删除。', confirmText: '删除', danger: true }))) return;
+    try { await POST('/user/delete', { user_ids: [u.user_id] }); toast('已删除用户'); list.reload(); } catch (e) { fail(e); }
+  }
+  await list.reload();
+}
+function userForm(u, teams, onDone) {
+  const edit = !!u;
+  u = u || {};
+  const id = inp({ value: u.user_id || '', disabled: edit, placeholder: '留空自动生成，如工号 E10086', maxlength: '128' });
+  const alias = inp({ value: u.user_alias || '', placeholder: '姓名' });
+  const email = inp({ type: 'email', value: u.user_email || '', placeholder: 'name@company.com' });
+  const team = sel([['', '不归属团队']].concat(teams.map(t => [t.team_id, t.team_alias ? t.team_alias + '（' + t.team_id + '）' : t.team_id])), u.team_id || '');
+  if (u.team_id && !teams.some(t => t.team_id === u.team_id)) { team.appendChild(h('option', { value: u.team_id }, u.team_id)); team.value = u.team_id; }
+  const budget = num({ value: u.max_budget == null ? '' : u.max_budget, step: 'any', placeholder: '留空表示不限' });
+  const bdur = budgetDurationSel(u.budget_duration);
+  const blocked = checkbox('禁用用户（其名下密钥的请求都会被拒绝）', u.blocked);
+  formDrawer({
+    title: edit ? '编辑用户' : '创建用户', saveText: edit ? '保存修改' : '创建用户',
+    fields: [
+      field('用户 ID', id, edit ? '创建后不可修改' : '只能包含字母、数字和 _ . : @ -'), field('姓名', alias),
+      field('邮箱', email), field('团队', team),
+      field('预算上限（¥）', budget), field('预算周期', bdur, edit ? '修改周期会重新开始计算重置时间' : null),
+      field('状态', blocked, null, true),
+    ],
+    onSubmit: async () => {
+      const next = { user_alias: alias.value.trim(), user_email: email.value.trim(), team_id: team.value, max_budget: numVal(budget), budget_duration: bdur.value, blocked: blocked.box.checked };
+      if (edit) {
+        const body = changed(next, { user_alias: u.user_alias || '', user_email: u.user_email || '', team_id: u.team_id || '', max_budget: u.max_budget == null ? null : u.max_budget, budget_duration: u.budget_duration || '', blocked: !!u.blocked });
+        if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
+        body.user_id = u.user_id;
+        await POST('/user/update', body);
+        toast('已保存用户修改');
+      } else {
+        if (!next.budget_duration) delete next.budget_duration;
+        if (next.max_budget == null) delete next.max_budget;
+        if (id.value.trim()) next.user_id = id.value.trim();
+        await POST('/user/new', next);
+        toast('已创建用户');
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+async function userDetail(userId, teams) {
+  const body = h('div', null, stateBox('loading', '正在加载…'));
+  openOverlay('drawer', { title: '用户详情', body, wide: true });
+  try {
+    const r = await GET('/user/info', { user_id: userId });
+    const u = r.user_info || {}, keys = r.keys || [];
+    mount(body,
+      kvList([['姓名', u.user_alias], ['用户 ID', h('span', { class: 'mono' }, u.user_id)], ['邮箱', u.user_email], ['团队', u.team_id ? teamName(teams, u.team_id) : ''],
+        ['状态', u.blocked ? badge('已禁用', 'bad') : badge('正常', 'ok')], ['已用 / 预算', budgetCell(u.spend, u.max_budget, u.budget_duration)], ['下次预算重置', fmtTime(u.budget_reset_at)],
+        ['累计费用', fmtCNY(u.total_spend)], ['创建时间', fmtTime(u.created_at)]]),
+      h('div', { class: 'kv-sec' }, '名下的密钥（' + keys.length + '）'),
+      keys.length ? h('div', { class: 'panel' }, buildTable(keyColumns(teams, null).filter(c => c.title !== '用户' && c.title !== 'RPM / TPM'), keys))
+        : stateBox('empty', '这位用户名下还没有密钥', '在“API 密钥”页面创建密钥时填写这个用户 ID。'),
+      h('p', { style: 'margin-top:14px' }, h('a', { href: '#/logs?user_id=' + encodeURIComponent(u.user_id || userId) }, '查看这位用户的调用日志')));
+  } catch (e) { if (!e.auth) mount(body, stateBox('err', '加载失败', e.message)); }
+}
+
+// ---------- 模型 ----------
+function priceCell(info) {
+  const cur = String(info.currency || 'CNY').toUpperCase() === 'USD' ? '$' : '¥';
+  const i = Number(info.input_cost_per_mtok) || 0, o = Number(info.output_cost_per_mtok) || 0;
+  if (!i && !o) return h('span', { class: 'muted' }, '未计价');
+  const f = v => cur + trimZeros(v.toFixed(4));
+  return h('div', { class: 'num nowrap', title: '每百万 tokens 的价格' + (info.cache_read_cost_per_mtok ? '；缓存读取 ' + f(Number(info.cache_read_cost_per_mtok)) : '') },
+    h('div', null, '输入 ' + f(i)), h('div', null, '输出 ' + f(o)));
+}
+async function pageModels(root, params, alive) {
+  let probe = null; // deployment_id -> HealthResult
+  const body = h('div', { class: 'grid' });
+  const probeBtn = h('button', { class: 'btn', type: 'button', onclick: runProbe }, icon('pulse'), '健康检查');
+  const reloadBtn = S.canWrite ? h('button', { class: 'btn', type: 'button', onclick: reloadConfig }, icon('refresh'), '重载配置') : null;
+  const probeNote = h('div', { hidden: true });
+  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '价格单位为每百万 tokens。配置文件中定义的模型为只读，修改配置文件后点击“重载配置”生效。'), h('span', { class: 'grow' }),
+    probeBtn, reloadBtn, S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => modelForm(null, load) }, icon('plus'), '添加模型') : null));
+  root.appendChild(probeNote);
+  root.appendChild(body);
+
+  async function runProbe() {
+    probeBtn.disabled = true;
+    mount(probeBtn, h('span', { class: 'spin', style: 'width:14px;height:14px' }), '正在探测…');
+    mount(probeNote, h('div', { class: 'callout info', style: 'margin:0' }, '正在向每个对话模型部署发送一次最小请求，最长可能需要 60 秒。'));
+    probeNote.hidden = false;
+    try {
+      const r = await GET('/health');
+      probe = {};
+      (r.results || []).forEach(x => { probe[x.deployment_id] = x; });
+      const skipped = (r.results || []).filter(x => x.skipped).length;
+      mount(probeNote, h('div', { class: 'callout ' + (r.unhealthy_count ? 'bad' : 'info'), style: 'margin:0', role: 'status' },
+        '健康检查完成（' + fmtTime(new Date()) + '）：' + (r.healthy_count || 0) + ' 个通过，' + (r.unhealthy_count || 0) + ' 个失败' + (skipped ? '，' + skipped + ' 个跳过（非对话模型或通配部署）' : '') + '。各部署的结果见“实时状态”列。'));
+      await load();
+    } catch (e) { probeNote.hidden = true; fail(e); }
+    finally { probeBtn.disabled = false; mount(probeBtn, icon('pulse'), '健康检查'); }
+  }
+  async function reloadConfig() {
+    if (!(await confirmDlg({ title: '重载配置', message: '重新读取配置文件并应用模型列表、路由和护栏设置。', detail: '正在处理的请求不受影响。监听地址、数据库、缓存和告警通道的变更需要重启服务。', confirmText: '重载' }))) return;
+    try { const r = await POST('/config/reload'); toast('配置已重载，当前共 ' + (r.models || 0) + ' 个模型'); S.status = null; route(); } catch (e) { fail(e); }
+  }
+  async function del(m) {
+    if (!(await confirmDlg({ title: '删除模型部署', message: '确定删除“' + m.model_name + '”下的部署 ' + m.params.model + ' 吗？', detail: '删除后新请求不会再路由到这个部署。', confirmText: '删除', danger: true }))) return;
+    try { await POST('/model/delete', { id: m.model_info.id }); toast('已删除模型部署'); load(); } catch (e) { fail(e); }
+  }
+  function statusCell(m) {
+    const s = m.status || {};
+    const p = probe && probe[m.model_info.id];
+    return [
+      h('div', null, s.Healthy === false ? [badge('冷却中', 'bad'), h('div', { class: 'cell-sub nowrap', title: '冷却至 ' + fmtTime(s.CooldownUntil) }, '至 ' + fmtTime(s.CooldownUntil).slice(11))] : badge('健康', 'ok')),
+      p ? h('div', { class: 'cell-sub', style: 'margin-top:3px' }, p.skipped ? '探测：已跳过' : p.healthy ? '探测通过，' + fmtMs(p.latency_ms) : h('span', { style: 'color:var(--bad)' }, '探测失败：' + (p.error || '未知错误'))) : null];
+  }
+  async function load() {
+    mount(body, h('div', { class: 'panel' }, stateBox('loading', '正在加载模型…')));
+    let rows;
+    try { rows = ((await GET('/model/info')) || {}).data || []; }
+    catch (e) {
+      if (e.auth || !alive()) return;
+      mount(body, h('div', { class: 'panel' }, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: load }, '重试'))));
+      return;
+    }
+    if (!alive()) return;
+    if (!rows.length) {
+      mount(body, h('div', { class: 'panel' }, stateBox('empty', '还没有配置模型', '添加一个模型部署后，应用即可通过统一接口调用它。', S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => modelForm(null, load) }, '添加模型') : null)));
+      return;
+    }
+    const groups = new Map();
+    rows.forEach(m => { m.params = m.params || {}; m.model_info = m.model_info || {}; if (!groups.has(m.model_name)) groups.set(m.model_name, []); groups.get(m.model_name).push(m); });
+    const fallbacks = (S.status && S.status.settings && S.status.settings.fallbacks) || {};
+    const columns = [
+      { title: '上游部署', cls: 'narrow', cell: m => [h('div', { class: 'cell-main mono' }, m.params.model), h('div', { class: 'cell-sub mono', title: m.params.api_base }, m.params.api_base)] },
+      { title: '区域 / 格式', cell: m => [regionBadge(m.model_info.region), h('div', { class: 'cell-sub mono nowrap' }, m.model_info.format)] },
+      { title: '价格', cell: m => priceCell(m.model_info) },
+      { title: '限制', cell: m => h('div', { class: 'num nowrap', title: '每分钟请求数 / 每分钟 Token 数 / 最大并发' },
+          h('div', null, 'RPM ' + (m.params.rpm ? fmtCompact(m.params.rpm) : '不限')), h('div', null, 'TPM ' + (m.params.tpm ? fmtCompact(m.params.tpm) : '不限')), m.params.max_parallel_requests ? h('div', null, '并发 ' + m.params.max_parallel_requests) : null) },
+      { title: '实时状态', cell: statusCell },
+      { title: '处理中 / 平均延迟', cls: 'r num nowrap', cell: m => ((m.status && m.status.InFlight) || 0) + ' / ' + fmtMs(m.status && m.status.AvgLatencyMs) },
+      { title: '成功 / 失败', cls: 'r num', cell: m => { const s = m.status || {}; return h('span', { class: 'nowrap' }, fmtCompact(s.Successes || 0) + ' / ', s.Failures ? h('span', { style: 'color:var(--bad)' }, fmtCompact(s.Failures)) : '0'); } },
+      { title: '最近错误', cls: 'clip', cell: m => { const s = m.status || {}; return s.LastError ? h('span', { title: s.LastError + '\n' + fmtTime(s.LastErrorAt) }, s.LastError) : null; } },
+      { title: '操作', cls: 'actions', cell: m => m.model_info.source === 'db'
+          ? (S.canWrite ? [h('button', { class: 'link', type: 'button', onclick: () => modelForm(m, load) }, '编辑'), h('button', { class: 'link danger', type: 'button', onclick: () => del(m) }, '删除')] : h('span', { class: 'muted' }, '控制台添加'))
+          : h('span', { class: 'badge plain line', title: '由配置文件定义，只读。请修改配置文件后重载' }, '配置文件') },
+    ];
+    const ordered = [].concat(...groups.values());
+    mount(body, h('section', { class: 'panel' }, buildTable(columns, ordered, null, { key: m => m.model_name, head: name => {
+      const list = groups.get(name), fb = fallbacks[name];
+      const cooling = list.filter(m => m.status && m.status.Healthy === false).length;
+      return h('div', { class: 'grouphead' }, h('b', null, name), h('span', { class: 'badge plain' }, MODE[list[0].model_info.mode] || list[0].model_info.mode || '对话'),
+        h('span', { class: 'sub' }, list.length + ' 个部署' + (cooling ? '，' + cooling + ' 个冷却中' : '')),
+        fb && fb.length ? h('span', { class: 'sub' }, '故障时回退到 ', fb.map(x => h('span', { class: 'chip' }, x))) : null);
+    } })));
+  }
+  await load();
+}
+async function modelForm(m, onDone) {
+  let providers;
+  try { providers = ((await GET('/providers')) || {}).data || []; } catch (e) { return fail(e); }
+  const edit = !!m;
+  const P = (m && m.params) || {}, I = (m && m.model_info) || {};
+  const cut = String(P.model || '').indexOf('/');
+  const curProvider = edit ? (I.provider || (cut > 0 ? P.model.slice(0, cut) : '')) : '';
+  const curUpstream = edit ? (cut > 0 ? P.model.slice(cut + 1) : P.model || '') : '';
+  const byName = {};
+  providers.forEach(p => { byName[p.name] = p; });
+  const grp = r => ({ group: REGION[r] + '厂商', items: providers.filter(p => p.region === r).map(p => [p.name, p.label + '（' + p.name + '）']) });
+  const popts = [['', '请选择厂商']].concat(['cn', 'global', 'private'].map(grp).filter(g => g.items.length));
+  const provider = sel(popts, curProvider, { required: true });
+  let groups = [];
+  try { groups = await modelGroups(); } catch (e) { return fail(e); }
+  const dl = h('datalist', { id: 'dl' + (++uid) }, groups.map(g => h('option', { value: g })));
+  const name = inp({ value: (m && m.model_name) || '', list: dl.id, placeholder: '应用调用时使用的模型名，如 qwen-max', required: true });
+  const upstream = inp({ value: curUpstream, placeholder: '厂商侧的模型 ID', required: true });
+  const base = inp({ value: P.api_base || '', placeholder: 'https://…' });
+  const apiKey = inp({ type: 'password', autocomplete: 'new-password', placeholder: edit ? '留空表示保持现有密钥不变' : '厂商提供的 API Key' });
+  const version = inp({ value: P.api_version || '', placeholder: '如 2024-10-21' });
+  const versionField = field('API 版本', version, '仅 Azure OpenAI 需要');
+  const region = sel([['', '跟随厂商默认'], ['cn', '境内'], ['global', '境外'], ['private', '私有']], '');
+  const format = sel([['', '跟随厂商默认'], ['openai', 'openai'], ['anthropic', 'anthropic'], ['azure', 'azure']], '');
+  const mode = sel(Object.keys(MODE).map(k => [k, MODE[k] + '（' + k + '）']), I.mode || 'chat');
+  const pinfo = h('div', { class: 'hint' });
+  const rpm = num({ value: P.rpm || '', step: '1', placeholder: '不限' }), tpm = num({ value: P.tpm || '', step: '1', placeholder: '不限' });
+  const par = num({ value: P.max_parallel_requests || '', step: '1', placeholder: '不限' });
+  const weight = num({ value: P.weight || '', step: '1', placeholder: '1' }), order = num({ value: P.order || '', step: '1', placeholder: '0' });
+  const timeout = inp({ value: edit ? (P.timeout || '') : '', placeholder: '如 600s、10m；留空用全局默认' });
+  const proxy = inp({ placeholder: edit && P.proxy ? '已配置代理，留空保持不变' : 'http://proxy.internal:3128，可留空' });
+  const cin = num({ value: I.input_cost_per_mtok || '', step: 'any', placeholder: '0' }), cout = num({ value: I.output_cost_per_mtok || '', step: 'any', placeholder: '0' });
+  const ccache = num({ value: I.cache_read_cost_per_mtok || '', step: 'any', placeholder: '同输入价格' });
+  const currency = sel([['CNY', '人民币 ¥'], ['USD', '美元 $（按汇率折算为人民币计费）']], String(I.currency || 'CNY').toUpperCase());
+  const maxIn = num({ value: I.max_input_tokens || '', step: '1', placeholder: '不限' }), maxOut = num({ value: I.max_output_tokens || '', step: '1', placeholder: '不限' });
+  const tags = inp({ value: (I.tags || []).join(', '), placeholder: '用逗号分隔，可留空' });
+
+  let lastAuto = edit ? null : '';
+  function onProvider(user) {
+    const p = byName[provider.value];
+    versionField.hidden = !(p && p.format === 'azure') && format.value !== 'azure' && !version.value;
+    if (!p) { pinfo.textContent = ''; return; }
+    mount(pinfo, '默认区域：', regionBadge(p.region), '  接口格式：' + p.format + (p.api_base ? '' : '。这个厂商没有默认地址，需要填写接口地址'));
+    if (user && (base.value === '' || base.value === lastAuto)) { base.value = p.api_base || ''; lastAuto = base.value; }
+  }
+  provider.addEventListener('change', () => onProvider(true));
+  format.addEventListener('change', () => onProvider(false));
+  onProvider(!edit);
+
+  formDrawer({
+    title: edit ? '编辑模型部署' : '添加模型', saveText: edit ? '保存修改' : '添加模型', wide: true,
+    fields: [
+      h('h3', null, '模型'),
+      field('模型名称', h('div', null, name, dl), '多个部署使用同一名称时，网关会在它们之间做负载均衡和故障切换'),
+      field('类型', mode),
+      field('厂商', h('div', { style: 'display:grid;gap:4px' }, provider, pinfo)),
+      field('上游模型', upstream),
+      field('接口地址', base, '选择厂商后自动填入，可按需修改', true),
+      field('API Key', apiKey, '加密后保存，保存后不再显示明文'),
+      versionField,
+      field('区域', region, '影响“仅限境内模型”的数据驻留策略'),
+      field('接口格式', format),
+      h('h3', null, '限制与路由'),
+      field('每分钟请求数 RPM', rpm), field('每分钟 Token 数 TPM', tpm),
+      field('最大并发请求', par), field('超时时间', timeout),
+      field('权重', weight, '同名部署间按权重分配流量'), field('优先级', order, '数值小的优先；0 表示不参与优先级排序'),
+      field('出站代理', proxy, null, true),
+      h('h3', null, '计价（每百万 tokens）'),
+      field('输入价格', cin), field('输出价格', cout),
+      field('缓存读取价格', ccache), field('计价货币', currency),
+      field('最大输入 tokens', maxIn), field('最大输出 tokens', maxOut),
+      field('标签', tags, null, true),
+    ],
+    onSubmit: async () => {
+      if (!name.value.trim()) throw new Error('请填写模型名称');
+      if (!provider.value) throw new Error('请选择厂商');
+      if (!upstream.value.trim()) throw new Error('请填写上游模型');
+      const params = { model: provider.value + '/' + upstream.value.trim(), api_base: base.value.trim(), api_version: version.value.trim(), rpm: numVal(rpm) || 0, tpm: numVal(tpm) || 0,
+        max_parallel_requests: numVal(par) || 0, weight: numVal(weight) || 0, order: numVal(order) || 0, timeout: timeout.value.trim() };
+      const info = { mode: mode.value, input_cost_per_mtok: numVal(cin) || 0, output_cost_per_mtok: numVal(cout) || 0, cache_read_cost_per_mtok: numVal(ccache) || 0, currency: currency.value,
+        max_input_tokens: numVal(maxIn) || 0, max_output_tokens: numVal(maxOut) || 0, tags: listVal(tags) };
+      let body;
+      if (edit) {
+        const p2 = changed(params, { model: P.model, api_base: P.api_base || '', api_version: P.api_version || '', rpm: P.rpm || 0, tpm: P.tpm || 0, max_parallel_requests: P.max_parallel_requests || 0,
+          weight: P.weight || 0, order: P.order || 0, timeout: P.timeout || '' });
+        if (p2.timeout === '') p2.timeout = '0s';
+        const i2 = changed(info, { mode: I.mode || 'chat', input_cost_per_mtok: I.input_cost_per_mtok || 0, output_cost_per_mtok: I.output_cost_per_mtok || 0, cache_read_cost_per_mtok: I.cache_read_cost_per_mtok || 0,
+          currency: String(I.currency || 'CNY').toUpperCase(), max_input_tokens: I.max_input_tokens || 0, max_output_tokens: I.max_output_tokens || 0, tags: I.tags || [] });
+        if (region.value) p2.region = region.value;
+        if (format.value) p2.format = format.value;
+        if (apiKey.value) p2.api_key = apiKey.value;
+        if (proxy.value.trim()) p2.proxy = proxy.value.trim();
+        body = { id: I.id, model_name: name.value.trim(), params: p2, model_info: i2 };
+      } else {
+        for (const k in params) if (params[k] === '' || params[k] === 0) delete params[k];
+        for (const k in info) if (info[k] === 0 || (Array.isArray(info[k]) && !info[k].length)) delete info[k];
+        if (region.value) params.region = region.value;
+        if (format.value) params.format = format.value;
+        if (apiKey.value) params.api_key = apiKey.value;
+        if (proxy.value.trim()) params.proxy = proxy.value.trim();
+        body = { model_name: name.value.trim(), params, model_info: info };
+      }
+      await POST(edit ? '/model/update' : '/model/new', body);
+      toast(edit ? '已保存模型修改' : '已添加模型');
+      if (onDone) onDone();
+    },
+  });
+}
+
+// ---------- 调用日志 ----------
+function localInputValue(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+function logStatus(l) { const s = LOG_STATUS[l.status] || [l.status || '未知', '']; return badge(s[0], s[1]); }
+async function pageLogs(root, params, alive) {
+  const [teams, keys, groups] = await Promise.all([allTeams(), allKeys(), modelGroups()]);
+  if (!alive()) return;
+  const keyOpts = [['', '全部密钥']].concat(keys.map(k => [k.token, (k.key_alias || '未命名') + '  ' + (k.key_prefix || '')]));
+  const rangeSel = sel([['', '全部时间'], ['1h', '近 1 小时'], ['24h', '近 24 小时'], ['7d', '近 7 天'], ['custom', '自定义…']], '');
+  const from = inp({ type: 'datetime-local' }), to = inp({ type: 'datetime-local' });
+  const fromF = h('label', { class: 'f w', hidden: true }, h('span', null, '开始时间'), from), toF = h('label', { class: 'f w', hidden: true }, h('span', null, '结束时间'), to);
+  const model = sel([['', '全部模型']].concat(groups.map(g => [g, g])), params.model || '');
+  if (params.model && !groups.includes(params.model)) { model.appendChild(h('option', { value: params.model }, params.model)); model.value = params.model; }
+  const key = sel(keyOpts, params.api_key || '');
+  const team = sel([['', '全部团队']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), params.team_id || '');
+  const status = sel([['', '全部状态'], ['success', '成功'], ['failure', '失败'], ['blocked', '已拦截']], params.status || '');
+  const rid = inp({ type: 'search', placeholder: '完整的请求 ID', value: params.request_id || '' });
+  const userId = params.user_id || '';
+  function timeRange() {
+    const now = Date.now();
+    if (rangeSel.value === '1h') return [new Date(now - 3600e3).toISOString(), ''];
+    if (rangeSel.value === '24h') return [new Date(now - 86400e3).toISOString(), ''];
+    if (rangeSel.value === '7d') return [new Date(now - 7 * 86400e3).toISOString(), ''];
+    if (rangeSel.value === 'custom') return [from.value ? new Date(from.value).toISOString() : '', to.value ? new Date(to.value).toISOString() : ''];
+    return ['', ''];
+  }
+  const list = listView({
+    pageSize: 50,
+    columns: [
+      { title: '时间', cell: l => h('span', { class: 'num nowrap' }, fmtTime(l.start_time)) },
+      { title: '模型', cell: l => [h('div', { class: 'cell-main mono' }, l.model_group || '—'), l.provider ? h('div', { class: 'cell-sub mono' }, l.provider + (l.upstream_model ? '/' + l.upstream_model : '')) : null] },
+      { title: '密钥 / 团队', cell: l => [h('div', null, l.key_alias || (l.key_hash ? h('span', { class: 'mono' }, shortHash(l.key_hash)) : h('span', { class: 'muted' }, '—'))), l.team_id ? h('div', { class: 'cell-sub' }, teamName(teams, l.team_id)) : null] },
+      { title: '状态', cell: l => [logStatus(l), l.status !== 'success' && l.http_status ? h('span', { class: 'cell-sub num' }, ' ' + l.http_status) : null] },
+      { title: 'Tokens 入 / 出', cls: 'r num', cell: l => h('span', { class: 'nowrap' }, fmtInt(l.prompt_tokens) + ' / ' + fmtInt(l.completion_tokens)) },
+      { title: '费用', cls: 'r num', cell: l => fmtCNY(l.cost, true) },
+      { title: '延迟 / 首字', cls: 'r num', cell: l => h('span', { class: 'nowrap' }, fmtMs(l.latency_ms) + ' / ' + fmtMs(l.ttft_ms)) },
+      { title: '缓存 / 重试 / 回退', cell: l => {
+        const retries = Math.max(0, (l.attempts || 1) - 1);
+        if (!retries && !l.fallback_from && !(l.cache_hit === true || l.cache_hit === 'True')) return null;
+        return [(l.cache_hit === true || l.cache_hit === 'True') ? h('span', { class: 'badge plain accent', style: 'margin-right:4px' }, '缓存命中') : null, retries ? h('span', { class: 'badge plain warn' }, '重试 ' + retries + ' 次') : null, l.fallback_from ? h('div', { class: 'cell-sub', title: '原请求模型：' + l.fallback_from }, '回退自 ' + l.fallback_from) : null];
+      } },
+    ],
+    fetch: (limit, offset) => { const [s, e] = timeRange(); return GET('/spend/logs', { start_date: s, end_date: e, model: model.value, api_key: key.value, team_id: team.value, user_id: userId, status: status.value, request_id: rid.value.trim(), limit, offset }); },
+    onRow: logDetail,
+    emptyTitle: '没有符合条件的调用记录', emptyDesc: '调整筛选条件，或等待应用通过网关发起请求。',
+  });
+  const apply = () => list.reset();
+  rangeSel.addEventListener('change', () => {
+    const c = rangeSel.value === 'custom';
+    fromF.hidden = toF.hidden = !c;
+    if (c && !from.value) { from.value = localInputValue(new Date(Date.now() - 86400e3)); to.value = localInputValue(new Date()); }
+    apply();
+  });
+  [from, to, model, key, team, status].forEach(x => x.addEventListener('change', apply));
+  rid.addEventListener('input', debounce(apply, 350));
+  const reset = h('button', { class: 'btn', type: 'button', onclick: () => { if (location.hash !== '#/logs') location.hash = '#/logs'; else route(); } }, '重置');
+  root.appendChild(h('div', { class: 'toolbar' },
+    h('label', { class: 'f' }, h('span', null, '时间范围'), rangeSel), fromF, toF,
+    h('label', { class: 'f' }, h('span', null, '模型'), model), h('label', { class: 'f' }, h('span', null, '密钥'), key),
+    h('label', { class: 'f' }, h('span', null, '团队'), team), h('label', { class: 'f' }, h('span', null, '状态'), status),
+    h('label', { class: 'f w' }, h('span', null, '请求 ID'), rid),
+    reset, h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: () => list.reload() }, icon('refresh'), '刷新')));
+  if (userId) root.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '仅显示用户 ', h('span', { class: 'mono' }, userId), ' 的调用。点击“重置”查看全部。'));
+  root.appendChild(list.el);
+  await list.reload();
+
+  function logDetail(l) {
+    const pretty = s => { try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; } };
+    const bodySec = (title, text) => text ? [h('div', { class: 'kv-sec', style: 'display:flex;align-items:center;gap:10px' }, h('span', { style: 'flex:1' }, title), copyBtn(() => text)), h('pre', { class: 'code', tabindex: '0' }, pretty(text))] : null;
+    openOverlay('drawer', { title: '调用详情', wide: true, body: [
+      kvList([
+        ['请求 ID', h('span', { class: 'mono' }, l.request_id)],
+        ['状态', [logStatus(l), l.http_status ? h('span', { class: 'num' }, '  HTTP ' + l.http_status) : null]],
+        l.error_code || l.error_message ? ['错误', h('div', null, l.error_code ? h('div', { class: 'mono' }, l.error_code) : null, h('div', { style: 'color:var(--bad)' }, l.error_message))] : null,
+        ['开始时间', fmtTime(l.start_time)], ['结束时间', fmtTime(l.end_time)],
+        ['延迟 / 首字延迟', fmtMs(l.latency_ms) + ' / ' + fmtMs(l.ttft_ms)],
+        ['接口', h('span', { class: 'mono' }, (l.endpoint || '') + (l.stream ? '（流式）' : ''))],
+        ['模型', h('span', { class: 'mono' }, l.model_group)],
+        ['上游', h('span', { class: 'mono' }, (l.provider || '') + (l.upstream_model ? '/' + l.upstream_model : ''))],
+        ['部署 ID', h('span', { class: 'mono' }, l.deployment_id)],
+        ['尝试次数', (l.attempts || 0) + ' 次' + (l.fallback_from ? '，由 ' + l.fallback_from + ' 回退而来' : '')],
+        ['缓存', (l.cache_hit === true || l.cache_hit === 'True') ? '命中' : '未命中'],
+      ]),
+      h('div', { class: 'kv-sec' }, '用量与费用'),
+      kvList([['输入 tokens', fmtInt(l.prompt_tokens)], ['输出 tokens', fmtInt(l.completion_tokens)], ['缓存读取 tokens', fmtInt(l.cache_read_tokens)], ['合计 tokens', fmtInt(l.total_tokens)], ['费用', fmtCNY(l.cost, true)]]),
+      h('div', { class: 'kv-sec' }, '调用方'),
+      kvList([['密钥', [l.key_alias || h('span', { class: 'muted' }, '未命名'), l.key_hash ? h('div', { class: 'cell-sub mono' }, l.key_hash) : null]], ['团队', l.team_id ? teamName(teams, l.team_id) + '（' + l.team_id + '）' : ''], ['用户', l.user_id], ['终端用户', l.end_user],
+        ['来源 IP', h('span', { class: 'mono' }, l.client_ip)], ['User-Agent', l.user_agent], ['标签', l.tags && l.tags.length ? l.tags.map(t => h('span', { class: 'chip' }, t)) : ''], ['计费日', l.day]]),
+      bodySec('请求内容', l.request_body), bodySec('响应内容', l.response_body),
+      !l.request_body && !l.response_body ? h('p', { class: 'sub', style: 'margin-top:16px' }, '这条记录没有保存请求与响应内容。需要时可在配置文件中开启 store_prompts。') : null,
+    ] });
+  }
+}
+
+// ---------- 审计日志 ----------
+async function pageAudit(root) {
+  const actor = inp({ type: 'search', placeholder: 'master 或密钥别名' });
+  const action = sel([['', '全部操作']].concat(Object.keys(ACTIONS).map(k => [k, ACTIONS[k] + '（' + k + '）'])), '');
+  const from = inp({ type: 'date' }), to = inp({ type: 'date' });
+  const list = listView({
+    pageSize: 50,
+    columns: [
+      { title: '时间', cell: a => h('span', { class: 'num nowrap' }, fmtTime(a.time)) },
+      { title: '操作者', cell: a => a.actor === 'master' ? '主密钥' : a.actor },
+      { title: '操作', cell: a => [h('div', { class: 'cell-main' }, ACTIONS[a.action] || a.action), ACTIONS[a.action] ? h('div', { class: 'cell-sub mono' }, a.action) : null] },
+      { title: '对象', cell: a => a.target_id ? [h('span', { class: 'mono', title: a.target_id }, shortHash(a.target_id)), h('div', { class: 'cell-sub' }, a.target_type)] : (a.target_type || null) },
+      { title: '详情', cls: 'clip', cell: a => { if (!a.detail || !Object.keys(a.detail).length) return null; const s = JSON.stringify(a.detail); return h('span', { class: 'mono', title: s }, s); } },
+      { title: '来源 IP', cell: a => h('span', { class: 'mono' }, a.client_ip) },
+      { title: '结果', cell: a => a.success ? badge('成功', 'ok') : badge('失败', 'bad') },
+    ],
+    fetch: (limit, offset) => GET('/audit/logs', { actor: actor.value.trim(), action: action.value, start_date: from.value, end_date: to.value, limit, offset }),
+    onRow: a => openOverlay('drawer', { title: '审计记录', body: [
+      kvList([['记录 ID', h('span', { class: 'mono' }, a.id)], ['时间', fmtTime(a.time)], ['操作者', a.actor === 'master' ? '主密钥' : a.actor], ['操作', (ACTIONS[a.action] || a.action) + '（' + a.action + '）'],
+        ['对象类型', a.target_type], ['对象 ID', h('span', { class: 'mono' }, a.target_id)], ['来源 IP', h('span', { class: 'mono' }, a.client_ip)], ['结果', a.success ? badge('成功', 'ok') : badge('失败', 'bad')]]),
+      h('div', { class: 'kv-sec' }, '详情'), h('pre', { class: 'code', tabindex: '0' }, a.detail ? JSON.stringify(a.detail, null, 2) : '（无）')] }),
+    emptyTitle: '没有符合条件的审计记录', emptyDesc: '所有通过控制台或管理接口进行的变更都会记录在这里。',
+  });
+  const apply = () => list.reset();
+  actor.addEventListener('input', debounce(apply, 350));
+  [action, from, to].forEach(x => x.addEventListener('change', apply));
+  root.appendChild(h('div', { class: 'toolbar' },
+    h('label', { class: 'f w' }, h('span', null, '操作者'), actor), h('label', { class: 'f w' }, h('span', null, '操作'), action),
+    h('label', { class: 'f' }, h('span', null, '开始日期'), from), h('label', { class: 'f' }, h('span', null, '结束日期'), to),
+    h('button', { class: 'btn', type: 'button', onclick: () => { actor.value = ''; action.value = ''; from.value = ''; to.value = ''; apply(); } }, '重置'),
+    h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: () => list.reload() }, icon('refresh'), '刷新')));
+  root.appendChild(list.el);
+  await list.reload();
+}
+
+// ---------- 系统 ----------
+async function pageSystem(root, params, alive) {
+  mount(root, h('div', { class: 'panel' }, stateBox('loading', '正在加载系统状态…')));
+  let groups = [];
+  try { const [st, g] = await Promise.all([GET('/admin/status'), modelGroups()]); applyStatus(st); groups = g; }
+  catch (e) { if (e.auth || !alive()) return; mount(root, h('div', { class: 'panel' }, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: route }, '重试')))); return; }
+  if (!alive()) return;
+  clear(root);
+  if (!S.canWrite) root.appendChild(h('div', { class: 'readonly-note' }, '当前为只读身份：可以查看全部数据，但不能创建、修改或删除。'));
+  const st = S.status, cfg = st.settings || {}, rec = st.recorder || {};
+  const yes = v => v ? '已开启' : '未开启';
+  const STRATEGY = { 'simple-shuffle': '加权随机', 'least-busy': '最少并发优先', 'latency-based-routing': '最低延迟优先', 'usage-based-routing': '最低用量优先', 'cost-based-routing': '最低成本优先' };
+  const SCOPE = { global: '全局共享', team: '按团队隔离', key: '按密钥隔离' };
+  const panel = (title, content, extra) => h('section', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, title), extra || null), h('div', { class: 'panel-b' }, content));
+  const deps = st.deployments || [];
+
+  root.appendChild(h('div', { class: 'grid cols-2' },
+    panel('运行状态', kvList([
+      ['版本', h('span', { class: 'mono' }, st.version)], ['已运行', fmtUptime(st.uptime_seconds)],
+      ['数据库', st.db_ok ? badge('连接正常', 'ok') : badge('连接异常', 'bad')],
+      ['模型部署', deps.length + ' 个，其中 ' + deps.filter(d => !d.Healthy).length + ' 个冷却中'],
+      ['当前身份', ROLE[S.role] || S.role], ['服务时区', cfg.timezone || '默认（Asia/Shanghai）'],
+    ])),
+    panel('策略与设置', kvList([
+      ['路由策略', (STRATEGY[cfg.routing_strategy] || cfg.routing_strategy || '默认') + (cfg.routing_strategy ? '（' + cfg.routing_strategy + '）' : '')],
+      ['失败重试', (cfg.num_retries == null ? '—' : cfg.num_retries) + ' 次'],
+      ['数据驻留', cfg.data_residency === 'cn_only' ? badge('全局仅限境内模型', 'accent plain') : '不限制（可按密钥或团队单独限制）'],
+      ['密码算法', cfg.crypto === 'gm' ? '国密（SM3 / SM4-GCM）' : '国际算法（SHA-256 / AES-256-GCM）'],
+      ['保存请求内容', yes(cfg.store_prompts)],
+      ['日志保留', cfg.log_retention_days ? cfg.log_retention_days + ' 天' : '永久保留'],
+      ['响应缓存', cfg.cache_enabled ? '已开启，' + (cfg.cache_backend || 'memory') + '，' + (SCOPE[cfg.cache_scope] || cfg.cache_scope || '') : '未开启'],
+      ['限流后端', cfg.rate_limit_backend || 'memory'],
+      ['告警通道', (cfg.alert_channels || 0) + ' 个'],
+      ['安全护栏', (st.guardrails || []).length ? (st.guardrails || []).map(g => h('span', { class: 'chip' }, g)) : '未配置'],
+    ]))));
+
+  const fb = cfg.fallbacks || {}, al = cfg.model_aliases || {};
+  const mapTable = (obj, a, b, cell, empty) => Object.keys(obj).length
+    ? buildTable([{ title: a, cell: k => h('span', { class: 'mono' }, k) }, { title: b, cell: k => cell(obj[k]) }], Object.keys(obj).sort())
+    : stateBox('empty', empty);
+  const cacheStats = st.cache && typeof st.cache === 'object' ? Object.keys(st.cache).map(k => [k, typeof st.cache[k] === 'number' ? st.cache[k].toLocaleString('en-US') : typeof st.cache[k] === 'object' ? JSON.stringify(st.cache[k]) : String(st.cache[k])]) : null;
+  root.appendChild(h('div', { class: 'grid cols-2' },
+    h('section', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, '故障回退'), h('span', { class: 'sub' }, '模型不可用时依次尝试')),
+      mapTable(fb, '模型', '回退顺序', v => (v || []).map((x, i) => [i ? h('span', { class: 'muted' }, ' 然后 ') : null, h('span', { class: 'chip' }, x)]), '配置文件中没有设置故障回退')),
+    h('section', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, '模型别名'), h('span', { class: 'sub' }, '调用别名时实际使用的模型')),
+      mapTable(al, '别名', '实际模型', v => h('span', { class: 'mono' }, v), '配置文件中没有设置模型别名'))));
+  root.appendChild(h('div', { class: 'grid cols-2' },
+    panel('日志写入', kvList([
+      ['已写入', fmtInt(rec.written) + ' 条'], ['队列中', fmtInt(rec.queued) + ' 条'],
+      ['转存磁盘', fmtInt(rec.spooled) + ' 条，已回放 ' + fmtInt(rec.replayed) + ' 条'],
+      ['磁盘暂存', (rec.spool_files || 0) + ' 个文件，' + fmtBytes(rec.spool_bytes)],
+      ['丢失', rec.dropped ? badge(fmtInt(rec.dropped) + ' 条', 'bad') : '0 条'],
+      ['外部投递', '未送达 ' + fmtInt(rec.sink_dropped) + ' 条，失败 ' + fmtInt(rec.sink_errors) + ' 条'],
+      ['最近写入', fmtTime(rec.last_flush)],
+      rec.last_error ? ['最近错误', h('span', { style: 'color:var(--bad)' }, rec.last_error + '（' + fmtTime(rec.last_error_at) + '）')] : null,
+    ])),
+    panel('响应缓存', cacheStats ? (cacheStats.length ? h('dl', { class: 'kv' }, cacheStats.map(p => [h('dt', { class: 'mono' }, p[0]), h('dd', { class: 'num' }, p[1])])) : stateBox('empty', '暂无缓存统计')) : stateBox('empty', '响应缓存未开启', '在配置文件的 cache 段开启后，这里会显示命中统计。'))));
+
+  // 接入示例
+  const origin = location.origin + BASE;
+  const model = groups[0] || '模型名称';
+  const SNIPPETS = [
+    ['curl', 'curl ' + origin + '/v1/chat/completions \\\n  -H "Authorization: Bearer sk-你的密钥" \\\n  -H "Content-Type: application/json" \\\n  -d \'{\n    "model": "' + model + '",\n    "messages": [{"role": "user", "content": "你好"}]\n  }\''],
+    ['OpenAI SDK', 'from openai import OpenAI\n\nclient = OpenAI(\n    base_url="' + origin + '/v1",\n    api_key="sk-你的密钥",\n)\n\nresp = client.chat.completions.create(\n    model="' + model + '",\n    messages=[{"role": "user", "content": "你好"}],\n)\nprint(resp.choices[0].message.content)'],
+    ['Claude Code', 'export ANTHROPIC_BASE_URL=' + origin + '\nexport ANTHROPIC_AUTH_TOKEN=sk-你的密钥\nexport ANTHROPIC_MODEL=' + model + '\n\nclaude'],
+  ];
+  let cur = 0;
+  const pre = h('pre', { class: 'code nowrap', tabindex: '0' });
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': '示例类型' });
+  const paint = () => {
+    mount(seg, SNIPPETS.map((s, i) => h('button', { type: 'button', 'aria-pressed': String(i === cur), onclick: () => { cur = i; paint(); } }, s[0])));
+    pre.textContent = SNIPPETS[cur][1];
+  };
+  paint();
+  root.appendChild(h('section', { class: 'panel' },
+    h('div', { class: 'panel-h' }, h('h2', null, '接入示例'), h('span', { class: 'sub' }, '把 sk-你的密钥 替换为在“API 密钥”页面创建的密钥'), h('span', { class: 'grow' }), seg, copyBtn(() => SNIPPETS[cur][1])),
+    h('div', { class: 'panel-b' }, pre,
+      h('p', { class: 'sub', style: 'margin-top:10px' }, '网关地址：', h('span', { class: 'mono' }, origin), '。兼容 OpenAI 接口（/v1/chat/completions 等）与 Anthropic 接口（/v1/messages）。'))));
+}
+
+// ---------- boot ----------
+if (!location.hash) history.replaceState(null, '', '#/overview');
+route();
+</script>
+</body>
+</html>
