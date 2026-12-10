@@ -66,6 +66,9 @@ type Authenticator struct {
 	sso   *ssoClient
 	prov  singleflight.Group
 
+	providers map[string]*provider // enabled enterprise logins by id (see enterprise.go)
+	provOrder []*provider
+
 	teamHeaders []string // canonical names of the headers that may select a team
 }
 
@@ -93,12 +96,25 @@ func New(cfg config.JWTAuth, d Deps) (*Authenticator, error) {
 	if cfg.TokenCacheSize > 0 && cfg.TokenCacheTTL.D() > 0 {
 		a.cache = newTokenCache(cfg.TokenCacheSize)
 	}
-	if cfg.SSO.Enabled {
+	a.providers = map[string]*provider{}
+	if cfg.ProvidersOn() {
+		for _, pc := range cfg.SSO.Providers.Enabled() {
+			p, err := newProvider(*pc, d)
+			if err != nil {
+				return nil, err
+			}
+			a.providers[pc.ID] = p
+			a.provOrder = append(a.provOrder, p)
+		}
+	}
+	if cfg.SSO.Enabled || len(a.providers) > 0 {
 		signer, err := newSessionSigner(d.Crypto, d.SecretKey, cfg.SSO.SessionEpoch)
 		if err != nil {
 			return nil, err
 		}
 		a.sess = signer
+	}
+	if cfg.SSO.Enabled {
 		var is *issuer
 		for _, c := range a.v.issuers {
 			if c.cfg.Name == cfg.SSO.Issuer || c.cfg.Issuer == cfg.SSO.Issuer {
@@ -114,7 +130,14 @@ func New(cfg config.JWTAuth, d Deps) (*Authenticator, error) {
 }
 
 // Close releases background resources.
-func (a *Authenticator) Close() { a.v.Close() }
+func (a *Authenticator) Close() {
+	a.v.Close()
+	for _, p := range a.provOrder {
+		if p.ownClient {
+			p.client.CloseIdleConnections()
+		}
+	}
+}
 
 // TeamHint extracts the caller's team selection from the request headers ("" when absent). The issuer's
 // configured header and LiteLLM's x-litellm-team-id are honoured.

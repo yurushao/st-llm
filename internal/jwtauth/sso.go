@@ -34,6 +34,9 @@ type LoginFlow struct {
 	Nonce    string `json:"n"`
 	Verifier string `json:"v"`
 	Exp      int64  `json:"e"`
+	// Provider is the enterprise login the flow was started for ("" = the OIDC login). It is part of the
+	// sealed cookie, so a flow can only be completed at the callback of the provider it was started at.
+	Provider string `json:"p,omitempty"`
 }
 
 const flowType = "stllm-sso-flow"
@@ -46,6 +49,11 @@ func (f *LoginFlow) Valid(now time.Time) bool {
 
 // StateMatches compares the state returned by the IdP with the flow's in constant time.
 func (f *LoginFlow) StateMatches(state string) bool { return state != "" && constEq(state, f.State) }
+
+// ForProvider reports whether the flow was started for the named provider ("" = the OIDC login).
+func (f *LoginFlow) ForProvider(name string) bool {
+	return f != nil && len(f.Provider) == len(name) && constEq(f.Provider, name)
+}
 
 // LoginResult is a completed console login.
 type LoginResult struct {
@@ -119,6 +127,9 @@ func (a *Authenticator) CompleteLogin(ctx context.Context, flow *LoginFlow, code
 		return nil, core.ErrNotFound("未启用单点登录")
 	}
 	s := a.sso
+	if !flow.ForProvider("") {
+		return nil, core.ErrBadRequest("登录请求无效 (flow/provider mismatch)")
+	}
 	if code == "" || len(code) > 4096 {
 		return nil, core.ErrBadRequest("缺少授权码 (missing code)")
 	}

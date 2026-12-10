@@ -33,9 +33,11 @@ const (
 )
 
 type sessionClaims struct {
-	Iss    string   `json:"iss"`           // issuer URL the login went through
-	Sub    string   `json:"sub"`           // gateway user id
-	Raw    string   `json:"raw,omitempty"` // subject as asserted by the IdP
+	Iss    string   `json:"iss"`             // issuer URL the login went through ("stllm-sso:<id>" for enterprise providers)
+	Prov   string   `json:"prov,omitempty"`  // enterprise login provider id; empty for OIDC sessions
+	Depts  []string `json:"depts,omitempty"` // enterprise logins: the member's departments the configuration refers to
+	Sub    string   `json:"sub"`             // gateway user id
+	Raw    string   `json:"raw,omitempty"`   // subject as asserted by the IdP
 	Email  string   `json:"email,omitempty"`
 	Role   string   `json:"role"`
 	Teams  []string `json:"teams,omitempty"`
@@ -133,6 +135,9 @@ func (a *Authenticator) authenticateSession(ctx context.Context, token string) (
 	}
 	if err != nil {
 		return nil, bad
+	}
+	if c.Prov != "" || strings.HasPrefix(c.Iss, providerIssPrefix) {
+		return a.authenticateProviderSession(ctx, c)
 	}
 	is := a.v.byIss[c.Iss]
 	if is == nil || a.sso == nil || is != a.sso.iss {
