@@ -60,7 +60,8 @@ type Config struct {
 	Guardrails  []Guardrail        `yaml:"guardrails"`
 	Alerting    Alerting           `yaml:"alerting"`
 	Logging     Logging            `yaml:"logging"`
-	Deployments []*core.Deployment `yaml:"-"` // built from ModelList by Load
+	JWTAuth     JWTAuth            `yaml:"jwt_auth"` // enterprise SSO: JWT bearer auth + OIDC console login (see jwt.go)
+	Deployments []*core.Deployment `yaml:"-"`        // built from ModelList by Load
 }
 
 type Server struct {
@@ -69,12 +70,19 @@ type Server struct {
 	TLSCertFile     string   `yaml:"tls_cert_file"`
 	TLSKeyFile      string   `yaml:"tls_key_file"`
 	MaxBodyMB       int      `yaml:"max_body_mb"`       // request body cap, default 32
+	MaxUploadMB     int      `yaml:"max_upload_mb"`     // POST /v1/files body cap (streamed, never buffered), default 512
 	ShutdownTimeout Duration `yaml:"shutdown_timeout"`  // graceful drain, default 30s
 	AdminAllowedIPs []string `yaml:"admin_allowed_ips"` // CIDRs/IPs allowed to call management API + UI; empty = all
 	TrustedProxies  []string `yaml:"trusted_proxies"`   // CIDRs whose X-Forwarded-For is trusted
 	CORSOrigins     []string `yaml:"cors_origins"`
 	Timezone        string   `yaml:"timezone"` // default Asia/Shanghai
 	DisableUI       bool     `yaml:"disable_ui"`
+	// AuthFailLimit throttles repeated invalid credentials on the data plane: after this many failed
+	// authentications from one client IP within 5 minutes the IP gets 429 + Retry-After for AuthFailLockout.
+	// Default 100 (high enough that a whole office behind one NAT address is not locked out by a few
+	// misconfigured clients); negative disables the throttle.
+	AuthFailLimit   int      `yaml:"auth_fail_limit"`
+	AuthFailLockout Duration `yaml:"auth_fail_lockout"` // default 60s
 }
 
 type General struct {
@@ -95,6 +103,32 @@ type General struct {
 	// AllowLoopbackModelEndpoints lets models added through the admin API point at loopback/link-local addresses.
 	// Off by default (SSRF protection); config-file models are never restricted.
 	AllowLoopbackModelEndpoints bool `yaml:"allow_loopback_model_endpoints"`
+	// DefaultBatchModel is the model group used by /v1/files and /v1/batches when the request names no target
+	// (model / target_model_names / custom_llm_provider).
+	DefaultBatchModel string `yaml:"default_batch_model"`
+	// DataDir holds gateway-owned local files (upload spool).
+	// Default: the directory of the SQLite database, else ./data.
+	DataDir string `yaml:"data_dir"`
+	// ResponsesStoreTTL is how long bridged /v1/responses conversations stay addressable through
+	// previous_response_id and GET /v1/responses/{id}. Default 24h.
+	ResponsesStoreTTL Duration `yaml:"responses_store_ttl"`
+	// UserBudgetAppliesToTeamKeys decides what a user's personal max_budget covers. false (default, LiteLLM's
+	// behaviour): only the user's personal keys; a key that belongs to a team is governed by the team budget
+	// and the member's budget inside that team, and its spend is not counted against the user's personal
+	// spend. true: every key the user owns counts against, and is limited by, the personal budget as well.
+	UserBudgetAppliesToTeamKeys bool `yaml:"user_budget_applies_to_team_keys"`
+	// AutoCreateCustomers creates a customer record the first time a request that cost something names an
+	// undeclared end user (`user` field / customer headers), so /customer/info reports its spend (LiteLLM's
+	// behaviour). Default true. The `user` value is chosen by the caller, so creation is capped:
+	// AutoCreateCustomersMax bounds the total number of customer records beyond which nothing is
+	// auto-created (default 100000), AutoCreateCustomersPerKeyHourly the new customers one key may cause
+	// per hour (default 1000). Requests beyond a cap are served and logged as usual; only the record is skipped.
+	AutoCreateCustomers             *bool `yaml:"auto_create_customers"`
+	AutoCreateCustomersMax          int   `yaml:"auto_create_customers_max"`
+	AutoCreateCustomersPerKeyHourly int   `yaml:"auto_create_customers_per_key_hourly"`
+	// RollupRetentionDays is how long the daily spend rollup (daily activity / tag / customer reports) is
+	// kept. Default 400; negative keeps it forever. It is independent of log_retention_days.
+	RollupRetentionDays int `yaml:"rollup_retention_days"`
 }
 
 type ModelEntry struct {
@@ -105,13 +139,22 @@ type ModelEntry struct {
 }
 
 type ModelParams struct {
-	Model         string            `yaml:"model" json:"model"` // "provider/upstream-model"
-	APIKey        string            `yaml:"api_key" json:"api_key"`
-	APIBase       string            `yaml:"api_base" json:"api_base"`
-	APIVersion    string            `yaml:"api_version" json:"api_version"`
-	Format        string            `yaml:"format" json:"format"` // override wire format
-	Region        string            `yaml:"region" json:"region"`
-	Weight        int               `yaml:"weight" json:"weight"`
+	Model      string `yaml:"model" json:"model"` // "provider/upstream-model"
+	APIKey     string `yaml:"api_key" json:"api_key"`
+	APIBase    string `yaml:"api_base" json:"api_base"`
+	APIVersion string `yaml:"api_version" json:"api_version"`
+	Format     string `yaml:"format" json:"format"` // override wire format
+	Region     string `yaml:"region" json:"region"`
+	// Weight is the simple-shuffle weight (default 1). An explicit 0 makes the deployment backup-only: it is
+	// never picked while a deployment with a positive weight is available (LiteLLM semantics).
+	Weight *int `yaml:"weight" json:"weight"`
+	// CooldownTime overrides router.cooldown_time for this deployment; an explicit 0 means it is never
+	// cooled down for failures (LiteLLM: litellm_params.cooldown_time).
+	CooldownTime *Duration `yaml:"cooldown_time" json:"cooldown_time"`
+	// DefaultKeyRPM / DefaultKeyTPM limit what each key may send to this model group per minute, on top of
+	// the key's own limits. Requests through a model alias count against the same per-key bucket.
+	DefaultKeyRPM int64             `yaml:"default_api_key_rpm_limit" json:"default_api_key_rpm_limit"`
+	DefaultKeyTPM int64             `yaml:"default_api_key_tpm_limit" json:"default_api_key_tpm_limit"`
 	Order         int               `yaml:"order" json:"order"`
 	RPM           int64             `yaml:"rpm" json:"rpm"`
 	TPM           int64             `yaml:"tpm" json:"tpm"`
@@ -124,6 +167,8 @@ type ModelParams struct {
 	DropParams    []string          `yaml:"drop_params" json:"drop_params"`
 	StreamUsage   *bool             `yaml:"stream_usage" json:"stream_usage"`
 	SkipTLSVerify bool              `yaml:"skip_tls_verify" json:"skip_tls_verify"`
+	// ResponsesAPI overrides the provider preset: true = forward /v1/responses natively, false = bridge to chat.
+	ResponsesAPI *bool `yaml:"responses_api" json:"responses_api"`
 }
 
 type ModelInfo struct {
@@ -135,6 +180,15 @@ type ModelInfo struct {
 	MaxInputTokens     int      `yaml:"max_input_tokens" json:"max_input_tokens"`
 	MaxOutputTokens    int      `yaml:"max_output_tokens" json:"max_output_tokens"`
 	Tags               []string `yaml:"tags" json:"tags"`
+	// AccessGroups names the model access groups this deployment belongs to (LiteLLM: model_info.access_groups).
+	// A key or team whose `models` lists a group name may call every model group that has a deployment in it.
+	AccessGroups []string `yaml:"access_groups" json:"access_groups"`
+	// AllowedFails overrides router.allowed_fails for this deployment (0 = cool down on the first failure).
+	AllowedFails *int `yaml:"allowed_fails" json:"allowed_fails"`
+	// AllowedFailsPolicy sets it per error class (LiteLLM names): TimeoutErrorAllowedFails,
+	// InternalServerErrorAllowedFails, RateLimitErrorAllowedFails, AuthenticationErrorAllowedFails,
+	// BadRequestErrorAllowedFails, ContentPolicyViolationErrorAllowedFails.
+	AllowedFailsPolicy map[string]int `yaml:"allowed_fails_policy" json:"allowed_fails_policy"`
 }
 
 type Router struct {
@@ -153,6 +207,9 @@ type Router struct {
 	DefaultFallbacks       []string            `yaml:"default_fallbacks"`
 	ModelAliases           map[string]string   `yaml:"model_aliases"`
 	HealthCheckInterval    Duration            `yaml:"health_check_interval"` // 0 = disabled
+	// TimeoutStatus is the HTTP status clients get when the upstream timed out: 504 (default, the accurate
+	// gateway status) or 408 (what LiteLLM answers). OpenAI/Anthropic SDKs retry both.
+	TimeoutStatus int `yaml:"timeout_status"`
 }
 
 type Cache struct {
@@ -309,6 +366,9 @@ func (c *Config) applyDefaults() {
 	if s.MaxBodyMB == 0 {
 		s.MaxBodyMB = 32
 	}
+	if s.MaxUploadMB == 0 {
+		s.MaxUploadMB = 512
+	}
 	if s.ShutdownTimeout == 0 {
 		s.ShutdownTimeout = Duration(30 * time.Second)
 	}
@@ -341,8 +401,30 @@ func (c *Config) applyDefaults() {
 		t := true
 		g.AllowOnDBUnavailable = &t
 	}
+	if g.ResponsesStoreTTL == 0 {
+		g.ResponsesStoreTTL = Duration(24 * time.Hour)
+	}
 	if g.AuthCacheTTL == 0 {
 		g.AuthCacheTTL = Duration(5 * time.Second)
+	}
+	if g.AutoCreateCustomers == nil {
+		t := true
+		g.AutoCreateCustomers = &t
+	}
+	if g.AutoCreateCustomersMax == 0 {
+		g.AutoCreateCustomersMax = 100000
+	}
+	if g.AutoCreateCustomersPerKeyHourly == 0 {
+		g.AutoCreateCustomersPerKeyHourly = 1000
+	}
+	if g.RollupRetentionDays == 0 {
+		g.RollupRetentionDays = 400
+	}
+	if s.AuthFailLimit == 0 {
+		s.AuthFailLimit = 100
+	}
+	if s.AuthFailLockout <= 0 {
+		s.AuthFailLockout = Duration(60 * time.Second)
 	}
 	r := &c.Router
 	if r.Strategy == "" {
@@ -368,6 +450,9 @@ func (c *Config) applyDefaults() {
 	}
 	if r.CooldownTime == 0 {
 		r.CooldownTime = Duration(30 * time.Second)
+	}
+	if r.TimeoutStatus == 0 {
+		r.TimeoutStatus = 504
 	}
 	ca := &c.Cache
 	if ca.Backend == "" {
@@ -432,6 +517,7 @@ func (c *Config) applyDefaults() {
 	if c.Logging.Format == "" {
 		c.Logging.Format = "json"
 	}
+	c.JWTAuth.applyDefaults()
 }
 
 func (c *Config) build() error {
@@ -484,14 +570,19 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 		APIKey:  p.APIKey, APIVersion: p.APIVersion,
 		Format: firstNonEmpty(p.Format, ps.Format), Region: firstNonEmpty(p.Region, ps.Region),
 		Mode:   firstNonEmpty(info.Mode, core.ModeChat),
-		Weight: p.Weight, Order: p.Order, RPM: p.RPM, TPM: p.TPM, MaxParallel: p.MaxParallel,
+		Weight: 1, Order: p.Order, RPM: p.RPM, TPM: p.TPM, MaxParallel: p.MaxParallel,
 		Timeout: p.Timeout.D(), StreamIdle: p.StreamIdle.D(), Proxy: p.Proxy,
 		Headers: p.Headers, ExtraBody: p.ExtraBody, DropParams: p.DropParams,
 		StreamUsage: !ps.NoStreamUsage, SkipTLSVerify: p.SkipTLSVerify,
 		Pricing: info.Pricing, MaxInputTok: info.MaxInputTokens, MaxOutputTok: info.MaxOutputTokens, Tags: info.Tags,
+		AccessGroups: info.AccessGroups,
 	}
 	if p.StreamUsage != nil {
 		d.StreamUsage = *p.StreamUsage
+	}
+	d.ResponsesAPI = ps.ResponsesAPI && d.Format != core.FormatAnthropic
+	if p.ResponsesAPI != nil {
+		d.ResponsesAPI = *p.ResponsesAPI && d.Format != core.FormatAnthropic
 	}
 	if d.APIBase == "" {
 		return nil, fmt.Errorf("厂商 %s 需要显式配置 api_base", ps.Name)
@@ -512,8 +603,37 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 	if d.Format == core.FormatAzure && d.APIVersion == "" {
 		d.APIVersion = "2024-10-21"
 	}
-	if d.Weight <= 0 {
-		d.Weight = 1
+	if p.Weight != nil {
+		if *p.Weight < 0 {
+			return nil, fmt.Errorf("weight 不能为负数")
+		}
+		d.Weight = *p.Weight // 0 = backup-only
+	}
+	if p.DefaultKeyRPM < 0 || p.DefaultKeyTPM < 0 {
+		return nil, fmt.Errorf("default_api_key_rpm_limit / default_api_key_tpm_limit 不能为负数")
+	}
+	d.KeyRPM, d.KeyTPM = p.DefaultKeyRPM, p.DefaultKeyTPM
+	if p.CooldownTime != nil {
+		if *p.CooldownTime < 0 {
+			return nil, fmt.Errorf("cooldown_time 不能为负数")
+		}
+		d.CooldownTime, d.HasCooldownTime = p.CooldownTime.D(), true
+	}
+	if info.AllowedFails != nil {
+		if *info.AllowedFails < 0 {
+			return nil, fmt.Errorf("allowed_fails 不能为负数")
+		}
+		d.AllowedFails = map[string]int{"": *info.AllowedFails}
+	}
+	for name, n := range info.AllowedFailsPolicy {
+		class, ok := allowedFailsClasses[name]
+		if !ok || n < 0 {
+			return nil, fmt.Errorf("allowed_fails_policy: 不支持的条目 %s=%d", name, n)
+		}
+		if d.AllowedFails == nil {
+			d.AllowedFails = map[string]int{}
+		}
+		d.AllowedFails[class] = n
 	}
 	if r != nil {
 		if d.Timeout == 0 {
@@ -542,6 +662,17 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 	return d, nil
 }
 
+// allowedFailsClasses maps LiteLLM's AllowedFailsPolicy names to the router's failure classes
+// (see core.Deployment.AllowedFails).
+var allowedFailsClasses = map[string]string{
+	"TimeoutErrorAllowedFails":                "timeout",
+	"InternalServerErrorAllowedFails":         "server",
+	"RateLimitErrorAllowedFails":              "rate_limit",
+	"AuthenticationErrorAllowedFails":         "auth",
+	"BadRequestErrorAllowedFails":             "bad_request",
+	"ContentPolicyViolationErrorAllowedFails": "content_policy",
+}
+
 func firstNonEmpty(a, b string) string {
 	if a != "" {
 		return a
@@ -568,6 +699,11 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("router.routing_strategy 不支持 %q", c.Router.Strategy)
 	}
+	switch c.Router.TimeoutStatus {
+	case 504, 408:
+	default:
+		return fmt.Errorf("router.timeout_status 仅支持 504 或 408")
+	}
 	if (c.Cache.Enabled && c.Cache.Backend == "redis" || c.RateLimit.Backend == "redis") && c.General.RedisURL == "" {
 		return fmt.Errorf("使用 redis 后端时必须设置 general.redis_url")
 	}
@@ -586,5 +722,5 @@ func (c *Config) validate() error {
 			}
 		}
 	}
-	return nil
+	return c.JWTAuth.validate()
 }

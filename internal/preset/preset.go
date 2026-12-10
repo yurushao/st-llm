@@ -18,6 +18,10 @@ type Preset struct {
 	Region  string
 	// NoStreamUsage marks providers known to reject stream_options.include_usage.
 	NoStreamUsage bool
+	// ResponsesAPI marks providers whose preset base URL natively serves the OpenAI Responses API. Only set for
+	// providers where every chat model is reachable through it; everything else is bridged unless the deployment
+	// opts in with params.responses_api.
+	ResponsesAPI bool
 }
 
 var presets = map[string]Preset{
@@ -37,9 +41,9 @@ var presets = map[string]Preset{
 	"spark":       {Label: "讯飞星火", APIBase: "https://spark-api-open.xf-yun.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"sensenova":   {Label: "商汤日日新", APIBase: "https://api.sensenova.cn/compatible-mode/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	// ---- 境外 ----
-	"openai":     {Label: "OpenAI", APIBase: "https://api.openai.com/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
+	"openai":     {Label: "OpenAI", APIBase: "https://api.openai.com/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal, ResponsesAPI: true},
 	"anthropic":  {Label: "Anthropic Claude", APIBase: "https://api.anthropic.com", Format: core.FormatAnthropic, Region: core.RegionGlobal},
-	"azure":      {Label: "Azure OpenAI", APIBase: "", Format: core.FormatAzure, Region: core.RegionGlobal},
+	"azure":      {Label: "Azure OpenAI", APIBase: "", Format: core.FormatAzure, Region: core.RegionGlobal, ResponsesAPI: true},
 	"gemini":     {Label: "Google Gemini (OpenAI 兼容)", APIBase: "https://generativelanguage.googleapis.com/v1beta/openai", Format: core.FormatOpenAI, Region: core.RegionGlobal},
 	"openrouter": {Label: "OpenRouter", APIBase: "https://openrouter.ai/api/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
 	"xai":        {Label: "xAI Grok", APIBase: "https://api.x.ai/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal},
