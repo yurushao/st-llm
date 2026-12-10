@@ -434,6 +434,7 @@ const ICONS = {
   credentials: ['M3 7h10v7H3z', 'M5.500 7V4.750a2.500 2.500 0 0 1 5 0V7', 'M8 10v1.500'],
   projects: ['M2 4.500h4l1.500 1.500H14v7.500H2z', 'M2 4.500V3h4'],
   mcp: ['M5.500 1.500v3.500M10.500 1.500v3.500', 'M3.500 5h9v2.500a4.500 4.500 0 0 1-9 0z', 'M8 12v2.500'],
+  guardrails: ['M8 1.500l5.500 2v4.200c0 3.200-2.300 5.600-5.500 6.800-3.200-1.200-5.500-3.600-5.500-6.800V3.500z', 'M8 5v3.500M8 10.750v.010'],
 };
 function icon(name) {
   return sv('svg', { class: 'ico', viewBox: '0 0 16 16', 'aria-hidden': 'true' }, (ICONS[name] || []).map(d => sv('path', { d })));
@@ -1057,6 +1058,7 @@ const PAGES = [
   { id: 'credentials', title: '凭据', icon: 'credentials', render: pageCredentials },
   { id: 'routing', title: '路由与回退', icon: 'routing', render: pageRouting },
   { id: 'mcp', title: 'MCP 服务', icon: 'mcp', render: pageMCP },
+  { id: 'guardrails', title: '安全护栏', icon: 'guardrails', render: pageGuardrails },
   { id: 'logs', title: '调用日志', icon: 'logs', render: pageLogs, sec: '观测', ta: true },
   { id: 'sessions', title: '会话', icon: 'sessions', render: pageSessions, ta: true },
   { id: 'audit', title: '审计日志', icon: 'audit', render: pageAudit },
@@ -1926,7 +1928,21 @@ async function teamForm(t, onDone, oaOrg) {
   const aliases = aliasEditor(groups, t.model_aliases);
   const blocked = checkbox('禁用团队（团队下所有密钥的请求都会被拒绝）', t.blocked);
   const meta = h('textarea', { class: 'in mono', rows: '3', spellcheck: 'false', placeholder: '{"owner": "zhangsan"}' });
-  meta.value = t.metadata && Object.keys(t.metadata).length ? JSON.stringify(t.metadata, null, 2) : '';
+  // Guardrail controls live in the team metadata (guardrails, disable_global_guardrails). Only a global
+  // administrator may change them, so they get their own controls here and stay out of the JSON box.
+  const tmeta = t.metadata || {};
+  const guardCtl = !S.ta;
+  const guardNames = (S.status && S.status.guardrails) || [];
+  const attachedIsList = tmeta.guardrails == null || Array.isArray(tmeta.guardrails);
+  const gAttached = new Set(Array.isArray(tmeta.guardrails) ? tmeta.guardrails : []);
+  const gAll = guardNames.concat([...gAttached].filter(n => !guardNames.includes(n)));
+  const gBox = h('div', { class: 'pick' }, gAll.length ? gAll.map(g => checkbox(g, gAttached.has(g), { disabled: !attachedIsList, onchange: e => { e.target.checked ? gAttached.add(g) : gAttached.delete(g); } })) : h('div', { class: 'pick-empty' }, '还没有护栏；在“安全护栏”页创建'));
+  const exempt = checkbox('豁免默认开启的护栏（disable_global_guardrails）', tmeta.disable_global_guardrails === true);
+  const exemptBox = h('div', { style: 'display:grid;gap:6px' }, exempt,
+    h('div', { class: 'callout', role: 'note', style: 'margin:0' }, '勾选后，这个团队所有密钥的请求都不再经过“默认开启”的护栏（敏感词、脱敏、工具权限等），只有上面点名附加的护栏仍然生效。仅全局管理员可以设置，变更会写入审计日志。'));
+  const metaShown = Object.assign({}, tmeta);
+  if (guardCtl) { delete metaShown.disable_global_guardrails; if (attachedIsList) delete metaShown.guardrails; }
+  meta.value = Object.keys(metaShown).length ? JSON.stringify(metaShown, null, 2) : '';
   formDrawer({
     title: edit ? '编辑团队' : '创建团队', saveText: edit ? '保存修改' : '创建团队',
     fields: [
@@ -1944,10 +1960,22 @@ async function teamForm(t, onDone, oaOrg) {
       can('cn_only') ? field('数据驻留', cn, null, true) : null, can('blocked') ? field('状态', blocked, null, true) : null,
       mcpPerm ? h('h3', null, 'MCP 权限') : null,
       mcpPerm ? field('团队可用的 MCP 服务与工具', mcpPerm.el, '对团队下所有密钥生效；密钥自己的 MCP 权限只能在此范围内进一步收窄', true) : null,
+      guardCtl ? h('h3', null, '安全护栏') : null,
+      guardCtl ? field('附加的护栏', gBox, attachedIsList ? '除默认开启的护栏外，对这个团队的所有密钥额外生效的护栏' : '团队元数据中的 guardrails 是开关对象（modify_guardrails），请在下面的元数据中直接编辑', true) : null,
+      guardCtl ? field('默认护栏豁免', exemptBox, '只豁免个别默认护栏时，改用元数据 opted_out_global_guardrails: ["护栏名"]', true) : null,
       can('metadata') ? field('元数据（JSON）', meta, null, true) : null,
     ],
     onSubmit: async () => {
-      const metaV = jsonVal(meta, '元数据');
+      let metaV = jsonVal(meta, '元数据');
+      if (guardCtl) {
+        // The gateway merges a metadata patch into what is stored, so the controls are always sent explicitly.
+        metaV = Object.assign({}, metaV || {});
+        if (exempt.box.checked || tmeta.disable_global_guardrails != null) metaV.disable_global_guardrails = exempt.box.checked;
+        if (attachedIsList && (gAttached.size || tmeta.guardrails != null)) metaV.guardrails = [...gAttached];
+        if (exempt.box.checked && tmeta.disable_global_guardrails !== true && !(await confirmDlg({ title: '豁免默认护栏', danger: true, confirmText: '确认豁免',
+          message: '确定让团队“' + (alias.value.trim() || t.team_id || id.value.trim() || '新团队') + '”绕过所有默认开启的护栏吗？',
+          detail: '该团队所有密钥的请求将不再经过默认开启的内容安全、脱敏与工具权限护栏。此操作会写入审计日志。' }))) throw new Error('已取消，未保存');
+      }
       const all = { team_alias: alias.value.trim(), models: picker.get(), max_budget: numVal(budget), budget_duration: bdur.value, rpm_limit: numVal(rpm) || 0, tpm_limit: numVal(tpm) || 0,
         cn_only: cn.box.checked, blocked: blocked.box.checked, metadata: metaV || {},
         organization_id: org.value || null, soft_budget: numVal(soft), budget_limits: windows.get(), model_aliases: aliases.get() };
@@ -2027,6 +2055,8 @@ async function teamPanel(teamId, body, onChange) {
         ['已用 / 预算', budgetCell(t.spend, t.max_budget, t.budget_duration)], ['下次预算重置', fmtTime(t.budget_reset_at)], ['累计费用', fmtCNY(t.total_spend)],
         ['软预算', softBudgetCell(t.soft_budget, isTrue(t.soft_budget_exceeded))],
         ['模型范围', t.models && t.models.length ? t.models.map(modelChip) : h('span', { class: 'muted' }, '全部模型')], ['数据驻留', t.cn_only ? '仅限境内模型' : '不限制'], ['RPM / TPM', limitCell(t.rpm_limit, t.tpm_limit)], ['创建时间', fmtTime(t.created_at)],
+        ['安全护栏', [(t.metadata || {}).disable_global_guardrails === true ? badge('已豁免默认护栏', 'warn') : badge('默认护栏生效', 'ok plain'),
+          Array.isArray((t.metadata || {}).guardrails) && t.metadata.guardrails.length ? [' 附加：', t.metadata.guardrails.map(g => h('span', { class: 'chip' }, g))] : null]],
         S.ta ? ['你的权限', '管理成员与团队密钥' + (acc.kind === 'team_admin' && fields.length ? '；可修改团队设置：' + fields.map(f => TA_FIELD[f] || f).join('、') + (acc.may_raise_max_budget ? '（可提高预算上限）' : '') : '；不能修改团队设置')] : null,
         t.metadata && Object.keys(t.metadata).length ? ['元数据', h('pre', { class: 'code' }, JSON.stringify(t.metadata, null, 2))] : null]),
       windows.length ? [h('div', { class: 'kv-sec' }, '多窗口预算'), windowsTable(windows)] : null,
@@ -3752,6 +3782,253 @@ function credentialForm(c, onDone) {
       if (onDone) onDone();
     },
   });
+}
+
+// ---------- 安全护栏 ----------
+// The guardrail registry (/guardrails): the guardrails of the configuration file (read only here) and the ones
+// created at runtime. Forms exist for the built-in types; any other type is edited as its JSON definition.
+const GUARD_TYPES = [
+  ['keyword', '敏感词（keyword）'], ['pii', '敏感信息 PII（pii）'], ['regex', '正则规则（regex）'],
+  ['tool_permission', '工具权限（tool_permission）'], ['block_code_execution', '代码执行拦截（block_code_execution）'],
+  ['', '其他类型（按 JSON 定义）'],
+];
+const GUARD_TYPE_LABEL = { keyword: '敏感词', pii: '敏感信息 PII', regex: '正则规则', webhook: 'Webhook', tool_permission: '工具权限', block_code_execution: '代码执行拦截',
+  aliyun_text_moderation: '阿里云内容安全', tencent_text_moderation: '腾讯云内容安全', presidio: 'Presidio', openai_moderation: 'OpenAI Moderation' };
+const GUARD_PII = [['phone', '手机号'], ['id_card', '身份证号'], ['bank_card', '银行卡号'], ['email', '邮箱'], ['ipv4', 'IPv4 地址'], ['passport', '护照号'],
+  ['credit_code', '统一社会信用代码'], ['license_plate', '车牌号'], ['api_key', 'API 密钥']];
+const GUARD_LANGS = ['python', 'javascript', 'typescript', 'bash', 'ruby', 'go', 'java', 'csharp', 'php', 'c', 'cpp', 'rust', 'sql'];
+function guardModes(lp) { const m = lp.mode; return Array.isArray(m) ? m : [m || 'pre_call']; }
+function guardModeText(lp) {
+  const m = guardModes(lp), pre = m.includes('pre_call') || m.includes('during_call'), post = m.includes('post_call');
+  return pre && post ? '请求与响应' : post ? '响应' : '请求';
+}
+function guardActionText(lp) {
+  if (lp.guardrail === 'tool_permission') return (lp.default_action === 'allow' ? '默认放行' : '默认拒绝') + ' · ' + (lp.on_disallowed_action === 'rewrite' ? '移除工具' : '拦截请求');
+  const a = lp.action || (lp.guardrail === 'pii' ? 'mask' : 'block');
+  return a === 'mask' ? '脱敏' : a === 'log' ? '仅记录' : '拦截';
+}
+async function pageGuardrails(root) {
+  let cache = null;
+  const list = listView({
+    columns: [
+      { title: '护栏', cell: g => h('span', { class: 'cell-main mono' }, g.guardrail_name) },
+      { title: '类型', cell: g => GUARD_TYPE_LABEL[g.litellm_params.guardrail] || h('span', { class: 'mono' }, g.litellm_params.guardrail) },
+      { title: '作用于', cell: g => guardModeText(g.litellm_params) },
+      { title: '动作', cell: g => guardActionText(g.litellm_params) },
+      { title: '生效范围', cell: g => g.litellm_params.default_on ? badge('默认开启', 'ok') : badge('按需附加', 'line') },
+      { title: '来源', cell: g => g.guardrail_definition_location === 'config' ? badge('配置文件', 'plain line') : g.active === false ? badge('加载失败', 'bad') : badge('控制台 / API', 'accent') },
+      { title: '更新时间', cell: g => validTime(g.updated_at) ? h('span', { class: 'num nowrap' }, fmtTime(g.updated_at)) : null },
+    ].concat([{ title: '操作', cls: 'actions', cell: g => [
+      h('button', { class: 'link', type: 'button', onclick: () => guardTest(g) }, '试一试'),
+      S.canWrite && g.guardrail_definition_location === 'db' ? h('button', { class: 'link', type: 'button', onclick: () => guardForm(g, reload) }, '编辑') : null,
+      S.canWrite && g.guardrail_definition_location === 'db' ? h('button', { class: 'link danger', type: 'button', onclick: () => del(g) }, '删除') : null] }]),
+    fetch: async (limit, offset) => {
+      if (!cache) {
+        cache = ((await GET('/guardrails/list')) || {}).guardrails || [];
+        if (S.status) S.status.guardrails = cache.filter(g => g.active !== false).map(g => g.guardrail_name); // what the key and team forms offer
+      }
+      return { data: cache.slice(offset, offset + limit), total: cache.length };
+    },
+    emptyTitle: '还没有护栏',
+    emptyDesc: '护栏在请求到达模型之前、或模型输出返回之前执行：敏感词、敏感信息脱敏、工具权限、代码执行拦截等。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => guardForm(null, reload) }, '创建护栏') : null,
+  });
+  const reload = () => { cache = null; return list.reload(); };
+  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '配置文件中的护栏只能通过修改配置文件变更；这里创建的护栏保存后立即在本实例生效，其他实例在 10 秒内同步。'), h('span', { class: 'grow' }),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => guardForm(null, reload) }, icon('plus'), '创建护栏') : null));
+  root.appendChild(list.el);
+  root.appendChild(h('div', { class: 'panel', style: 'padding:14px 16px' }, h('h3', { style: 'margin:0 0 8px' }, '护栏如何生效'), h('ul', { class: 'sub', style: 'margin:0;padding-left:18px;display:grid;gap:6px' },
+    h('li', null, h('b', null, '默认开启'), '的护栏对所有请求生效。'),
+    h('li', null, h('b', null, '按需附加'), '的护栏只在被点名时生效：在密钥上勾选（“API 密钥”页），在团队元数据 ', h('code', null, 'guardrails'), ' 中列出（“团队”页），或由调用方在请求体中用 ', h('code', null, '"guardrails": ["名称"]'), ' 指定。'),
+    h('li', null, '请求只能', h('b', null, '增加'), '护栏，不能关闭默认开启的护栏。豁免只能由全局管理员在团队或密钥上设置，并写入审计日志。'),
+    h('li', null, '请求体加上 ', h('code', null, '"include_guardrail_response": true'), ' 后，响应会带上 ', h('code', null, 'guardrail_information'), '：本次请求运行了哪些护栏、阶段、结果、耗时与按类别的命中数（不含命中的原文）。同样的信息写入调用日志；响应头 ', h('code', null, 'x-litellm-applied-guardrails'), ' 始终列出已运行的护栏名称。'))));
+  async function del(g) {
+    if (!(await confirmDlg({ title: '删除护栏', message: '确定删除护栏“' + g.guardrail_name + '”吗？', detail: (g.litellm_params.default_on ? '这是一条默认开启的护栏，删除后所有请求都不再受它保护。' : '仍在密钥、团队或请求中点名这条护栏的地方将不再受它保护；请求中点名一条不存在的护栏会被拒绝。') + '删除后无法恢复。', confirmText: '删除', danger: true }))) return;
+    try { await api('DELETE', '/guardrails/' + encodeURIComponent(g.guardrail_id)); toast('已删除护栏'); reload(); } catch (e) { fail(e); }
+  }
+  await list.reload();
+}
+// Rule editor of a tool_permission guardrail: ordered rows, first match decides.
+function toolRulesEditor(value) {
+  const rows = [];
+  const list = h('div', { style: 'display:grid;gap:10px' });
+  const empty = h('div', { class: 'hint' }, '还没有规则：所有工具都按“未匹配规则时”的默认动作处理。');
+  const addBtn = h('button', { class: 'btn sm', type: 'button', onclick: () => addRow().name.focus() }, icon('plus'), '添加规则');
+  const sync = () => { empty.hidden = rows.length > 0; addBtn.disabled = rows.length >= 256; rows.forEach((r, i) => { r.no.textContent = '规则 ' + (i + 1); r.up.disabled = i === 0; }); };
+  function addRow(rule) {
+    rule = rule || {};
+    const r = {
+      no: h('b', { class: 'num' }), id: inp({ value: rule.id || '', maxlength: '128', placeholder: '规则 ID，留空自动编号', 'aria-label': '规则 ID' }),
+      name: inp({ value: rule.tool_name || '', class: 'in mono', placeholder: '工具名正则，如 get_weather 或 github-.*', 'aria-label': '工具名（正则）' }),
+      type: inp({ value: rule.tool_type || '', class: 'in mono', placeholder: '工具类型正则（可选），如 function、web_search', 'aria-label': '工具类型（正则）' }),
+      decision: sel([['allow', '允许'], ['deny', '拒绝']], (rule.decision || 'allow').toLowerCase(), { 'aria-label': '决定' }),
+      params: h('textarea', { class: 'in mono', rows: '2', spellcheck: 'false', 'aria-label': '参数约束', placeholder: '参数约束（可选，每行一条）：参数路径 = 正则\ncommand = ^(ls|cat) .*' }),
+    };
+    r.params.value = Object.keys(rule.allowed_param_patterns || {}).sort().map(k => k + ' = ' + rule.allowed_param_patterns[k]).join('\n');
+    r.up = h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': '上移这条规则', title: '上移（规则按顺序匹配，先匹配的生效）', onclick: () => {
+      const i = rows.indexOf(r); if (i <= 0) return; rows.splice(i, 1); rows.splice(i - 1, 0, r); list.insertBefore(r.el, rows[i].el); sync(); } }, '↑');
+    r.el = h('div', { style: 'border:1px solid var(--line-strong);border-radius:5px;padding:10px;display:grid;gap:6px' },
+      h('div', { style: 'display:flex;gap:6px;align-items:center' }, r.no, h('span', { class: 'grow' }), r.up,
+        h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': '移除这条规则', title: '移除', onclick: () => { rows.splice(rows.indexOf(r), 1); r.el.remove(); sync(); } }, icon('close'))),
+      h('div', { style: 'display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:6px' }, r.name, r.decision),
+      h('div', { style: 'display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px' }, r.type, r.id), r.params);
+    rows.push(r); list.appendChild(r.el); sync();
+    return r;
+  }
+  (value || []).forEach(addRow);
+  sync();
+  return { el: h('div', { style: 'display:grid;gap:8px' }, list, empty, h('div', null, addBtn)), get() {
+    return rows.map((r, i) => {
+      const out = { id: r.id.value.trim() || 'rule-' + (i + 1), decision: r.decision.value };
+      if (r.name.value.trim()) out.tool_name = r.name.value.trim();
+      if (r.type.value.trim()) out.tool_type = r.type.value.trim();
+      if (!out.tool_name && !out.tool_type) throw new Error('规则 ' + (i + 1) + '：工具名和工具类型至少填写一个');
+      const pats = {};
+      r.params.value.split('\n').map(l => l.trim()).filter(Boolean).forEach(l => {
+        const k = l.indexOf('=');
+        if (k <= 0 || !l.slice(k + 1).trim()) throw new Error('规则 ' + (i + 1) + '：参数约束需写成“参数路径 = 正则”');
+        pats[l.slice(0, k).trim()] = l.slice(k + 1).trim();
+      });
+      if (Object.keys(pats).length) out.allowed_param_patterns = pats;
+      return out;
+    });
+  } };
+}
+function guardForm(g, onDone) {
+  const edit = !!g;
+  const lp = (g && g.litellm_params) || {};
+  const known = GUARD_TYPES.some(t => t[0] && t[0] === lp.guardrail);
+  const name = inp({ value: (g && g.guardrail_name) || '', maxlength: '128', placeholder: '例如 no-shell-tools', disabled: edit });
+  const type = sel(GUARD_TYPES, edit ? (known ? lp.guardrail : '') : 'keyword', { disabled: edit });
+  const modes = guardModes(lp);
+  const pre = checkbox('请求（pre_call）：调用模型之前', !edit || modes.includes('pre_call') || modes.includes('during_call'));
+  const post = checkbox('响应（post_call）：模型输出返回之前', modes.includes('post_call'));
+  const defOn = checkbox('默认开启：对所有请求生效', edit ? !!lp.default_on : false);
+  const action = sel([['block', '拦截'], ['mask', '脱敏 / 替换'], ['log', '仅记录']], lp.action || 'block');
+  // keyword
+  const words = h('textarea', { class: 'in', rows: '4', spellcheck: 'false', placeholder: '每行一个敏感词' });
+  words.value = (lp.keywords || []).join('\n');
+  // pii
+  const piiSet = new Set(lp.entities && lp.entities.length ? lp.entities : GUARD_PII.map(p => p[0]));
+  const piiBox = h('div', { class: 'pick' }, GUARD_PII.map(p => checkbox(p[1], piiSet.has(p[0]), { onchange: e => { e.target.checked ? piiSet.add(p[0]) : piiSet.delete(p[0]); } })));
+  // regex
+  const pats = h('textarea', { class: 'in mono', rows: '4', spellcheck: 'false', placeholder: '每行一条：名称 = 正则\n工号 = EMP-\\d{6}' });
+  pats.value = (lp.patterns || []).map(p => (p.name || '') + ' = ' + p.regex).join('\n');
+  // tool_permission
+  const rules = toolRulesEditor(lp.rules);
+  const defAct = sel([['deny', '拒绝（规则是白名单，推荐）'], ['allow', '放行（规则是黑名单）']], (lp.default_action || 'deny').toLowerCase());
+  const onDis = sel([['block', '拦截整个请求 / 响应（返回 400）'], ['rewrite', '移除被拒绝的工具后继续']], (lp.on_disallowed_action || 'block').toLowerCase());
+  const tmpl = inp({ value: lp.violation_message_template || '', maxlength: '1024', placeholder: '可选，如：组织策略不允许使用 {tool_name}' });
+  // block_code_execution
+  const langSet = new Set(lp.blocked_languages || []);
+  const langBox = h('div', { class: 'pick' }, GUARD_LANGS.map(l => checkbox(l, langSet.has(l), { onchange: e => { e.target.checked ? langSet.add(l) : langSet.delete(l); } })));
+  const conf = num({ value: lp.confidence_threshold == null ? '' : lp.confidence_threshold, step: '0.1', max: '1', placeholder: '0.5' });
+  const intent = checkbox('识别执行意图：仅在请求要求“运行 / 执行”时处理，要求“解释 / 不要运行”时放行', lp.detect_execution_intent !== false);
+  // other types: the definition as JSON
+  const raw = h('textarea', { class: 'in mono', rows: '10', spellcheck: 'false', placeholder: '{"guardrail": "webhook", "mode": "pre_call", "default_on": false, "webhook": {"url": "https://…"}}' });
+  if (edit && !known) raw.value = JSON.stringify(lp, null, 2);
+  const sec = {
+    keyword: [field('敏感词', words, '匹配时忽略大小写、全角 / 半角与零宽字符；汉字之间夹杂的少量分隔符也会被识别', true), field('命中后', action)],
+    pii: [field('识别的信息类型', piiBox, null, true), field('命中后', action, '脱敏会保留部分字符，如 138****5678')],
+    regex: [field('正则规则', pats, 'RE2 语法（不支持前后查找与反向引用）', true), field('命中后', action)],
+    tool_permission: [
+      h('div', { class: 'callout info field wide', style: 'margin:0' }, '规则按顺序匹配，第一条匹配的规则生效；都不匹配时按默认动作处理。工具名与类型是 RE2 正则，必须匹配完整名称；MCP 工具的名称是“服务别名-工具名”。',
+        h('br'), '白名单（默认拒绝）是可靠的配置；黑名单只能按名称拦截，无法识别换了名字的同类工具。拒绝规则同时匹配大小写、全角与零宽字符变体，允许规则只匹配完全一致的名称。'),
+      field('未匹配规则时', defAct), field('工具被拒绝时', onDis),
+      field('规则', rules.el, '参数约束只在模型返回工具调用（响应阶段）和 MCP 工具调用时检查：允许规则要求所有取值匹配；参数无法解析时一律拒绝', true),
+      field('拒绝提示模板', tmpl, '占位符 {tool_name}、{rule_id}；留空使用默认提示', true),
+    ],
+    block_code_execution: [
+      h('div', { class: 'callout field wide', style: 'margin:0' }, '这是基于围栏代码块（```）与关键短语的确定性启发式检测，不能理解语义：换一种说法的执行请求、未使用围栏的代码不会被识别，包含这些短语的正常请求可能被误拦。它不能阻止下游真正执行代码——限制模型可调用的工具请使用“工具权限”护栏。'),
+      field('命中后', action, '拦截：请求阶段返回一条“Content blocked”的正常回复且不调用模型，响应阶段返回 400；脱敏：把代码块替换为 [CODE_BLOCK_REDACTED]', true),
+      field('只处理这些语言', langBox, '不勾选表示处理所有围栏代码块', true),
+      field('置信度阈值', conf, '0 – 1，默认 0.5；标注为 text / markdown / output 的代码块置信度为 0.5'), field('执行意图', intent, null, true),
+    ],
+    '': [field('定义（JSON）', raw, '与配置文件 guardrails 条目或 LiteLLM 的 litellm_params 相同的字段；密钥字段保存后不再显示，编辑时留空表示保持不变', true)],
+  };
+  const boxes = {};
+  Object.keys(sec).forEach(k => { boxes[k] = h('div', { class: 'form field wide', style: 'padding:0;margin:0', hidden: true }, sec[k]); });
+  const common = h('div', { class: 'form field wide', style: 'padding:0;margin:0' },
+    field('作用于', h('div', { style: 'display:grid;gap:6px' }, pre, post), null, true), field('生效范围', defOn, '不勾选时只对点名这条护栏的密钥、团队或请求生效', true));
+  const show = () => { Object.keys(boxes).forEach(k => { boxes[k].hidden = k !== type.value; }); common.hidden = type.value === '';
+    if (!edit && type.value === 'tool_permission') { pre.box.checked = true; post.box.checked = true; } };
+  type.addEventListener('change', show);
+  show();
+  formDrawer({
+    title: edit ? '编辑护栏' : '创建护栏', saveText: edit ? '保存修改' : '创建护栏', wide: true,
+    fields: [field('名称', name, edit ? '创建后不可在此修改' : '密钥、团队和请求用这个名称引用护栏'), field('类型', type), common].concat(Object.keys(boxes).map(k => boxes[k])),
+    onSubmit: async () => {
+      const t = type.value;
+      let params;
+      if (t === '') {
+        params = jsonVal(raw, '定义');
+        if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('请填写护栏定义（JSON 对象）');
+      } else {
+        const mode = [pre.box.checked ? 'pre_call' : null, post.box.checked ? 'post_call' : null].filter(Boolean);
+        if (!mode.length) throw new Error('请至少选择一个作用阶段');
+        params = { guardrail: t, mode: mode.length === 1 ? mode[0] : mode, default_on: defOn.box.checked };
+        if (t === 'keyword') { params.keywords = words.value.split('\n').map(s => s.trim()).filter(Boolean); params.action = action.value; if (!params.keywords.length) throw new Error('请至少填写一个敏感词'); }
+        if (t === 'pii') { params.entities = [...piiSet]; params.action = action.value; if (!params.entities.length) throw new Error('请至少选择一种信息类型'); }
+        if (t === 'regex') {
+          params.action = action.value;
+          params.patterns = pats.value.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const k = l.indexOf('='); if (k <= 0 || !l.slice(k + 1).trim()) throw new Error('正则规则需写成“名称 = 正则”'); return { name: l.slice(0, k).trim(), regex: l.slice(k + 1).trim() }; });
+          if (!params.patterns.length) throw new Error('请至少填写一条正则规则');
+        }
+        if (t === 'tool_permission') {
+          params.rules = rules.get(); params.default_action = defAct.value; params.on_disallowed_action = onDis.value;
+          if (tmpl.value.trim()) params.violation_message_template = tmpl.value.trim();
+          if (!params.rules.length && params.default_action === 'deny' && !(await confirmDlg({ title: '没有任何规则', message: '默认拒绝且没有允许规则：带工具的请求都会被拒绝。', confirmText: '仍然保存' }))) throw new Error('已取消');
+        }
+        if (t === 'block_code_execution') {
+          params.action = action.value; params.detect_execution_intent = intent.box.checked;
+          if (langSet.size) params.blocked_languages = [...langSet];
+          const c = numVal(conf);
+          if (c != null) { if (!(c >= 0 && c <= 1)) throw new Error('置信度阈值必须在 0 到 1 之间'); params.confidence_threshold = c; }
+        }
+      }
+      if (edit) {
+        await api('PUT', '/guardrails/' + encodeURIComponent(g.guardrail_id), { guardrail: { guardrail_name: g.guardrail_name, litellm_params: params, guardrail_info: g.guardrail_info || {} } });
+        toast('已保存护栏');
+      } else {
+        if (!name.value.trim()) throw new Error('请填写护栏名称');
+        await POST('/guardrails', { guardrail: { guardrail_name: name.value.trim(), litellm_params: params } });
+        toast('已创建护栏，已在本实例生效');
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+// Try a guardrail: a text for content guardrails, a tool (and optionally arguments) for tool_permission.
+function guardTest(g) {
+  const isTool = g.litellm_params.guardrail === 'tool_permission';
+  const modes = guardModes(g.litellm_params);
+  const out = h('div', { role: 'status', 'aria-live': 'polite' });
+  const text = h('textarea', { class: 'in', rows: '5', spellcheck: 'false', placeholder: '输入一段文本，看这条护栏会如何处理' });
+  const kind = sel([['request', '作为请求内容'], ['response', '作为模型输出']], modes.includes('pre_call') || modes.includes('during_call') ? 'request' : 'response');
+  const tool = inp({ class: 'in mono', placeholder: '工具名，如 get_weather 或 github-create_issue' });
+  const ttype = inp({ class: 'in mono', placeholder: 'function' });
+  const args = h('textarea', { class: 'in mono', rows: '3', spellcheck: 'false', placeholder: '可选：工具调用的参数（JSON 对象），填写后按“工具调用”判定并检查参数约束' });
+  const run = h('button', { class: 'btn primary', type: 'submit' }, '运行');
+  const form = h('form', { class: 'form', novalidate: null, onsubmit: async e => {
+    e.preventDefault();
+    run.disabled = true;
+    try {
+      let body;
+      if (isTool) {
+        body = { guardrail_name: g.guardrail_name, tool_name: tool.value, tool_type: ttype.value.trim() || 'function' };
+        if (args.value.trim()) body.arguments = args.value.trim();
+      } else body = { guardrail_name: g.guardrail_name, text: text.value, input_type: kind.value };
+      const r = await api('POST', '/guardrails/apply_guardrail', body);
+      if (isTool) mount(out, h('div', { class: 'callout ' + (r.allowed ? 'info' : 'bad') }, r.allowed ? '允许：该工具可以使用。' : '拒绝：' + (r.message || ''), r.allowed || !r.rule_id ? null : '（规则 ' + r.rule_id + '）',
+        r.checked_arguments ? null : h('div', { class: 'sub' }, '未填写参数：按“请求声明该工具”判定，不检查参数约束。')));
+      else mount(out, h('div', { class: 'callout info' }, r.masked ? '已处理 ' + r.masked + ' 处，处理后的文本：' : '未命中，文本原样通过：', h('pre', { class: 'mono', style: 'white-space:pre-wrap;margin:6px 0 0' }, r.response_text)));
+    } catch (err) {
+      if (err && err.auth) return;
+      mount(out, h('div', { class: 'callout bad' }, '已拦截：' + ((err && err.message) || '请求失败')));
+    } finally { run.disabled = false; }
+  } }, isTool ? [field('工具名', tool, null, true), field('工具类型', ttype, '留空为 function；托管工具填写其类型，如 web_search、code_interpreter', true), field('调用参数', args, null, true)]
+    : [field('文本', text, null, true), field('检查方式', kind, null, true)], h('div', { class: 'field wide' }, run), h('div', { class: 'field wide' }, out));
+  openOverlay('drawer', { title: '试一试：' + g.guardrail_name, body: form });
 }
 
 // ---------- MCP 网关 ----------
