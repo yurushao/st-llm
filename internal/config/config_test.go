@@ -117,3 +117,23 @@ func TestEnvInNumericField(t *testing.T) {
 		t.Fatalf("port=%d master=%q", cfg.Server.Port, cfg.General.MasterKey)
 	}
 }
+
+func TestLoggingMetricsPerKey(t *testing.T) {
+	const head = "general: { master_key: sk-master-0123456789abcdef }\n"
+	cfg, err := Parse([]byte(head))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Logging.MetricsPerKey || cfg.Logging.MetricsMaxSeries != DefaultMetricsMaxSeries || DefaultMetricsMaxSeries != 2000 {
+		t.Fatalf("defaults: per_key=%v max_series=%d", cfg.Logging.MetricsPerKey, cfg.Logging.MetricsMaxSeries)
+	}
+	cfg, err = Parse([]byte(head + "logging: { metrics_per_key: true, metrics_max_series: 50 }"))
+	if err != nil || !cfg.Logging.MetricsPerKey || cfg.Logging.MetricsMaxSeries != 50 {
+		t.Fatalf("explicit values: %+v, %v", cfg.Logging, err)
+	}
+	for _, bad := range []string{"-1", "1000001", "many"} {
+		if _, err := Parse([]byte(head + "logging: { metrics_per_key: true, metrics_max_series: " + bad + " }")); err == nil {
+			t.Errorf("metrics_max_series: %s must be rejected", bad)
+		}
+	}
+}

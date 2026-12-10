@@ -58,6 +58,19 @@ func (j *JWTAuth) On() bool {
 	return len(j.Issuers) > 0
 }
 
+// ProvidersOn reports whether at least one enterprise login provider (钉钉 / 飞书 / 企业微信) is active.
+// Like issuers, providers are switched off as a whole by jwt_auth.enabled: false.
+func (j *JWTAuth) ProvidersOn() bool {
+	if j.Enabled != nil && !*j.Enabled {
+		return false
+	}
+	return len(j.SSO.Providers.Enabled()) > 0
+}
+
+// Active reports whether the gateway needs an external authenticator at all: for bearer JWTs (On) and/or
+// for the console sessions issued by an enterprise login provider. Without issuers no JWT is ever accepted.
+func (j *JWTAuth) Active() bool { return j.On() || j.ProvidersOn() }
+
 // JWTIssuer is one trusted token issuer with its own keys, audience and claim mapping.
 type JWTIssuer struct {
 	Name   string `yaml:"name"`   // label used in logs/audit and by sso.issuer; defaults to the issuer host
@@ -191,6 +204,9 @@ type JWTSSO struct {
 	SessionTTL      Duration `yaml:"session_ttl"` // lifetime of the console session token; default 1h, max 12h
 	// SessionEpoch is mixed into the session signing key: change it to revoke every outstanding session.
 	SessionEpoch string `yaml:"session_epoch"`
+	// Providers are the native enterprise logins (钉钉 / 飞书 / 企业微信). They are independent of Enabled and
+	// of issuers: a provider works with no OIDC issuer configured at all.
+	Providers SSOProviders `yaml:"providers"`
 }
 
 var (
@@ -282,6 +298,7 @@ func (j *JWTAuth) applyDefaults() {
 	if s.Issuer == "" && len(j.Issuers) == 1 {
 		s.Issuer = j.Issuers[0].Name
 	}
+	s.Providers.applyDefaults()
 }
 
 func jwtURL(field, raw string, allowHTTP bool) error {
@@ -299,8 +316,8 @@ func jwtURL(field, raw string, allowHTTP bool) error {
 }
 
 func (j *JWTAuth) validate() error {
-	if j.Enabled != nil && *j.Enabled && len(j.Issuers) == 0 {
-		return fmt.Errorf("jwt_auth.enabled 为 true 时必须至少配置一个 issuers")
+	if j.Enabled != nil && *j.Enabled && len(j.Issuers) == 0 && len(j.SSO.Providers.Enabled()) == 0 {
+		return fmt.Errorf("jwt_auth.enabled 为 true 时必须至少配置一个 issuers (或启用一个 sso.providers)")
 	}
 	if j.TokenCacheTTL.D() < 0 || j.TokenCacheTTL.D() > time.Hour {
 		return fmt.Errorf("jwt_auth.token_cache_ttl 必须在 0 到 1h 之间")
@@ -388,6 +405,14 @@ func (j *JWTAuth) validate() error {
 		}
 	}
 	s := &j.SSO
+	if s.Enabled || len(s.Providers.Enabled()) > 0 {
+		if d := s.SessionTTL.D(); d < time.Minute || d > 12*time.Hour {
+			return fmt.Errorf("jwt_auth.sso.session_ttl 必须在 1m 到 12h 之间")
+		}
+	}
+	if err := j.validateProviders(); err != nil {
+		return err
+	}
 	if !s.Enabled {
 		return nil
 	}
@@ -421,9 +446,6 @@ func (j *JWTAuth) validate() error {
 	default:
 		return fmt.Errorf("jwt_auth.sso.token_auth_method 仅支持 client_secret_basic / client_secret_post / none")
 	}
-	if d := s.SessionTTL.D(); d < time.Minute || d > 12*time.Hour {
-		return fmt.Errorf("jwt_auth.sso.session_ttl 必须在 1m 到 12h 之间")
-	}
 	hasOpenID := false
 	for _, sc := range s.Scopes {
 		hasOpenID = hasOpenID || sc == "openid"
@@ -454,6 +476,324 @@ func validSpan(s string) bool {
 				n = n*10 + int(c-'0')
 			}
 			return n > 0
+		}
+	}
+	return false
+}
+
+// ---------- enterprise login providers (钉钉 / 飞书 / 企业微信) ----------
+
+// Provider ids, as used in /sso/login?provider=<id>, /sso/callback/<id> and the configuration.
+const (
+	SSODingTalk = "dingtalk"
+	SSOFeishu   = "feishu"
+	SSOWeCom    = "wecom"
+)
+
+// SSOProviders holds the native console logins. Each one is off unless enabled: true.
+type SSOProviders struct {
+	DingTalk SSOProvider `yaml:"dingtalk"`
+	Feishu   SSOProvider `yaml:"feishu"`
+	WeCom    SSOProvider `yaml:"wecom"`
+}
+
+// SSOProvider configures one enterprise login. The fields a vendor does not use must stay empty.
+//
+// Access is fail closed: authenticating at the vendor grants nothing. Only identities matched by one of
+// the Roles allow-lists get a console session.
+type SSOProvider struct {
+	ID      string `yaml:"-"` // dingtalk | feishu | wecom (set by applyDefaults)
+	Enabled bool   `yaml:"enabled"`
+	Name    string `yaml:"name"` // label of the login button; default 钉钉 / 飞书 / 企业微信
+
+	// ClientID is the app credential: 钉钉 Client ID (原 AppKey), 飞书 App ID. Not used by 企业微信.
+	ClientID string `yaml:"client_id"`
+	// ClientSecret is 钉钉 Client Secret (原 AppSecret), 飞书 App Secret, 企业微信 应用 Secret.
+	ClientSecret string `yaml:"client_secret"`
+	// CorpID: 企业微信 CorpID (required). 钉钉 (optional): the organisation users must log in with — the
+	// login then asks for the "openid corpid" scope and rejects any other organisation.
+	CorpID string `yaml:"corp_id"`
+	// AgentID is the 企业微信 application AgentID (required for wecom only).
+	AgentID string `yaml:"agent_id"`
+	// TenantKey (飞书, optional) pins the tenant: logins whose tenant_key differs are rejected.
+	TenantKey string `yaml:"tenant_key"`
+
+	// RedirectURL is the externally visible callback registered at the vendor; it must end with
+	// /sso/callback/<provider id>. Required (never derived from the Host header).
+	RedirectURL string `yaml:"redirect_url"`
+	// AuthURL is the browser-facing authorize / QR login page. Default: the vendor's public endpoint.
+	AuthURL string `yaml:"auth_url"`
+	// APIBaseURL is the server API base (no trailing slash). Defaults: https://api.dingtalk.com,
+	// https://open.feishu.cn, https://qyapi.weixin.qq.com. Override for private deployments / Lark.
+	APIBaseURL string `yaml:"api_base_url"`
+	// LegacyAPIBaseURL (钉钉 only) is the base of the old "oapi" APIs used for the directory lookup
+	// (gettoken, topapi/user/getbyunionid, topapi/v2/user/get). Default https://oapi.dingtalk.com.
+	LegacyAPIBaseURL string `yaml:"legacy_api_base_url"`
+	// AllowInsecureHTTP permits http:// endpoints and redirect_url (local test servers only).
+	AllowInsecureHTTP bool     `yaml:"allow_insecure_http"`
+	HTTPTimeout       Duration `yaml:"http_timeout"` // per vendor API call; default 5s
+	// Scopes (飞书 only, optional) are requested at the authorize page in addition to the app's defaults.
+	Scopes []string `yaml:"scopes"`
+
+	// UserID selects the vendor identifier the gateway user id (and the roles.*_users lists) are built
+	// from: 钉钉 unionid (default) | userid; 飞书 union_id (default) | open_id | user_id; 企业微信 userid.
+	UserID string `yaml:"user_id"`
+	// UserIDPrefix namespaces the gateway user id. Default "<provider id>:"; must be non-empty and unique.
+	UserIDPrefix string `yaml:"user_id_prefix"`
+	// DirectoryLookup (default true) reads the member's record through the app's own credential after the
+	// login: departments, mailbox, and proof that the account is a current member of the organisation.
+	// Required for every department based setting and for 钉钉 user_id: userid.
+	DirectoryLookup *bool `yaml:"directory_lookup"`
+	// DepartmentIDType (飞书 only): open_department_id (default) | department_id.
+	DepartmentIDType string `yaml:"department_id_type"`
+
+	Roles    SSOProviderRoles `yaml:"roles"`
+	Teams    SSOProviderTeams `yaml:"teams"`
+	Users    JWTUsers         `yaml:"users"`    // user record provisioning, same policy as issuers[].users
+	Defaults JWTDefaults      `yaml:"defaults"` // limits of the identities of this provider
+}
+
+// SSOProviderRoles are the console allow-lists. User entries are values of the identifier selected by
+// user_id (without the prefix); department entries are the vendor's department ids the member belongs to
+// directly (parent departments are not expanded). admin wins over viewer. Empty lists grant nothing.
+type SSOProviderRoles struct {
+	AdminUsers        StringList `yaml:"admin_users"`
+	AdminDepartments  StringList `yaml:"admin_departments"`
+	ViewerUsers       StringList `yaml:"viewer_users"`
+	ViewerDepartments StringList `yaml:"viewer_departments"`
+}
+
+// SSOProviderTeams maps vendor departments to stllm teams.
+type SSOProviderTeams struct {
+	Map     map[string]string `yaml:"map"`     // department id -> team id; departments not listed bind no team
+	Unknown string            `yaml:"unknown"` // mapped team missing in stllm: reject (default) | ignore
+	Require bool              `yaml:"require"` // reject logins that end up bound to no team
+}
+
+// Lookup reports whether the directory lookup is on.
+func (p *SSOProvider) Lookup() bool { return p.DirectoryLookup == nil || *p.DirectoryLookup }
+
+func (s *SSOProviders) all() []*SSOProvider { return []*SSOProvider{&s.DingTalk, &s.Feishu, &s.WeCom} }
+
+// Enabled returns the enabled providers in display order.
+func (s *SSOProviders) Enabled() []*SSOProvider {
+	var out []*SSOProvider
+	for _, p := range s.all() {
+		if p.Enabled {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+type ssoProviderDefaults struct {
+	id, name, authURL, apiBase, legacyBase, userID string
+	userIDs                                        []string
+}
+
+var ssoProviderSpecs = []ssoProviderDefaults{
+	{SSODingTalk, "钉钉", "https://login.dingtalk.com/oauth2/auth", "https://api.dingtalk.com", "https://oapi.dingtalk.com", "unionid", []string{"unionid", "userid"}},
+	{SSOFeishu, "飞书", "https://accounts.feishu.cn/open-apis/authen/v1/authorize", "https://open.feishu.cn", "", "union_id", []string{"union_id", "open_id", "user_id"}},
+	{SSOWeCom, "企业微信", "https://login.work.weixin.qq.com/wwlogin/sso/login", "https://qyapi.weixin.qq.com", "", "userid", []string{"userid"}},
+}
+
+func (s *SSOProviders) applyDefaults() {
+	for i, p := range s.all() {
+		d := ssoProviderSpecs[i]
+		p.ID = d.id
+		if !p.Enabled {
+			continue
+		}
+		if p.Name == "" {
+			p.Name = d.name
+		}
+		if p.AuthURL == "" {
+			p.AuthURL = d.authURL
+		}
+		if p.APIBaseURL == "" {
+			p.APIBaseURL = d.apiBase
+		}
+		if p.LegacyAPIBaseURL == "" {
+			p.LegacyAPIBaseURL = d.legacyBase
+		}
+		p.APIBaseURL = strings.TrimRight(p.APIBaseURL, "/")
+		p.LegacyAPIBaseURL = strings.TrimRight(p.LegacyAPIBaseURL, "/")
+		if p.UserID == "" {
+			p.UserID = d.userID
+		}
+		if p.UserIDPrefix == "" {
+			p.UserIDPrefix = d.id + ":"
+		}
+		if p.HTTPTimeout == 0 {
+			p.HTTPTimeout = Duration(5 * time.Second)
+		}
+		if p.ID == SSOFeishu && p.DepartmentIDType == "" {
+			p.DepartmentIDType = "open_department_id"
+		}
+		if p.Teams.Unknown == "" {
+			p.Teams.Unknown = "reject"
+		}
+	}
+}
+
+var (
+	ssoCredRe   = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,128}$`)
+	ssoDeptRe   = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,128}$`)
+	ssoDigitsRe = regexp.MustCompile(`^[0-9]{1,20}$`)
+	ssoScopeRe  = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+)
+
+// ssoEndpoint validates a vendor endpoint: absolute, https (http only with allow_insecure_http), no
+// credentials, no fragment; base URLs additionally carry no query.
+func ssoEndpoint(field, raw string, allowHTTP, base bool) error {
+	if err := jwtURL(field, raw, allowHTTP); err != nil {
+		return err
+	}
+	if u, _ := url.Parse(raw); base && (u.RawQuery != "" || u.ForceQuery) {
+		return fmt.Errorf("%s 不能包含查询参数", field)
+	}
+	return nil
+}
+
+func (j *JWTAuth) validateProviders() error {
+	prefixes := map[string]string{}
+	for i := range j.Issuers {
+		prefixes[j.Issuers[i].UserIDPrefix] = "issuers[" + j.Issuers[i].Name + "]"
+	}
+	for i, p := range j.SSO.Providers.all() {
+		if !p.Enabled {
+			continue
+		}
+		d := ssoProviderSpecs[i]
+		at := "jwt_auth.sso.providers." + p.ID
+		// ---- credentials ----
+		switch p.ID {
+		case SSOWeCom:
+			if !ssoCredRe.MatchString(p.CorpID) || !ssoDigitsRe.MatchString(p.AgentID) || p.ClientSecret == "" {
+				return fmt.Errorf("%s: 必须设置 corp_id (企业 ID)、agent_id (应用 AgentId, 数字) 和 client_secret (应用 Secret)", at)
+			}
+			if p.ClientID != "" || p.TenantKey != "" {
+				return fmt.Errorf("%s: 企业微信不使用 client_id / tenant_key (企业 ID 请填 corp_id)", at)
+			}
+		default:
+			if !ssoCredRe.MatchString(p.ClientID) || p.ClientSecret == "" {
+				return fmt.Errorf("%s: 必须设置 client_id 和 client_secret", at)
+			}
+			if p.AgentID != "" {
+				return fmt.Errorf("%s: agent_id 仅用于企业微信", at)
+			}
+			if p.ID == SSODingTalk && (p.TenantKey != "" || (p.CorpID != "" && !ssoCredRe.MatchString(p.CorpID))) {
+				return fmt.Errorf("%s: corp_id 无效, 或设置了仅用于飞书的 tenant_key", at)
+			}
+			if p.ID == SSOFeishu && (p.CorpID != "" || (p.TenantKey != "" && !ssoCredRe.MatchString(p.TenantKey))) {
+				return fmt.Errorf("%s: tenant_key 无效, 或设置了不用于飞书的 corp_id", at)
+			}
+		}
+		if hasCtl(p.ClientSecret) || hasCtl(p.Name) || len(p.Name) > 64 {
+			return fmt.Errorf("%s: client_secret / name 含有非法字符或过长", at)
+		}
+		// ---- endpoints ----
+		if err := jwtURL(at+".redirect_url", p.RedirectURL, p.AllowInsecureHTTP); err != nil {
+			return err
+		}
+		if u, _ := url.Parse(p.RedirectURL); !strings.HasSuffix(u.Path, "/sso/callback/"+p.ID) || u.RawQuery != "" {
+			return fmt.Errorf("%s.redirect_url 必须以 /sso/callback/%s 结尾且不带查询参数", at, p.ID)
+		}
+		if err := ssoEndpoint(at+".auth_url", p.AuthURL, p.AllowInsecureHTTP, false); err != nil {
+			return err
+		}
+		if err := ssoEndpoint(at+".api_base_url", p.APIBaseURL, p.AllowInsecureHTTP, true); err != nil {
+			return err
+		}
+		if p.ID == SSODingTalk {
+			if err := ssoEndpoint(at+".legacy_api_base_url", p.LegacyAPIBaseURL, p.AllowInsecureHTTP, true); err != nil {
+				return err
+			}
+		} else if p.LegacyAPIBaseURL != "" {
+			return fmt.Errorf("%s: legacy_api_base_url 仅用于钉钉", at)
+		}
+		if t := p.HTTPTimeout.D(); t < 100*time.Millisecond || t > time.Minute {
+			return fmt.Errorf("%s: http_timeout 必须在 100ms 到 1m 之间", at)
+		}
+		for _, sc := range p.Scopes {
+			if p.ID != SSOFeishu || !ssoScopeRe.MatchString(sc) {
+				return fmt.Errorf("%s: scopes 仅用于飞书, 且每项只能包含字母、数字和 _ . : -", at)
+			}
+		}
+		// ---- identity mapping ----
+		okKind := false
+		for _, k := range d.userIDs {
+			okKind = okKind || k == p.UserID
+		}
+		if !okKind {
+			return fmt.Errorf("%s: user_id 仅支持 %s", at, strings.Join(d.userIDs, " / "))
+		}
+		if p.UserIDPrefix == "" || !jwtIDPrefixRe.MatchString(p.UserIDPrefix) {
+			return fmt.Errorf("%s: user_id_prefix 不能为空, 只能包含字母、数字和 _ . : @ - , 且不超过 32 个字符", at)
+		}
+		if other, dup := prefixes[p.UserIDPrefix]; dup {
+			return fmt.Errorf("%s: user_id_prefix %q 与 %s 重复 (不同身份源的用户 ID 不能相互冒充)", at, p.UserIDPrefix, other)
+		}
+		prefixes[p.UserIDPrefix] = "sso.providers." + p.ID
+		if p.ID == SSOFeishu {
+			if p.DepartmentIDType != "open_department_id" && p.DepartmentIDType != "department_id" {
+				return fmt.Errorf("%s: department_id_type 仅支持 open_department_id / department_id", at)
+			}
+		} else if p.DepartmentIDType != "" {
+			return fmt.Errorf("%s: department_id_type 仅用于飞书", at)
+		}
+		r := &p.Roles
+		for _, list := range [][]string{r.AdminUsers, r.ViewerUsers} {
+			for _, v := range list {
+				if v == "" || len(v) > 256 || hasCtl(v) || strings.TrimSpace(v) != v {
+					return fmt.Errorf("%s: roles.admin_users / viewer_users 含有空值或非法字符", at)
+				}
+			}
+		}
+		for _, list := range [][]string{r.AdminDepartments, r.ViewerDepartments} {
+			for _, v := range list {
+				if !ssoDeptRe.MatchString(v) {
+					return fmt.Errorf("%s: roles.admin_departments / viewer_departments 的部门 ID %q 无效", at, v)
+				}
+			}
+		}
+		for dept, tid := range p.Teams.Map {
+			if !ssoDeptRe.MatchString(dept) || !jwtTeamIDRe.MatchString(tid) {
+				return fmt.Errorf("%s: teams.map 的部门 ID %q 或目标团队 ID %q 无效", at, dept, tid)
+			}
+		}
+		switch p.Teams.Unknown {
+		case "reject", "ignore":
+		default:
+			return fmt.Errorf("%s: teams.unknown 仅支持 reject / ignore", at)
+		}
+		if p.Teams.Require && len(p.Teams.Map) == 0 {
+			return fmt.Errorf("%s: teams.require 需要配置 teams.map", at)
+		}
+		if !p.Lookup() {
+			if len(r.AdminDepartments)+len(r.ViewerDepartments)+len(p.Teams.Map) > 0 {
+				return fmt.Errorf("%s: 部门相关配置 (roles.*_departments / teams.map) 需要 directory_lookup: true", at)
+			}
+			if p.ID == SSODingTalk && p.UserID == "userid" {
+				return fmt.Errorf("%s: user_id: userid 需要 directory_lookup: true (通过 unionid 查询 userid)", at)
+			}
+		}
+		if p.Users.BudgetDuration != "" && !jwtSpanRe.MatchString(p.Users.BudgetDuration) {
+			return fmt.Errorf("%s: users.budget_duration %q 无效 (示例: 1d, 7d, 1mo)", at, p.Users.BudgetDuration)
+		}
+		for model, mb := range p.Defaults.ModelMaxBudget {
+			if model == "" || mb.BudgetLimit < 0 || !validSpan(mb.TimePeriod) {
+				return fmt.Errorf("%s: defaults.model_max_budget[%s] 无效", at, model)
+			}
+		}
+	}
+	return nil
+}
+
+func hasCtl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
 		}
 	}
 	return false

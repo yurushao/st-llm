@@ -274,7 +274,19 @@ type Logging struct {
 	Level     string     `yaml:"level"`  // debug | info | warn | error
 	Format    string     `yaml:"format"` // json | text
 	Callbacks []Callback `yaml:"callbacks"`
+	// MetricsPerKey additionally exports LiteLLM-compatible litellm_* Prometheus families with one series per
+	// key / team / user / model (hashed_api_key, api_key_alias, team ...). Read at startup only.
+	MetricsPerKey bool `yaml:"metrics_per_key"`
+	// MetricsMaxSeries caps the distinct label sets of each litellm_* family; label sets beyond it are folded
+	// into one "other" series. 0 = default (2000). Read at startup only.
+	MetricsMaxSeries int `yaml:"metrics_max_series"`
 }
+
+// Bounds of logging.metrics_max_series.
+const (
+	DefaultMetricsMaxSeries = 2000
+	MaxMetricsMaxSeries     = 1_000_000
+)
 
 type Callback struct {
 	Type          string            `yaml:"type"` // webhook | file | langfuse
@@ -517,6 +529,9 @@ func (c *Config) applyDefaults() {
 	if c.Logging.Format == "" {
 		c.Logging.Format = "json"
 	}
+	if c.Logging.MetricsMaxSeries == 0 {
+		c.Logging.MetricsMaxSeries = DefaultMetricsMaxSeries
+	}
 	c.JWTAuth.applyDefaults()
 }
 
@@ -721,6 +736,9 @@ func (c *Config) validate() error {
 				return fmt.Errorf("guardrail %s: 正则 %q 无效: %w", g.Name, p.Name, err)
 			}
 		}
+	}
+	if n := c.Logging.MetricsMaxSeries; n < 0 || n > MaxMetricsMaxSeries {
+		return fmt.Errorf("logging.metrics_max_series 必须在 1 到 %d 之间 (0 或留空 = 默认 %d)", MaxMetricsMaxSeries, DefaultMetricsMaxSeries)
 	}
 	return c.JWTAuth.validate()
 }
