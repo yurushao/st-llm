@@ -126,6 +126,8 @@ type Metrics struct {
 	deployHealthy *prometheus.GaugeVec
 	recorder      *prometheus.CounterVec
 	alerts        *prometheus.CounterVec
+	autoRoute     *prometheus.CounterVec // see metrics_autoroute.go
+	autoRouters   *labelLimiter
 
 	models, providers, teams, guardrails, deployments, channels *labelLimiter
 
@@ -213,6 +215,7 @@ func NewMetricsWith(opts MetricsOptions) *Metrics {
 		m.requests, m.tokens, m.spend, m.latency, m.ttft, m.cacheHitReqs, m.inFlight, m.rateLimited, m.guardrail,
 		m.cacheLookups, m.upstream, m.upstreamLat, m.deployHealthy, m.recorder, m.alerts,
 	)
+	m.initAutoRoute()
 	if opts.PerKey {
 		m.lite = newLiteMetrics(m.reg, opts.MaxSeries)
 	}

@@ -49,7 +49,10 @@ type RecorderStats struct {
 	LastFlush   time.Time `json:"last_flush"` // last successful store write
 }
 
-const recordBlockWait = 50 * time.Millisecond
+// recordBlockWait is how long Record waits for room once BOTH the queue and the overflow channel are full, before a
+// record is dropped. Record runs after the client already has its response, so waiting only delays a finished
+// request's goroutine; losing a billing record is the worse outcome, hence seconds rather than milliseconds.
+const recordBlockWait = 2 * time.Second
 
 // Recorder is the billing pipeline: Record enqueues, a single writer goroutine batches into the store, failed
 // batches go to a durable spool that a replayer drains once the store is healthy again, and sinks receive the

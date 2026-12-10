@@ -442,8 +442,8 @@ func TestRecorderQueueOverflowWithoutSpoolDropsAfterWait(t *testing.T) {
 	r.Record(mkLog("n2", 1))
 	start := time.Now()
 	r.Record(mkLog("n3", 1))
-	if d := time.Since(start); d < 45*time.Millisecond || d > 2*time.Second {
-		t.Fatalf("Record blocked for %v, want about 50ms", d)
+	if d := time.Since(start); d < recordBlockWait-100*time.Millisecond || d > recordBlockWait+3*time.Second {
+		t.Fatalf("Record blocked for %v, want about %v", d, recordBlockWait)
 	}
 	r.Record(mkLog("n4", 1))
 	if got := r.Stats().Dropped; got != 2 {
