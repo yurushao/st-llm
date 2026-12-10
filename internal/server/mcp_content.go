@@ -530,13 +530,13 @@ func (g *mcpGateway) doGetPrompt(ctx context.Context, op *mcpReadOp, public stri
 	if wire, _ := json.Marshal(res.Wire(false)); s.maxResult > 0 && len(wire) > s.maxResult {
 		return nil, mcpTooLarge(s)
 	}
-	guard := op.guards.HasOutput() && !cfg.MCP.SkipResultGuardrails
+	guard := op.guards.HasToolResultChecks() && !cfg.MCP.SkipResultGuardrails
 	var verdicts []guardrail.Verdict
 	check := func(text string) string {
 		if text == "" || !guard {
 			return text
 		}
-		out, v := op.guards.CheckOutput(ctx, text)
+		out, v := op.guards.CheckToolResult(ctx, guardrail.OriginTool, text)
 		verdicts = append(verdicts, v)
 		return out
 	}
@@ -628,13 +628,13 @@ func (g *mcpGateway) doReadResource(ctx context.Context, op *mcpReadOp, public s
 	if wire, _ := json.Marshal(res.Wire(false)); s.maxResult > 0 && len(wire) > s.maxResult {
 		return nil, mcpTooLarge(s)
 	}
-	guard := op.guards.HasOutput() && !cfg.MCP.SkipResultGuardrails
+	guard := op.guards.HasToolResultChecks() && !cfg.MCP.SkipResultGuardrails
 	var verdicts []guardrail.Verdict
 	check := func(text string) string {
 		if text == "" || !guard {
 			return text
 		}
-		out, v := op.guards.CheckOutput(ctx, text)
+		out, v := op.guards.CheckToolResult(ctx, guardrail.OriginTool, text)
 		verdicts = append(verdicts, v)
 		return out
 	}

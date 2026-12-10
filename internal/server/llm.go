@@ -37,13 +37,15 @@ type state struct {
 	endpoint string
 	start    time.Time
 
-	id     *auth.Identity
-	body   map[string]any
-	model  string // as requested
-	group  string
-	stream bool
-	est    int64 // estimated prompt tokens
-	guards *guardrail.Set
+	id   *auth.Identity
+	body map[string]any
+	// inOrigin is where the text currently handed to the input guardrails came from (see fromRole).
+	inOrigin guardrail.Origin
+	model    string // as requested
+	group    string
+	stream   bool
+	est      int64 // estimated prompt tokens
+	guards   *guardrail.Set
 
 	ticket ratelimit.Ticket
 	lease  *router.Lease
@@ -373,7 +375,7 @@ func (st *state) applyInputGuardrails(apply func(fn func(text string) string)) b
 		if text == "" {
 			return text
 		}
-		out, v := st.guards.CheckInput(ctx, text)
+		out, v := st.guards.CheckInputFrom(ctx, st.inOrigin, text)
 		verdicts = append(verdicts, v)
 		return out
 	})
@@ -880,7 +882,7 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 			return
 		}
 		ok := st.applyInputGuardrails(func(fn func(string) string) {
-			if nb, n := convert.MapInputTexts(st.body, format, func(_, text string) string { return fn(text) }); n > 0 {
+			if nb, n := convert.MapInputTexts(st.body, format, st.fromRole(fn)); n > 0 {
 				st.body = nb
 			}
 		})

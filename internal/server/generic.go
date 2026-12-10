@@ -181,6 +181,9 @@ func (a *App) handleGeneric(endpoint string) http.HandlerFunc {
 		}
 		cost := observe.Cost(dep.Pricing, usage, st.cfg.General.USDToCNY)
 		st.ttft = time.Since(st.start)
+		if endpoint == core.EndpointTranscription && st.transcriptBlocked(resp, usage, cost) {
+			return
+		}
 		if endpoint == core.EndpointCompletions {
 			st.log.ResponseID = responseID(resp.Body)
 		}

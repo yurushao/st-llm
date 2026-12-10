@@ -213,7 +213,7 @@ func (a *App) handleResponses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !st.applyInputGuardrails(func(fn func(string) string) {
-		if nb, n := convert.MapResponsesInputTexts(st.body, func(_, text string) string { return fn(text) }); n > 0 {
+		if nb, n := convert.MapResponsesInputTexts(st.body, st.fromRole(fn)); n > 0 {
 			st.body = nb
 		}
 	}) {

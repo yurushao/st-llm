@@ -492,13 +492,13 @@ func (g *mcpGateway) callTool(ctx context.Context, c *mcpCaller, public string, 
 		res = mcp.ErrorResult(fmt.Sprintf("工具返回内容超过网关允许的大小上限 (%d KB), 已被丢弃 (tool result exceeds the configured size limit)", s.maxResult>>10))
 		return finish(res, nil)
 	}
-	if guards.HasOutput() && !cfg.MCP.SkipResultGuardrails {
+	if guards.HasToolResultChecks() && !cfg.MCP.SkipResultGuardrails {
 		var verdicts []guardrail.Verdict
 		check := func(text string) string {
 			if text == "" {
 				return text
 			}
-			out, v := guards.CheckOutput(ctx, text)
+			out, v := guards.CheckToolResult(ctx, guardrail.OriginTool, text)
 			verdicts = append(verdicts, v)
 			return out
 		}
