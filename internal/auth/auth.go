@@ -1,0 +1,620 @@
+// Package auth resolves API keys to identities and enforces budgets and model access.
+// It keeps a short-lived in-memory cache so the database is not on the hot path of every request
+// and so already-seen keys keep working through a brief database outage.
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+
+	"stllm/internal/core"
+	"stllm/internal/secure"
+)
+
+// Options configures the Service.
+type Options struct {
+	MasterKey        string
+	CacheTTL         time.Duration // how long a cached record is served before re-reading the store
+	AllowStaleOnErr  bool          // serve stale cached records when the store is unavailable
+	BudgetThresholds []float64     // fractions of max_budget that trigger an alert
+	Location         *time.Location
+	Alerter          core.Alerter
+	Logger           *slog.Logger
+	Now              func() time.Time
+}
+
+// budget tracks the spend window of one key/team/user. Shared by every Identity referring to it.
+type budget struct {
+	kind, id, alias string
+
+	mu       sync.Mutex
+	spend    float64
+	max      *float64
+	duration string
+	resetAt  *time.Time
+}
+
+type keyEntry struct {
+	rec      core.KeyRecord
+	bud      *budget
+	loadedAt time.Time
+	usedAt   time.Time
+}
+
+type teamEntry struct {
+	rec      core.TeamRecord
+	bud      *budget
+	loadedAt time.Time
+}
+
+type userEntry struct {
+	rec      core.UserRecord
+	bud      *budget
+	loadedAt time.Time
+}
+
+// Identity is an authenticated caller plus the budget handles needed to charge it.
+type Identity struct {
+	core.Principal
+	KeyModels  []string
+	TeamModels []string
+	budgets    []*budget // key, team, user (those that exist)
+}
+
+type Service struct {
+	store core.Store
+	suite secure.Suite
+	opt   Options
+
+	mu    sync.RWMutex
+	keys  map[string]*keyEntry
+	teams map[string]*teamEntry
+	users map[string]*userEntry
+	neg   map[string]time.Time // hashes known not to exist (brute-force shield)
+
+	sf   singleflight.Group
+	stop chan struct{}
+	once sync.Once
+}
+
+const (
+	negTTL     = 10 * time.Second
+	negMax     = 200_000
+	idleEvict  = 15 * time.Minute
+	storeLimit = 3 * time.Second
+)
+
+func New(store core.Store, suite secure.Suite, opt Options) *Service {
+	if opt.CacheTTL <= 0 {
+		opt.CacheTTL = 5 * time.Second
+	}
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+	if opt.Location == nil {
+		opt.Location = time.FixedZone("CST", 8*3600)
+	}
+	if opt.Logger == nil {
+		opt.Logger = slog.Default()
+	}
+	s := &Service{
+		store: store, suite: suite, opt: opt,
+		keys: map[string]*keyEntry{}, teams: map[string]*teamEntry{}, users: map[string]*userEntry{},
+		neg: map[string]time.Time{}, stop: make(chan struct{}),
+	}
+	go s.janitor()
+	return s
+}
+
+func (s *Service) Close() { s.once.Do(func() { close(s.stop) }) }
+
+func (s *Service) janitor() {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-t.C:
+			now := s.opt.Now()
+			s.mu.Lock()
+			for h, e := range s.keys {
+				if now.Sub(e.usedAt) > idleEvict {
+					delete(s.keys, h)
+				}
+			}
+			for h, at := range s.neg {
+				if now.Sub(at) > negTTL {
+					delete(s.neg, h)
+				}
+			}
+			for id, e := range s.teams {
+				if now.Sub(e.loadedAt) > idleEvict {
+					delete(s.teams, id)
+				}
+			}
+			for id, e := range s.users {
+				if now.Sub(e.loadedAt) > idleEvict {
+					delete(s.users, id)
+				}
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+// IsMaster reports whether token is the master key (constant time).
+func (s *Service) IsMaster(token string) bool {
+	return token != "" && secure.ConstantTimeEqual(token, s.opt.MasterKey)
+}
+
+// Authenticate resolves a bearer token. clientIP is checked against the key's allow-list when present.
+func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Identity, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, core.ErrUnauthorized("缺少 API Key: 请在 Authorization 头中提供 Bearer 密钥")
+	}
+	if s.IsMaster(token) {
+		return &Identity{Principal: core.Principal{IsMaster: true, Role: core.RoleAdmin, KeyAlias: "master"}}, nil
+	}
+	hash := s.suite.HashKey(token)
+	ke, err := s.loadKey(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	now := s.opt.Now()
+	k := &ke.rec
+	if k.Blocked {
+		return nil, &core.Error{Status: 401, Type: "authentication_error", Code: core.CodeKeyBlocked, Message: "该 API Key 已被禁用"}
+	}
+	if k.ExpiresAt != nil && !now.Before(*k.ExpiresAt) {
+		return nil, &core.Error{Status: 401, Type: "authentication_error", Code: core.CodeKeyExpired, Message: "该 API Key 已过期"}
+	}
+	if len(k.AllowedIPs) > 0 {
+		set, perr := secure.ParseCIDRs(k.AllowedIPs)
+		if perr != nil || !set.Contains(clientIP) {
+			return nil, core.ErrForbidden(core.CodePermissionDenied, "来源 IP 不在该 API Key 的白名单内")
+		}
+	}
+	id := &Identity{
+		Principal: core.Principal{
+			Role: firstNonEmpty(k.Role, core.RoleUser), KeyHash: k.Hash, KeyAlias: k.Alias, TeamID: k.TeamID, UserID: k.UserID,
+			Models: k.Models, RPM: k.RPM, TPM: k.TPM, MaxParallel: k.MaxParallel, CNOnly: k.CNOnly,
+			Guardrails: k.Guardrails, Metadata: k.Metadata, AllowedIPs: k.AllowedIPs,
+		},
+		KeyModels: k.Models,
+		budgets:   []*budget{ke.bud},
+	}
+	if k.TeamID != "" {
+		te, terr := s.loadTeam(ctx, k.TeamID)
+		switch {
+		case terr == nil:
+			if te.rec.Blocked {
+				return nil, core.ErrForbidden(core.CodeKeyBlocked, "该 API Key 所属团队已被禁用")
+			}
+			id.TeamModels = te.rec.Models
+			id.TeamRPM, id.TeamTPM = te.rec.RPM, te.rec.TPM
+			id.CNOnly = id.CNOnly || te.rec.CNOnly
+			id.budgets = append(id.budgets, te.bud)
+		case errors.Is(terr, core.ErrStoreNotFound):
+			// Fail closed: a key must never outlive its team's budget and model restrictions.
+			return nil, core.ErrForbidden(core.CodeKeyBlocked, "该 API Key 所属团队已被删除, 密钥已失效")
+		default:
+			return nil, terr
+		}
+	}
+	if k.UserID != "" {
+		ue, uerr := s.loadUser(ctx, k.UserID)
+		switch {
+		case uerr == nil:
+			if ue.rec.Blocked {
+				return nil, core.ErrForbidden(core.CodeKeyBlocked, "该 API Key 所属用户已被禁用")
+			}
+			id.budgets = append(id.budgets, ue.bud)
+			switch UserRoleOf(&ue.rec) { // the owner's management role extends to the key; it never reduces the key's own
+			case UserRoleProxyAdmin:
+				id.Role = core.RoleAdmin
+			case UserRoleProxyAdminViewer:
+				if id.Role != core.RoleAdmin {
+					id.Role = core.RoleViewer
+				}
+			}
+		case errors.Is(uerr, core.ErrStoreNotFound):
+		default:
+			return nil, uerr
+		}
+	}
+	return id, nil
+}
+
+func (s *Service) storeErr(err error) *core.Error {
+	e := core.NewError(503, core.CodeInternal, "鉴权服务暂时不可用, 请稍后重试")
+	e.Cause = err
+	return e
+}
+
+func (s *Service) loadKey(ctx context.Context, hash string) (*keyEntry, error) {
+	now := s.opt.Now()
+	s.mu.RLock()
+	e := s.keys[hash]
+	negAt, isNeg := s.neg[hash]
+	s.mu.RUnlock()
+	if e != nil && now.Sub(e.loadedAt) < s.opt.CacheTTL {
+		if now.Sub(e.usedAt) > time.Second {
+			s.mu.Lock()
+			e.usedAt = now
+			s.mu.Unlock()
+		}
+		return e, nil
+	}
+	if e == nil && isNeg && now.Sub(negAt) < negTTL {
+		return nil, core.ErrUnauthorized("无效的 API Key")
+	}
+	v, err, _ := s.sf.Do("k:"+hash, func() (any, error) {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeLimit)
+		defer cancel()
+		rec, gerr := s.store.GetKey(cctx, hash)
+		if gerr != nil {
+			return nil, gerr
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		ne := &keyEntry{rec: *rec, loadedAt: s.opt.Now(), usedAt: s.opt.Now()}
+		if old := s.keys[hash]; old != nil {
+			ne.bud = old.bud
+		} else {
+			ne.bud = &budget{kind: "key", id: hash}
+		}
+		ne.bud.sync(firstNonEmpty(rec.Alias, rec.Prefix), rec.Spend, rec.MaxBudget, rec.BudgetDuration, rec.BudgetResetAt)
+		s.keys[hash] = ne
+		delete(s.neg, hash)
+		return ne, nil
+	})
+	if err == nil {
+		return v.(*keyEntry), nil
+	}
+	if errors.Is(err, core.ErrStoreNotFound) {
+		s.mu.Lock()
+		delete(s.keys, hash)
+		if len(s.neg) >= negMax {
+			s.neg = map[string]time.Time{}
+		}
+		s.neg[hash] = now
+		s.mu.Unlock()
+		return nil, core.ErrUnauthorized("无效的 API Key")
+	}
+	if e != nil && s.opt.AllowStaleOnErr {
+		s.opt.Logger.Warn("auth: store unavailable, serving cached key", "err", err)
+		return e, nil
+	}
+	return nil, s.storeErr(err)
+}
+
+func (s *Service) loadTeam(ctx context.Context, id string) (*teamEntry, error) {
+	now := s.opt.Now()
+	s.mu.RLock()
+	e := s.teams[id]
+	s.mu.RUnlock()
+	if e != nil && now.Sub(e.loadedAt) < s.opt.CacheTTL {
+		return e, nil
+	}
+	v, err, _ := s.sf.Do("t:"+id, func() (any, error) {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeLimit)
+		defer cancel()
+		rec, gerr := s.store.GetTeam(cctx, id)
+		if gerr != nil {
+			return nil, gerr
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		ne := &teamEntry{rec: *rec, loadedAt: s.opt.Now()}
+		if old := s.teams[id]; old != nil {
+			ne.bud = old.bud
+		} else {
+			ne.bud = &budget{kind: "team", id: id}
+		}
+		ne.bud.sync(firstNonEmpty(rec.Alias, id), rec.Spend, rec.MaxBudget, rec.BudgetDuration, rec.BudgetResetAt)
+		s.teams[id] = ne
+		return ne, nil
+	})
+	if err == nil {
+		return v.(*teamEntry), nil
+	}
+	if errors.Is(err, core.ErrStoreNotFound) {
+		s.mu.Lock()
+		delete(s.teams, id)
+		s.mu.Unlock()
+		return nil, err
+	}
+	if e != nil && s.opt.AllowStaleOnErr {
+		return e, nil
+	}
+	return nil, s.storeErr(err)
+}
+
+func (s *Service) loadUser(ctx context.Context, id string) (*userEntry, error) {
+	now := s.opt.Now()
+	s.mu.RLock()
+	e := s.users[id]
+	s.mu.RUnlock()
+	if e != nil && now.Sub(e.loadedAt) < s.opt.CacheTTL {
+		return e, nil
+	}
+	v, err, _ := s.sf.Do("u:"+id, func() (any, error) {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeLimit)
+		defer cancel()
+		rec, gerr := s.store.GetUser(cctx, id)
+		if gerr != nil {
+			return nil, gerr
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		ne := &userEntry{rec: *rec, loadedAt: s.opt.Now()}
+		if old := s.users[id]; old != nil {
+			ne.bud = old.bud
+		} else {
+			ne.bud = &budget{kind: "user", id: id}
+		}
+		ne.bud.sync(firstNonEmpty(rec.Alias, id), rec.Spend, rec.MaxBudget, rec.BudgetDuration, rec.BudgetResetAt)
+		s.users[id] = ne
+		return ne, nil
+	})
+	if err == nil {
+		return v.(*userEntry), nil
+	}
+	if errors.Is(err, core.ErrStoreNotFound) {
+		s.mu.Lock()
+		delete(s.users, id)
+		s.mu.Unlock()
+		return nil, err
+	}
+	if e != nil && s.opt.AllowStaleOnErr {
+		return e, nil
+	}
+	return nil, s.storeErr(err)
+}
+
+// LiteLLM user roles. A user's role applies to every key the user owns: proxy_admin keys may call the whole
+// management API, proxy_admin_viewer keys its read-only half.
+const (
+	UserRoleProxyAdmin       = "proxy_admin"
+	UserRoleProxyAdminViewer = "proxy_admin_viewer"
+	UserRoleInternal         = "internal_user"
+	UserRoleInternalViewer   = "internal_user_viewer"
+
+	// ReservedMetadataKey is the metadata slot the gateway owns on user records (never client-writable).
+	ReservedMetadataKey = "_stllm"
+)
+
+// UserRoleOf returns the user's LiteLLM role (internal_user when unset).
+func UserRoleOf(u *core.UserRecord) string {
+	if sys, ok := u.Metadata[ReservedMetadataKey].(map[string]any); ok {
+		if role, _ := sys["user_role"].(string); role != "" {
+			return role
+		}
+	}
+	return UserRoleInternal
+}
+
+// SetUserRole stores the role in the record's reserved metadata slot.
+func SetUserRole(u *core.UserRecord, role string) {
+	if u.Metadata == nil {
+		u.Metadata = map[string]any{}
+	}
+	sys, _ := u.Metadata[ReservedMetadataKey].(map[string]any)
+	if sys == nil {
+		sys = map[string]any{}
+	}
+	sys["user_role"] = role
+	u.Metadata[ReservedMetadataKey] = sys
+}
+
+// sync merges a fresh store row into the in-memory budget. The store lags behind by the recorder's flush
+// interval, so within the same budget window we never let the spend go backwards.
+func (b *budget) sync(alias string, spend float64, max *float64, duration string, resetAt *time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	sameWindow := (b.resetAt == nil && resetAt == nil) || (b.resetAt != nil && resetAt != nil && b.resetAt.Equal(*resetAt))
+	if !sameWindow || spend > b.spend {
+		b.spend = spend
+	}
+	b.alias, b.max, b.duration, b.resetAt = alias, max, duration, resetAt
+}
+
+// Invalidate drops cached state so the next request re-reads the store (called after admin mutations).
+// kind: "key" | "team" | "user".
+func (s *Service) Invalidate(kind, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch kind {
+	case "key":
+		delete(s.keys, id)
+		delete(s.neg, id)
+	case "team":
+		delete(s.teams, id)
+	case "user":
+		delete(s.users, id)
+	}
+}
+
+var kindLabel = map[string]string{"key": "API Key", "team": "团队", "user": "用户"}
+
+// CheckBudget rejects the request when any of the identity's budgets is exhausted, resetting expired windows first.
+func (s *Service) CheckBudget(ctx context.Context, id *Identity) error {
+	if id == nil || id.IsMaster {
+		return nil
+	}
+	now := s.opt.Now()
+	for _, b := range id.budgets {
+		b.mu.Lock()
+		if b.duration != "" && b.resetAt != nil && !now.Before(*b.resetAt) {
+			next, err := NextReset(now, b.duration, s.opt.Location)
+			if err == nil {
+				b.spend = 0
+				b.resetAt = &next
+				kind, bid := b.kind, b.id
+				go func() {
+					cctx, cancel := context.WithTimeout(context.Background(), storeLimit)
+					defer cancel()
+					if rerr := s.store.ResetBudget(cctx, kind, bid, now, next); rerr != nil {
+						s.opt.Logger.Error("auth: reset budget failed", "kind", kind, "err", rerr)
+					}
+				}()
+			}
+		}
+		exceeded := b.max != nil && b.spend >= *b.max
+		spend, max := b.spend, b.max
+		b.mu.Unlock()
+		if exceeded {
+			return core.ErrBudget(fmt.Sprintf("%s预算已用尽: 已使用 ¥%.4f, 上限 ¥%.4f", kindLabel[b.kind], spend, *max))
+		}
+	}
+	return nil
+}
+
+// AddSpend charges cost (CNY) to the identity's in-memory budgets immediately; the durable write is done by the recorder.
+func (s *Service) AddSpend(id *Identity, cost float64) {
+	if id == nil || cost <= 0 {
+		return
+	}
+	for _, b := range id.budgets {
+		b.mu.Lock()
+		old := b.spend
+		b.spend += cost
+		cur, max, alias := b.spend, b.max, b.alias
+		b.mu.Unlock()
+		if max == nil || *max <= 0 || s.opt.Alerter == nil {
+			continue
+		}
+		var crossed float64
+		for _, th := range s.opt.BudgetThresholds {
+			if old < *max*th && cur >= *max*th && th > crossed {
+				crossed = th
+			}
+		}
+		if crossed > 0 {
+			level := "warn"
+			if crossed >= 1 {
+				level = "error"
+			}
+			s.opt.Alerter.Notify(core.Alert{
+				Type: "budget", Level: level,
+				Title:     fmt.Sprintf("%s「%s」预算已使用 %.0f%%", kindLabel[b.kind], alias, crossed*100),
+				Body:      fmt.Sprintf("已使用 ¥%.2f / 上限 ¥%.2f", cur, *max),
+				DedupeKey: fmt.Sprintf("budget:%s:%s:%.2f", b.kind, b.id, crossed),
+			})
+		}
+	}
+}
+
+// CheckModel verifies the identity may call the model. requested is the client-supplied name, group the resolved group.
+func (s *Service) CheckModel(id *Identity, requested, group string) error {
+	if id == nil || id.IsMaster {
+		return nil
+	}
+	for i, list := range [][]string{id.KeyModels, id.TeamModels} {
+		if len(list) == 0 {
+			continue
+		}
+		if !ModelAllowed(list, requested) && !ModelAllowed(list, group) {
+			// Error types follow LiteLLM (key_model_access_denied / team_model_access_denied) so existing clients
+			// and dashboards that branch on them keep working.
+			e := core.ErrForbidden(core.CodeModelNotAllowed, fmt.Sprintf("当前 API Key 无权访问模型 %s", requested))
+			e.Type, e.Param = "key_model_access_denied", "model"
+			if i == 1 {
+				e.Type = "team_model_access_denied"
+				e.Message = fmt.Sprintf("当前 API Key 所属团队无权访问模型 %s", requested)
+			}
+			return e
+		}
+	}
+	return nil
+}
+
+// ModelAllowed matches a model against an allow-list supporting "*", "all", "prefix/*" and "prefix*" patterns.
+func ModelAllowed(list []string, model string) bool {
+	if len(list) == 0 {
+		return true
+	}
+	for _, p := range list {
+		switch {
+		case p == model, p == "*", p == "all", p == "all-team-models":
+			return true
+		case strings.HasSuffix(p, "*") && strings.HasPrefix(model, strings.TrimSuffix(p, "*")):
+			return true
+		}
+	}
+	return false
+}
+
+// ParseSpan parses "30s", "15m", "12h", "7d", "2w", "1mo" into (n, unit).
+func ParseSpan(s string) (int, string, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	for _, unit := range []string{"mo", "s", "m", "h", "d", "w"} {
+		if num, ok := strings.CutSuffix(s, unit); ok && num != "" {
+			var n int
+			if _, err := fmt.Sscanf(num, "%d", &n); err != nil || n <= 0 || fmt.Sprint(n) != num {
+				break
+			}
+			return n, unit, nil
+		}
+	}
+	return 0, "", fmt.Errorf("无法解析时间跨度 %q (示例: 30s, 15m, 12h, 7d, 2w, 1mo)", s)
+}
+
+// AddSpan returns from + span.
+func AddSpan(from time.Time, span string) (time.Time, error) {
+	n, unit, err := ParseSpan(span)
+	if err != nil {
+		return time.Time{}, err
+	}
+	switch unit {
+	case "s":
+		return from.Add(time.Duration(n) * time.Second), nil
+	case "m":
+		return from.Add(time.Duration(n) * time.Minute), nil
+	case "h":
+		return from.Add(time.Duration(n) * time.Hour), nil
+	case "d":
+		return from.AddDate(0, 0, n), nil
+	case "w":
+		return from.AddDate(0, 0, 7*n), nil
+	default:
+		return from.AddDate(0, n, 0), nil
+	}
+}
+
+// NextReset computes the next budget reset after now. Day/week/month budgets align to local midnight
+// (months to the 1st) so that "每月预算" resets on calendar boundaries in the configured timezone.
+func NextReset(now time.Time, duration string, loc *time.Location) (time.Time, error) {
+	n, unit, err := ParseSpan(duration)
+	if err != nil {
+		return time.Time{}, err
+	}
+	l := now.In(loc)
+	midnight := time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, loc)
+	switch unit {
+	case "d":
+		return midnight.AddDate(0, 0, n), nil
+	case "w":
+		return midnight.AddDate(0, 0, 7*n), nil
+	case "mo":
+		return time.Date(l.Year(), l.Month(), 1, 0, 0, 0, 0, loc).AddDate(0, n, 0), nil
+	default:
+		return AddSpan(now, duration)
+	}
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
