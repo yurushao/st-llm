@@ -1,0 +1,386 @@
+package core
+
+import (
+	"context"
+	"time"
+)
+
+// Wire formats spoken by clients and upstream deployments.
+const (
+	FormatOpenAI    = "openai"    // OpenAI-compatible (/chat/completions ...), Bearer auth
+	FormatAzure     = "azure"     // Azure OpenAI (deployment path + api-version + api-key header)
+	FormatAnthropic = "anthropic" // Anthropic Messages API (/v1/messages, x-api-key)
+)
+
+// Deployment modes.
+const (
+	ModeChat       = "chat"
+	ModeCompletion = "completion"
+	ModeEmbedding  = "embedding"
+	ModeImage      = "image"
+	ModeRerank     = "rerank"
+	ModeAudio      = "audio"
+)
+
+// Regions for data-residency policy.
+const (
+	RegionCN      = "cn"      // 境内公有云
+	RegionGlobal  = "global"  // 境外
+	RegionPrivate = "private" // 私有化/本地部署
+)
+
+// Endpoints identify which upstream API a call targets (provider package maps them to URLs).
+const (
+	EndpointChat          = "chat"           // POST /chat/completions
+	EndpointCompletions   = "completions"    // POST /completions
+	EndpointEmbeddings    = "embeddings"     // POST /embeddings
+	EndpointImages        = "images"         // POST /images/generations
+	EndpointRerank        = "rerank"         // POST /rerank
+	EndpointSpeech        = "speech"         // POST /audio/speech (binary response)
+	EndpointTranscription = "transcriptions" // POST /audio/transcriptions (multipart request)
+	EndpointMessages      = "messages"       // POST /v1/messages (Anthropic)
+)
+
+// Pricing is expressed per one million tokens, in Currency ("CNY" default, or "USD").
+type Pricing struct {
+	InputPerMTok      float64 `json:"input_cost_per_mtok" yaml:"input_cost_per_mtok"`
+	OutputPerMTok     float64 `json:"output_cost_per_mtok" yaml:"output_cost_per_mtok"`
+	CacheReadPerMTok  float64 `json:"cache_read_cost_per_mtok" yaml:"cache_read_cost_per_mtok"`   // 0 => same as input
+	CacheWritePerMTok float64 `json:"cache_write_cost_per_mtok" yaml:"cache_write_cost_per_mtok"` // 0 => same as input
+	PerRequest        float64 `json:"cost_per_request" yaml:"cost_per_request"`
+	PerImage          float64 `json:"cost_per_image" yaml:"cost_per_image"`
+	Currency          string  `json:"currency" yaml:"currency"`
+}
+
+// Deployment is one concrete upstream endpoint+credential serving a public model group.
+// Immutable after construction; the router swaps whole slices on reload.
+type Deployment struct {
+	ID            string // stable unique id
+	ModelName     string // public model group name clients request (may be a wildcard pattern like "deepseek/*")
+	Provider      string // preset name: deepseek, dashscope, zhipu, openai, anthropic, azure, custom ...
+	UpstreamModel string // model id sent to the upstream ("*" suffix for wildcard deployments is resolved per request)
+	APIBase       string // base URL without trailing slash
+	APIKey        string
+	APIVersion    string // azure
+	Format        string // FormatOpenAI | FormatAzure | FormatAnthropic
+	Region        string // RegionCN | RegionGlobal | RegionPrivate
+	Mode          string // Mode*
+
+	Weight        int           // weighted shuffle weight (>=1)
+	Order         int           // lower is tried first; 0 = unset
+	RPM           int64         // deployment-level requests/minute cap, 0 = unlimited
+	TPM           int64         // deployment-level tokens/minute cap, 0 = unlimited
+	MaxParallel   int           // deployment-level concurrency cap, 0 = unlimited
+	Timeout       time.Duration // total timeout for non-stream calls; time-to-headers for stream calls
+	StreamIdle    time.Duration // max gap between stream chunks before aborting
+	Proxy         string        // optional outbound HTTP(S)/SOCKS5 proxy URL
+	Headers       map[string]string
+	ExtraBody     map[string]any // merged into the upstream request body
+	DropParams    []string       // request params removed before forwarding
+	StreamUsage   bool           // inject stream_options.include_usage for OpenAI-format streams
+	Pricing       Pricing
+	MaxInputTok   int
+	MaxOutputTok  int
+	Tags          []string
+	Source        string // "config" | "db"
+	SkipTLSVerify bool   // private deployments with self-signed certs
+	// Guarded marks deployments whose address came from the admin API: every outbound connection is re-checked
+	// against the SSRF address policy at dial time (defeats DNS rebinding).
+	Guarded bool
+}
+
+// Usage is the normalized token usage of one request.
+type Usage struct {
+	PromptTokens     int64 `json:"prompt_tokens"`     // total input tokens INCLUDING cached ones
+	CompletionTokens int64 `json:"completion_tokens"` // output tokens including reasoning
+	CacheReadTokens  int64 `json:"cache_read_tokens"`
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
+	ReasoningTokens  int64 `json:"reasoning_tokens"`
+	Images           int64 `json:"images"`
+	Estimated        bool  `json:"estimated"` // true when the upstream reported nothing and we estimated
+}
+
+func (u Usage) Total() int64 { return u.PromptTokens + u.CompletionTokens }
+
+// Roles for principals.
+const (
+	RoleAdmin  = "admin"  // full management API access
+	RoleViewer = "viewer" // read-only management API access
+	RoleUser   = "user"   // LLM API only
+)
+
+// Principal is the authenticated caller of a request.
+type Principal struct {
+	IsMaster    bool
+	Role        string
+	KeyHash     string
+	KeyAlias    string
+	TeamID      string
+	UserID      string
+	Models      []string // effective allow-list (empty = all)
+	RPM, TPM    int64
+	MaxParallel int
+	TeamRPM     int64
+	TeamTPM     int64
+	CNOnly      bool // data residency: only RegionCN / RegionPrivate deployments allowed
+	Guardrails  []string
+	Metadata    map[string]any
+	AllowedIPs  []string
+}
+
+// KeyRecord is a virtual API key row. The plaintext key is never stored.
+type KeyRecord struct {
+	Hash           string         `json:"token"`      // hex digest of the key
+	Prefix         string         `json:"key_prefix"` // display only, e.g. "sk-ab12...9f3c"
+	Alias          string         `json:"key_alias"`
+	TeamID         string         `json:"team_id"`
+	UserID         string         `json:"user_id"`
+	Role           string         `json:"role"`
+	Models         []string       `json:"models"`
+	MaxBudget      *float64       `json:"max_budget"`      // CNY, nil = unlimited
+	BudgetDuration string         `json:"budget_duration"` // "", "1d", "7d", "30d", "1mo", "1h"...
+	BudgetResetAt  *time.Time     `json:"budget_reset_at"`
+	Spend          float64        `json:"spend"` // CNY within the current budget window
+	TotalSpend     float64        `json:"total_spend"`
+	RPM            int64          `json:"rpm_limit"`
+	TPM            int64          `json:"tpm_limit"`
+	MaxParallel    int            `json:"max_parallel_requests"`
+	ExpiresAt      *time.Time     `json:"expires"`
+	Blocked        bool           `json:"blocked"`
+	CNOnly         bool           `json:"cn_only"`
+	AllowedIPs     []string       `json:"allowed_ips"`
+	Guardrails     []string       `json:"guardrails"`
+	Metadata       map[string]any `json:"metadata"`
+	CreatedAt      time.Time      `json:"created_at"`
+	CreatedBy      string         `json:"created_by"`
+	LastUsedAt     *time.Time     `json:"last_used_at"`
+}
+
+// TeamRecord groups keys under a shared budget/limits (部门/项目).
+type TeamRecord struct {
+	ID             string         `json:"team_id"`
+	Alias          string         `json:"team_alias"`
+	Models         []string       `json:"models"`
+	MaxBudget      *float64       `json:"max_budget"`
+	BudgetDuration string         `json:"budget_duration"`
+	BudgetResetAt  *time.Time     `json:"budget_reset_at"`
+	Spend          float64        `json:"spend"`
+	TotalSpend     float64        `json:"total_spend"`
+	RPM            int64          `json:"rpm_limit"`
+	TPM            int64          `json:"tpm_limit"`
+	Blocked        bool           `json:"blocked"`
+	CNOnly         bool           `json:"cn_only"`
+	Metadata       map[string]any `json:"metadata"`
+	CreatedAt      time.Time      `json:"created_at"`
+}
+
+// UserRecord is an internal user (员工) owning keys with a personal budget.
+type UserRecord struct {
+	ID             string         `json:"user_id"`
+	Alias          string         `json:"user_alias"`
+	Email          string         `json:"user_email"`
+	TeamID         string         `json:"team_id"`
+	MaxBudget      *float64       `json:"max_budget"`
+	BudgetDuration string         `json:"budget_duration"`
+	BudgetResetAt  *time.Time     `json:"budget_reset_at"`
+	Spend          float64        `json:"spend"`
+	TotalSpend     float64        `json:"total_spend"`
+	Blocked        bool           `json:"blocked"`
+	Metadata       map[string]any `json:"metadata"`
+	CreatedAt      time.Time      `json:"created_at"`
+}
+
+// ModelRecord is a deployment defined at runtime through the admin API (stored in DB).
+// Params/Info mirror the YAML model_list entry; Params["api_key"] is stored encrypted.
+type ModelRecord struct {
+	ID        string         `json:"id"`
+	ModelName string         `json:"model_name"`
+	Params    map[string]any `json:"params"`
+	Info      map[string]any `json:"model_info"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
+}
+
+// SpendLog is one request record (success or failure).
+type SpendLog struct {
+	RequestID        string    `json:"request_id"`
+	StartTime        time.Time `json:"start_time"`
+	EndTime          time.Time `json:"end_time"`
+	Day              string    `json:"day"` // YYYY-MM-DD in the configured timezone (default Asia/Shanghai)
+	KeyHash          string    `json:"key_hash"`
+	KeyAlias         string    `json:"key_alias"`
+	TeamID           string    `json:"team_id"`
+	UserID           string    `json:"user_id"`
+	EndUser          string    `json:"end_user"`
+	Endpoint         string    `json:"endpoint"` // Endpoint* constant
+	ModelGroup       string    `json:"model_group"`
+	DeploymentID     string    `json:"deployment_id"`
+	Provider         string    `json:"provider"`
+	UpstreamModel    string    `json:"upstream_model"`
+	PromptTokens     int64     `json:"prompt_tokens"`
+	CompletionTokens int64     `json:"completion_tokens"`
+	CacheReadTokens  int64     `json:"cache_read_tokens"`
+	TotalTokens      int64     `json:"total_tokens"`
+	Cost             float64   `json:"cost"`   // CNY
+	Status           string    `json:"status"` // "success" | "failure" | "blocked"
+	HTTPStatus       int       `json:"http_status"`
+	ErrorCode        string    `json:"error_code"`
+	ErrorMessage     string    `json:"error_message"`
+	LatencyMs        int64     `json:"latency_ms"`
+	TTFTMs           int64     `json:"ttft_ms"`
+	Stream           bool      `json:"stream"`
+	CacheHit         bool      `json:"cache_hit"`
+	Attempts         int       `json:"attempts"`
+	FallbackFrom     string    `json:"fallback_from"` // original group when a fallback group served it
+	ClientIP         string    `json:"client_ip"`
+	UserAgent        string    `json:"user_agent"`
+	Tags             []string  `json:"tags"`
+	RequestBody      string    `json:"request_body,omitempty"`  // only when store_prompts is enabled (already redacted)
+	ResponseBody     string    `json:"response_body,omitempty"` // only when store_prompts is enabled
+}
+
+// AuditLog records a management-plane action (等保审计).
+type AuditLog struct {
+	ID         string         `json:"id"`
+	Time       time.Time      `json:"time"`
+	Actor      string         `json:"actor"` // "master" or key alias/hash prefix
+	Action     string         `json:"action"`
+	TargetType string         `json:"target_type"`
+	TargetID   string         `json:"target_id"`
+	Detail     map[string]any `json:"detail"`
+	ClientIP   string         `json:"client_ip"`
+	Success    bool           `json:"success"`
+}
+
+// ---- query filters ----
+
+type Page struct {
+	Limit  int
+	Offset int
+}
+
+type KeyFilter struct {
+	TeamID string
+	UserID string
+	Search string // alias/prefix substring
+	Page
+}
+
+type LogFilter struct {
+	Start, End time.Time // zero = unbounded
+	KeyHash    string
+	TeamID     string
+	UserID     string
+	ModelGroup string
+	Status     string
+	RequestID  string
+	Page
+}
+
+type AuditFilter struct {
+	Start, End time.Time
+	Actor      string
+	Action     string
+	Page
+}
+
+// SummaryRow is one bucket of an aggregated spend report.
+type SummaryRow struct {
+	Group            string  `json:"group"` // value of the group-by dimension
+	Requests         int64   `json:"requests"`
+	Failures         int64   `json:"failures"`
+	PromptTokens     int64   `json:"prompt_tokens"`
+	CompletionTokens int64   `json:"completion_tokens"`
+	TotalTokens      int64   `json:"total_tokens"`
+	Cost             float64 `json:"cost"`
+	AvgLatencyMs     float64 `json:"avg_latency_ms"`
+	CacheHits        int64   `json:"cache_hits"`
+}
+
+// SpendDelta increments spend counters; produced by the recorder alongside log rows.
+type SpendDelta struct {
+	// RequestID links the delta to its SpendLog row. When set, the store applies the delta only if that row was
+	// newly inserted by the same WriteSpend call, which makes retries and spool replays exactly-once.
+	RequestID string
+	KeyHash   string
+	TeamID    string
+	UserID    string
+	Cost      float64
+	At        time.Time
+}
+
+// Store is the persistence layer (SQLite / PostgreSQL / MySQL).
+// All methods must be safe for concurrent use. Getters return ErrStoreNotFound when missing.
+type Store interface {
+	Ping(ctx context.Context) error
+	Close() error
+
+	CreateKey(ctx context.Context, k *KeyRecord) error
+	GetKey(ctx context.Context, hash string) (*KeyRecord, error)
+	// UpdateKey overwrites all mutable columns EXCEPT spend/total_spend/last_used_at/created_*.
+	UpdateKey(ctx context.Context, k *KeyRecord) error
+	DeleteKey(ctx context.Context, hash string) error
+	ListKeys(ctx context.Context, f KeyFilter) ([]KeyRecord, int, error)
+
+	CreateTeam(ctx context.Context, t *TeamRecord) error
+	GetTeam(ctx context.Context, id string) (*TeamRecord, error)
+	UpdateTeam(ctx context.Context, t *TeamRecord) error // same spend exclusion as UpdateKey
+	DeleteTeam(ctx context.Context, id string) error
+	ListTeams(ctx context.Context, p Page) ([]TeamRecord, int, error)
+
+	CreateUser(ctx context.Context, u *UserRecord) error
+	GetUser(ctx context.Context, id string) (*UserRecord, error)
+	UpdateUser(ctx context.Context, u *UserRecord) error
+	DeleteUser(ctx context.Context, id string) error
+	ListUsers(ctx context.Context, p Page) ([]UserRecord, int, error)
+
+	// ResetBudget zeroes the window spend of an entity ("key" | "team" | "user") and sets the next reset time,
+	// only if the stored budget_reset_at is still <= now (compare-and-set so replicas don't double reset).
+	ResetBudget(ctx context.Context, entity, id string, now time.Time, next time.Time) error
+	// SetSpend overwrites the current-window spend of an entity (admin "reset spend"); total_spend is untouched.
+	SetSpend(ctx context.Context, entity, id string, spend float64) error
+
+	// WriteSpend inserts log rows and applies spend deltas (spend, total_spend, key last_used_at) in ONE transaction.
+	// Must be idempotent on SpendLog.RequestID (duplicate rows ignored together with nothing else failing).
+	WriteSpend(ctx context.Context, logs []SpendLog, deltas []SpendDelta) error
+	QueryLogs(ctx context.Context, f LogFilter) ([]SpendLog, int, error)
+	// Summary aggregates logs. groupBy: "day" | "model" | "key" | "team" | "user" | "provider" | "" (single total row).
+	Summary(ctx context.Context, f LogFilter, groupBy string) ([]SummaryRow, error)
+	// Purge deletes spend logs / audit logs older than the cutoffs (zero time = skip). Returns rows deleted.
+	Purge(ctx context.Context, logsBefore, auditBefore time.Time) (int64, error)
+
+	InsertAudit(ctx context.Context, a *AuditLog) error
+	QueryAudit(ctx context.Context, f AuditFilter) ([]AuditLog, int, error)
+
+	UpsertModel(ctx context.Context, m *ModelRecord) error
+	DeleteModel(ctx context.Context, id string) error
+	ListModels(ctx context.Context) ([]ModelRecord, error)
+}
+
+// StreamEvent is one server-sent event from an upstream. Data holds the raw JSON payload
+// (without the "data: " prefix). The OpenAI "[DONE]" sentinel is never surfaced; the stream ends with io.EOF.
+type StreamEvent struct {
+	Event string // SSE "event:" field ("" for OpenAI-format streams)
+	Data  []byte
+}
+
+// Stream is a pull-based SSE stream. Recv returns io.EOF at a clean end.
+// Close must be idempotent and release the underlying connection.
+type Stream interface {
+	Recv() (StreamEvent, error)
+	Close() error
+}
+
+// Alert is a notification pushed to 飞书/钉钉/企业微信/webhook.
+type Alert struct {
+	Type      string // "budget" | "cooldown" | "failure" | "guardrail" | "system"
+	Level     string // "info" | "warn" | "error"
+	Title     string
+	Body      string
+	DedupeKey string // alerts with the same key are suppressed within the configured interval
+}
+
+// Alerter delivers alerts asynchronously; Notify never blocks the request path.
+type Alerter interface {
+	Notify(a Alert)
+}
