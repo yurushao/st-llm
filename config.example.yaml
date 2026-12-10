@@ -128,6 +128,62 @@ model_list:
       api_key: os.environ/DASHSCOPE_API_KEY_A
     model_info: { mode: embedding, input_cost_per_mtok: 0.5 }
 
+  # 引用凭据库中的凭据 (控制台“凭据”页面或 POST /credentials 创建; 密钥加密保存且任何接口都不返回)。
+  # 轮换密钥时只改凭据, 所有引用它的模型随即生效。凭据不存在时该部署不会被加载。
+  # - model_name: gpt-4o-shared
+  #   params:
+  #     model: azure/gpt-4o-deploy
+  #     credential_name: azure-prod      # 由凭据提供 api_key (以及凭据里的 api_base / api_version)
+
+  # ---- 自动路由 (auto-router): 虚拟模型, 按请求内容选择真正提供服务的模型 ----
+  # 目标模型必须是本文件 model_list 中的 model_name (或 router.model_aliases 中的别名); `stllm --check` 会校验。
+  # 调用方必须同时有权访问自动路由模型和被选中的目标模型; 预算、限流、回退、计费都按目标模型执行。
+  # 写在自动路由条目上的 api_key / api_base / 价格不会被使用。
+
+  # 1) 规则路由 (无外部依赖): 按顺序匹配, 第一条命中的规则生效, 都不命中用 default_model
+  - model_name: smart
+    params:
+      model: auto_router/rules
+      auto_router_rules:
+        default_model: deepseek-chat                 # 便宜模型优先
+        context_window_fallbacks: [qwen-plus]     # 便宜模型报"上下文超长"时自动改用长上下文模型重试
+        # max_scan_chars: 8192                    # 关键词 / 正则只扫描当前提问的前 N 个字节 (默认 8192, 上限 65536)
+        rules:
+          - { name: long-context, min_prompt_tokens: 20000, model: qwen-plus }   # 估算的提示词 token 数
+          - { name: vision, has_images: true, model: gpt-4o }               # 请求中带图片
+          - { name: tools, has_tools: true, model: deepseek-chat }               # 请求中带工具 / 函数定义
+          - name: code                            # 关键词 (不区分大小写) 或正则 (Go RE2 语法) 任一命中
+            keywords: [代码, 报错, traceback, "pull request"]
+            regex: ['(?i)\bselect\b.+\bfrom\b']
+            model: deepseek-chat
+    # model_info: { tags: [vip] }                 # 配合标签路由: 只有带该标签的请求才经过此自动路由
+
+  # 2) 复杂度路由 (兼容 LiteLLM auto_router/complexity_router): 本地启发式打分, 不调用外部服务
+  - model_name: tiered
+    params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        tiers: { SIMPLE: deepseek-chat, MEDIUM: deepseek-chat, COMPLEX: deepseek-chat, REASONING: claude-sonnet }
+        default_model: deepseek-chat
+        # token_thresholds: { simple: 15, complex: 400 }
+        # tier_boundaries: { simple_medium: 0.15, medium_complex: 0.35, complex_reasoning: 0.60 }
+        # keyword_tier_rules: [{ keywords: [合同审查], tier: REASONING }]
+        # classifier_type: llm                    # 改用 LLM 分类 (经网关自身的对话模型, 超时或失败回退到启发式)
+        # classifier_llm_config: { model: deepseek-chat, timeout_ms: 3000 }
+
+  # 3) 语义路由 (兼容 LiteLLM auto_router/<名称>): 用向量模型比较提问与示例语句
+  - model_name: intent
+    params:
+      model: auto_router/intent
+      auto_router_default_model: deepseek-chat       # 没有路由命中, 或向量模型不可用 / 超时
+      auto_router_embedding_model: text-embedding-v3         # 必须是 mode: embedding 的模型; 提问的向量调用计入调用方消费
+      # auto_router_timeout_ms: 2000              # 路由环节总超时, 超时即用默认模型
+      auto_router_config:
+        routes:
+          - name: claude-sonnet               # 路由名即目标模型
+            utterances: ["审查这份合同的风险条款", "分析这份财报并给出投资建议"]
+            score_threshold: 0.6                  # 余弦相似度阈值 (默认 0.3)
+
   # 通配: 任何 siliconflow/xxx 的请求都透传给硅基流动
   - model_name: siliconflow/*
     params:
@@ -150,8 +206,26 @@ router:
     gpt-3.5-turbo: deepseek-chat
   # health_check_interval: 5m        # 后台主动探活 (会产生极少量 token 消耗)
   # timeout_status: 504              # 上游超时返回给客户端的状态码: 504 (默认) 或 408 (LiteLLM 的做法); 主流 SDK 对两者都会自动重试
+  # retry_after: 0                   # 重试已尝试过的部署前至少等待的秒数 (0 = 仅按指数退避)
+  # enable_tag_filtering: false      # 标签路由: 带标签的请求只由标签匹配 (或标记为 default) 的部署服务; 也可只对单个密钥开启 (密钥的 router_settings)
+  # tag_filtering_match_any: true    # true: 任一标签相同即匹配; false: 部署必须包含请求的全部标签
+  # health_check_spend_logs: true    # 健康探测 (GET /health 与后台探活) 是否写入调用日志; 记在服务账号
+  #                                  # litellm-internal-health-check 名下, 不计入任何密钥 / 团队 / 客户
+  #
+  # 运行时修改: 上面没有写出的路由参数 (routing_strategy、num_retries、retry_after、allowed_fails、cooldown_time、
+  # fallbacks、context_window_fallbacks、content_policy_fallbacks、default_fallbacks) 可以通过控制台“路由与回退”
+  # 页面或 POST /config/update、/fallback 在运行时设置, 保存在数据库中, 各副本 10 秒内同步。
+  # 写在本文件里的参数以本文件为准, 运行时写入会被拒绝 (400, 指明参数名)。
   # 单次请求可覆盖的路由参数 (请求体): num_retries (上限 10)、fallbacks、context_window_fallbacks、
   # content_policy_fallbacks, 也可写在 router_settings_override 对象内。调用方指定的回退模型必须在其密钥的可用模型范围内。
+
+# 请求队列: 经 POST /queue/chat/completions 发起的请求在模型组没有可用容量时 (全部部署冷却中、达到 rpm / tpm /
+# 并发上限, 或上游返回 429) 排队等待而不是失败。请求体的 priority (0-255, 越小越优先, 默认 128) 或请求头
+# X-Stllm-Priority 决定顺序。队列在每个网关副本的内存中, 不跨副本、不落盘。
+# queue:
+#   max_size: 1000       # 全部模型组合计最多排队的请求数, 超出返回 503 queue_full
+#   max_per_key: 100     # 单个密钥最多排队的请求数
+#   max_wait: 60s        # 单个请求最长等待时间, 超时返回等待期间的容量错误
 
 cache:
   enabled: false
@@ -161,6 +235,10 @@ cache:
 
 rate_limit:
   backend: memory        # memory | redis (多副本共享)
+  # 窗口算法: sliding (默认, 滑动窗口, 窗口边界处不会突发到 2 倍限额) | fixed (与 LiteLLM 一致:
+  # 每个限流对象自首次请求起 60 秒一个固定窗口, 到期后限额立即恢复; 跨边界最多可突发 2 倍限额)。
+  # 修改后需重启; 多副本必须配置一致。
+  algorithm: sliding
   # default_key_rpm: 600
   # default_key_tpm: 1000000
   # global_rpm: 20000
@@ -211,6 +289,45 @@ logging:
   # 这两项仅在启动时读取，修改后需重启网关才生效（配置热加载不会应用）。
   # metrics_per_key: true
   # metrics_max_series: 2000     # 每个 litellm_* 指标族最多保留的标签组合数；超出部分合并计入标签值为 "other" 的序列（总量不丢）
+
+# ---------------------------------------------------------------- MCP 网关
+# 把上游 MCP 服务器聚合到 /mcp（Streamable HTTP）。也可在运行时通过 /v1/mcp/server 管理（凭证加密落库）。
+# 不支持 stdio：网关不会启动本地进程。
+# mcp_servers:
+#   - name: 内部知识库                 # 显示名
+#     alias: kb                        # 工具名前缀：kb-<工具名>；只能含字母、数字、下划线
+#     url: https://mcp.internal.example.com/mcp
+#     transport: http                  # http = Streamable HTTP（自动回退旧版 SSE）| sse
+#     auth_type: bearer_token          # none | bearer_token | api_key | authorization
+#     auth_value: os.environ/KB_MCP_TOKEN
+#     # auth_header_name: X-API-Key    # 仅 api_key
+#     # headers: { X-Tenant: acme }    # 额外的静态请求头
+#     # extra_headers: [x-user-token]  # 允许调用方以 x-mcp-kb-<请求头> 自带的请求头（authorization 始终允许）
+#     allowed_tools: [search, fetch]   # 只暴露这些工具；disallowed_tools 为黑名单
+#     access_groups: [rd]              # 密钥 / 团队可通过 object_permission.mcp_access_groups 获得授权
+#     allow_all_keys: false            # true = 所有已认证调用方可用；默认需要显式授权
+#     cost_per_call: 0.01              # 每次成功调用计费（元），计入密钥 / 团队预算
+#     # timeout: 30s
+#     # max_result_kb: 256             # 工具返回内容上限，超过则替换为错误结果
+#
+# mcp_settings:
+#   # disabled: false
+#   allow_loopback_servers: false      # 通过接口添加的上游是否允许指向回环地址（默认拒绝；配置文件中的不受限）
+#   allow_private_servers: true        # 通过接口添加的上游是否允许指向内网地址
+#   allowed_origins: []                # 允许携带 Origin 访问 /mcp 的浏览器来源（防 DNS 重绑定；server.cors_origins 同样生效）
+#   tools_cache_ttl: 60s
+#   call_timeout: 60s
+#   connect_timeout: 15s
+#   max_response_mb: 8                 # 单次上游响应的硬上限
+#   max_result_kb: 0                   # 工具返回内容上限（0 = 仅受硬上限约束）
+#   allowed_fails: 3                   # 连续失败多少次后冷却
+#   cooldown_time: 30s
+#   session_ttl: 24h                   # 网关签发的 Mcp-Session-Id 有效期
+#   tools_page_size: 200
+#   max_tool_iterations: 8             # 对话内服务端工具循环的轮数上限
+#   tool_loop_timeout: 120s
+#   # skip_argument_guardrails: false  # 关闭对工具参数的输入护栏
+#   # skip_result_guardrails: false    # 关闭对工具返回的输出护栏
 
 # ---------------------------------------------------------------------------------------------------------
 # 企业单点登录 (JWT / OIDC)  —— 默认关闭；配置了 issuers 即启用
