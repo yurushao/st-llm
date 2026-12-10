@@ -35,6 +35,11 @@ type Options struct {
 	SSEResponses                bool // answer POST requests with a text/event-stream body instead of JSON
 	NoSession                   bool // Streamable HTTP without an Mcp-Session-Id
 	Prefix                      string
+	// Prompts / Resources make the server declare the capability and serve prompts/* / resources/* (see content.go).
+	Prompts, Resources bool
+	// Tokens, when set, makes the server an OAuth-protected resource: every request must carry a bearer
+	// token this token server issued and has not revoked (401 otherwise).
+	Tokens *TokenServer
 }
 
 // Server is the fake MCP server; it implements http.Handler.
@@ -45,7 +50,8 @@ type Server struct {
 	sessions  map[string]*session
 	extra     []string // extra tool names added at runtime
 	calls     map[string]int
-	headers   []http.Header // headers of every tools/call
+	headers   []http.Header  // headers of every tools/call
+	reads     map[string]int // prompts/get and resources/read counters, by name / uri
 	listeners map[chan []byte]struct{}
 
 	down      atomic.Bool
@@ -66,7 +72,7 @@ func New(opt Options) *Server {
 	if opt.Mode == "" {
 		opt.Mode = ModeStreamable
 	}
-	return &Server{opt: opt, sessions: map[string]*session{}, calls: map[string]int{}, listeners: map[chan []byte]struct{}{}}
+	return &Server{opt: opt, sessions: map[string]*session{}, calls: map[string]int{}, reads: map[string]int{}, listeners: map[chan []byte]struct{}{}}
 }
 
 // SetDown makes every request fail with 503 (true) or restores service (false).
@@ -292,7 +298,7 @@ func (s *Server) handle(ctx context.Context, r *http.Request, m *rpcMsg) *rpcMsg
 			v = "2024-11-05"
 		}
 		out.Result = map[string]any{
-			"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{"listChanged": s.opt.ListChanged}},
+			"protocolVersion": v, "capabilities": s.capabilities(true),
 			"serverInfo": map[string]any{"name": "mcptest", "version": "1.0.0"},
 		}
 	case "ping":
@@ -312,6 +318,14 @@ func (s *Server) handle(ctx context.Context, r *http.Request, m *rpcMsg) *rpcMsg
 			out.Result = res
 		}
 	default:
+		if res, e, ok := s.content(m.Method, m.Params, false); ok {
+			if e != nil {
+				out.Error = e
+			} else {
+				out.Result = res
+			}
+			return out
+		}
 		out.Error = &rpcErr{Code: -32601, Message: "Method not found"}
 	}
 	return out
@@ -330,6 +344,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.opt.RequireHeader != "" && r.Header.Get(s.opt.RequireHeader) != s.opt.RequireValue {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if ts := s.opt.Tokens; ts != nil && !ts.Valid(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -533,9 +552,17 @@ func (s *Server) serveModern(w http.ResponseWriter, r *http.Request) {
 	}
 	var p struct {
 		Name string         `json:"name"`
+		URI  string         `json:"uri"`
 		Meta map[string]any `json:"_meta"`
 	}
 	_ = json.Unmarshal(m.Params, &p)
+	wantName := ""
+	switch m.Method {
+	case "tools/call", "prompts/get":
+		wantName = p.Name
+	case "resources/read":
+		wantName = p.URI
+	}
 	v, _ := p.Meta["io.modelcontextprotocol/protocolVersion"].(string)
 	if v != modernVersion {
 		fail(http.StatusBadRequest, -32022, "Unsupported protocol version", map[string]any{"supported": []string{modernVersion}, "requested": v})
@@ -546,7 +573,7 @@ func (s *Server) serveModern(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Header.Get("Mcp-Protocol-Version") != v || r.Header.Get("Mcp-Method") != m.Method ||
-		(m.Method == "tools/call" && r.Header.Get("Mcp-Name") != p.Name) {
+		(wantName != "" && r.Header.Get("Mcp-Name") != wantName) {
 		fail(http.StatusBadRequest, -32020, "Header mismatch", nil)
 		return
 	}
@@ -558,7 +585,7 @@ func (s *Server) serveModern(w http.ResponseWriter, r *http.Request) {
 	switch m.Method {
 	case "server/discover":
 		s.inits.Add(1)
-		complete(map[string]any{"supportedVersions": []string{modernVersion}, "capabilities": map[string]any{"tools": map[string]any{}},
+		complete(map[string]any{"supportedVersions": []string{modernVersion}, "capabilities": s.capabilities(false),
 			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": map[string]any{"name": "mcptest", "version": "1.0.0"}},
 			"ttlMs": 3600000, "cacheScope": "public"})
 	case "tools/list":
@@ -577,8 +604,19 @@ func (s *Server) serveModern(w http.ResponseWriter, r *http.Request) {
 			complete(res.(map[string]any))
 		}
 	default:
-		fail(http.StatusNotFound, -32601, "Method not found", nil)
-		return
+		res, e, ok := s.content(m.Method, m.Params, true)
+		if !ok {
+			fail(http.StatusNotFound, -32601, "Method not found", nil)
+			return
+		}
+		if e != nil {
+			out.Error = e
+		} else {
+			if m.Method != "prompts/get" {
+				res["ttlMs"], res["cacheScope"] = 300000, "public"
+			}
+			complete(res)
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

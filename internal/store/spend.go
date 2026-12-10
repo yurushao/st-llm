@@ -498,6 +498,13 @@ func logWhere(f core.LogFilter) where {
 	if f.SessionID != "" {
 		w.add("session_id = ?", f.SessionID)
 	}
+	if n := len(f.Endpoints); n > 0 {
+		args := make([]any, n)
+		for i, e := range f.Endpoints {
+			args[i] = e
+		}
+		w.add("endpoint IN (?"+strings.Repeat(", ?", n-1)+")", args...)
+	}
 	if f.Tag != "" {
 		sub := "request_id IN (SELECT request_id FROM stllm_spend_log_tags WHERE tag = ?"
 		args := []any{clean(f.Tag, maxStr)}

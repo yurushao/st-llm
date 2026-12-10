@@ -40,6 +40,9 @@ type Upstream struct {
 	// Trusted marks servers declared in the config file: only those may be reached through the
 	// environment's HTTP proxy (through a proxy the dial-time guard would see the proxy's address).
 	Trusted bool
+	// OAuth, when set, makes the gateway obtain a bearer token with the client-credentials grant and present
+	// it upstream (see oauth.go). A caller-supplied Authorization header for this upstream takes precedence.
+	OAuth *OAuthClientCredentials
 
 	CallTimeout      time.Duration
 	ConnectTimeout   time.Duration
@@ -61,12 +64,13 @@ func (u *Upstream) signature() string {
 	for _, k := range keys {
 		fmt.Fprintf(h, "%s=%q|", k, u.Headers[k])
 	}
+	fmt.Fprintf(h, "oauth:%s", u.OAuth.signature())
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Event is a health transition or call outcome reported to the owner of the pool.
 type Event struct {
-	Kind     string // "cooldown_start" | "cooldown_end" | "tools_changed"
+	Kind     string // "cooldown_start" | "cooldown_end" | "tools_changed" | "prompts_changed" | "resources_changed"
 	ServerID string
 	Alias    string
 	Err      string
@@ -133,12 +137,15 @@ func ErrorKind(err error) string {
 		he *HTTPError
 		re *RPCError
 		pe *ProtocolError
+		oe *OAuthError
 	)
 	switch {
 	case err == nil:
 		return ""
 	case errors.As(err, &cd):
 		return "cooldown"
+	case errors.As(err, &oe):
+		return "oauth"
 	case errors.As(err, &re):
 		return "rpc"
 	case errors.As(err, &he):
@@ -282,7 +289,7 @@ func (p *Pool) Set(ups []*Upstream) {
 			next[u.ID] = old
 			continue
 		}
-		next[u.ID] = &server{
+		srv := &server{
 			pool: p, up: u, sig: sig, conns: map[string]*conn{},
 			hc: &http.Client{
 				Transport: p.transport(u.Policy, u.Trusted),
@@ -290,6 +297,11 @@ func (p *Pool) Set(ups []*Upstream) {
 				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			},
 		}
+		if u.OAuth != nil {
+			// The token endpoint is reached through the same guarded, redirect-free client as the server.
+			srv.tokens = newTokenSource(u.OAuth, srv.hc, p.opt.UserAgent, u.ConnectTimeout)
+		}
+		next[u.ID] = srv
 	}
 	for id, old := range p.servers {
 		if next[id] != old {
@@ -439,8 +451,12 @@ type server struct {
 	up   *Upstream
 	sig  string
 	hc   *http.Client
+	// tokens is the OAuth client-credentials token cache (nil without OAuth).
+	tokens *tokenSource
 
 	mu        sync.Mutex
+	caps      Caps // capabilities last declared on the gateway's own session
+	haveCaps  bool
 	conns     map[string]*conn
 	closed    bool
 	fails     int
@@ -623,6 +639,7 @@ type connState struct {
 	session     string
 	version     string
 	listChanged bool
+	caps        Caps
 	sse         *sseSession
 	cancel      context.CancelFunc // stops the SSE stream / notification listener
 }
@@ -657,6 +674,10 @@ type conn struct {
 	toolsAt   time.Time
 	toolsGen  uint64
 	flight    *toolsFlight
+
+	prompts   listCache[Prompt]
+	resources listCache[Resource]
+	templates listCache[ResourceTemplate]
 }
 
 type toolsFlight struct {
@@ -695,6 +716,11 @@ func (c *conn) ensure(ctx context.Context) (*connState, error) {
 		lctx, st.cancel = context.WithCancel(context.Background())
 	}
 	c.st.Store(st)
+	if c.key == "" {
+		c.srv.mu.Lock()
+		c.srv.caps, c.srv.haveCaps = st.caps, true
+		c.srv.mu.Unlock()
+	}
 	if c.closed.Load() { // closed while the handshake ran
 		c.drop(st)
 		return nil, ErrClosed
@@ -712,6 +738,9 @@ func (c *conn) drop(st *connState) {
 			st.cancel()
 		}
 		c.invalidateTools()
+		c.prompts.invalidate()
+		c.resources.invalidate()
+		c.templates.invalidate()
 	}
 }
 
@@ -736,6 +765,9 @@ func (c *conn) close() {
 				return
 			}
 			c.setHeaders(req, st, "", "")
+			if c.authorize(ctx, req) != nil {
+				return
+			}
 			if resp, derr := c.srv.hc.Do(req); derr == nil {
 				_ = resp.Body.Close()
 			}
@@ -777,13 +809,33 @@ func (c *conn) initParams() map[string]any {
 	return map[string]any{"protocolVersion": VersionLatestLegacy, "capabilities": map[string]any{}, "clientInfo": c.clientInfo()}
 }
 
+type listChangedCap struct {
+	ListChanged bool `json:"listChanged"`
+}
+
+type serverCaps struct {
+	Tools     *listChangedCap `json:"tools"`
+	Prompts   *listChangedCap `json:"prompts"`
+	Resources *listChangedCap `json:"resources"`
+}
+
+func (sc *serverCaps) caps() Caps {
+	return Caps{Tools: sc.Tools != nil, Prompts: sc.Prompts != nil, Resources: sc.Resources != nil}
+}
+
+// anyListChanged reports whether the server announces changes of any list the gateway caches.
+func (sc *serverCaps) anyListChanged() bool {
+	for _, c := range []*listChangedCap{sc.Tools, sc.Prompts, sc.Resources} {
+		if c != nil && c.ListChanged {
+			return true
+		}
+	}
+	return false
+}
+
 type initResult struct {
-	ProtocolVersion string `json:"protocolVersion"`
-	Capabilities    struct {
-		Tools *struct {
-			ListChanged bool `json:"listChanged"`
-		} `json:"tools"`
-	} `json:"capabilities"`
+	ProtocolVersion string     `json:"protocolVersion"`
+	Capabilities    serverCaps `json:"capabilities"`
 }
 
 func parseInit(raw json.RawMessage) (*initResult, error) {
@@ -809,7 +861,8 @@ func (c *conn) initStreamable(ctx context.Context) (*connState, error) {
 		return nil, err
 	}
 	st.version = res.ProtocolVersion
-	st.listChanged = res.Capabilities.Tools != nil && res.Capabilities.Tools.ListChanged
+	st.caps = res.Capabilities.caps()
+	st.listChanged = res.Capabilities.anyListChanged()
 	if sid := hdr.Get(HeaderSessionID); sid != "" {
 		if !ValidSessionID(sid) {
 			return nil, &ProtocolError{"非法的 Mcp-Session-Id"}
@@ -829,11 +882,13 @@ func (c *conn) discoverModern(ctx context.Context) (*connState, error) {
 		return nil, err
 	}
 	var res struct {
-		SupportedVersions []string `json:"supportedVersions"`
+		SupportedVersions []string   `json:"supportedVersions"`
+		Capabilities      serverCaps `json:"capabilities"`
 	}
 	if json.Unmarshal(raw, &res) != nil {
 		return nil, &ProtocolError{"server/discover 结果无法解析"}
 	}
+	st.caps = res.Capabilities.caps()
 	for _, v := range res.SupportedVersions {
 		if v == VersionModern {
 			return st, nil
@@ -887,9 +942,45 @@ func (c *conn) newRequest(ctx context.Context, st *connState, target string, msg
 		return nil, err
 	}
 	c.setHeaders(req, st, msg.Method, name)
+	if err := c.authorize(ctx, req); err != nil {
+		return nil, err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	return req, nil
+}
+
+// authorize adds the OAuth access token of the upstream (when it uses the client-credentials grant) unless
+// the caller supplied its own Authorization for this upstream.
+func (c *conn) authorize(ctx context.Context, req *http.Request) error {
+	ts := c.srv.tokens
+	if ts == nil || c.cred.Get("Authorization") != "" {
+		return nil
+	}
+	tok, err := ts.Token(ctx)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	return nil
+}
+
+// rejected is told the status of every upstream answer: a 401 to a request that carried the gateway's OAuth
+// token retires that token, so the next request fetches a fresh one.
+func (c *conn) rejected(req *http.Request, status int) {
+	if status != http.StatusUnauthorized || c.srv.tokens == nil || c.cred.Get("Authorization") != "" {
+		return
+	}
+	if tok, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer "); ok {
+		c.srv.tokens.Invalidate(tok)
+	}
+}
+
+// oauthRetry reports whether err is the upstream refusing the gateway's OAuth token (worth one retry with a
+// new token).
+func (c *conn) oauthRetry(err error) bool {
+	var he *HTTPError
+	return c.srv.tokens != nil && c.cred.Get("Authorization") == "" && errors.As(err, &he) && he.Status == http.StatusUnauthorized
 }
 
 func (c *conn) withMeta(st *connState, params map[string]any) map[string]any {
@@ -908,13 +999,24 @@ func (c *conn) withMeta(st *connState, params map[string]any) map[string]any {
 
 // request performs one JSON-RPC request, re-initialising once when the upstream reports the session gone.
 func (c *conn) request(ctx context.Context, method string, params map[string]any, name string) (json.RawMessage, error) {
+	reauthorized := false
 	for attempt := 0; ; attempt++ {
 		st, err := c.ensure(ctx)
 		if err != nil {
+			if c.oauthRetry(err) && !reauthorized && ctx.Err() == nil {
+				reauthorized = true // the handshake ran into a retired token; it has been dropped
+				attempt--
+				continue
+			}
 			return nil, err
 		}
 		c.lastUsed.Store(time.Now().UnixNano())
 		raw, _, err := c.exchange(ctx, st, method, params, name)
+		if c.oauthRetry(err) && !reauthorized && ctx.Err() == nil {
+			reauthorized = true
+			attempt--
+			continue
+		}
 		if errors.Is(err, errSessionGone) {
 			c.drop(st)
 			if attempt == 0 && ctx.Err() == nil {
@@ -952,6 +1054,7 @@ func (c *conn) exchange(ctx context.Context, st *connState, method string, param
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
+	c.rejected(req, resp.StatusCode)
 	res, err := c.readResponse(ctx, st, resp, idRaw)
 	if err != nil && ctx.Err() != nil {
 		c.cancelUpstream(ctx, st, idRaw)
@@ -996,6 +1099,7 @@ func (c *conn) send(ctx context.Context, st *connState, msg *Message) error {
 		return err
 	}
 	defer resp.Body.Close()
+	c.rejected(req, resp.StatusCode)
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode == http.StatusNotFound && st.session != "" {
 		return errSessionGone
@@ -1082,9 +1186,17 @@ func (c *conn) readResponse(ctx context.Context, st *connState, resp *http.Respo
 func (c *conn) incoming(st *connState, m *Message) {
 	switch {
 	case m.IsNotification():
-		if m.Method == "notifications/tools/list_changed" {
+		switch m.Method {
+		case "notifications/tools/list_changed":
 			c.invalidateTools()
 			c.srv.pool.emit(Event{Kind: "tools_changed", ServerID: c.up().ID, Alias: c.up().Alias})
+		case "notifications/prompts/list_changed":
+			c.prompts.invalidate()
+			c.srv.pool.emit(Event{Kind: "prompts_changed", ServerID: c.up().ID, Alias: c.up().Alias})
+		case "notifications/resources/list_changed":
+			c.resources.invalidate()
+			c.templates.invalidate()
+			c.srv.pool.emit(Event{Kind: "resources_changed", ServerID: c.up().ID, Alias: c.up().Alias})
 		}
 	case m.IsRequest():
 		if c.st.Load() != st {
@@ -1115,9 +1227,13 @@ func (c *conn) listen(ctx context.Context, st *connState) {
 			return
 		}
 		c.setHeaders(req, st, "", "")
+		if c.authorize(ctx, req) != nil {
+			return
+		}
 		req.Header.Set("Accept", "text/event-stream")
 		resp, err := c.srv.hc.Do(req)
 		if err == nil {
+			c.rejected(req, resp.StatusCode)
 			ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 			if resp.StatusCode != http.StatusOK || ct != "text/event-stream" {
 				_ = resp.Body.Close()
@@ -1196,6 +1312,10 @@ func (c *conn) openSSE(ctx context.Context) (*connState, error) {
 		return nil, err
 	}
 	c.setHeaders(req, nil, "", "")
+	if err := c.authorize(ctx, req); err != nil {
+		cancel()
+		return nil, err
+	}
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Cache-Control", "no-cache")
 
@@ -1220,6 +1340,7 @@ func (c *conn) openSSE(ctx context.Context) (*connState, error) {
 	if err != nil {
 		return fail(err)
 	}
+	c.rejected(req, resp.StatusCode)
 	if ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode != http.StatusOK || ct != "text/event-stream" {
 		_ = resp.Body.Close()
 		return fail(&HTTPError{Status: resp.StatusCode})
@@ -1249,6 +1370,7 @@ func (c *conn) openSSE(ctx context.Context) (*connState, error) {
 		return fail(err)
 	}
 	st.version = res.ProtocolVersion
+	st.caps = res.Capabilities.caps()
 	if err := c.notify(ctx, st, "notifications/initialized", nil); err != nil {
 		return fail(err)
 	}
