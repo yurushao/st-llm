@@ -77,7 +77,8 @@ const (
 	typKeyword
 	typRegex
 	typWebhook
-	typRemote // third-party provider (provider_*.go)
+	typRemote    // third-party provider (provider_*.go)
+	typInjection // prompt_injection (injection.go)
 )
 
 const (
@@ -104,6 +105,7 @@ type guard struct {
 	resName []string
 	hook    *webhook      // webhook
 	remote  remoteChecker // third-party provider
+	inj     *injector     // prompt_injection
 }
 
 // Engine holds the compiled guardrails; it is immutable and safe for concurrent use.
@@ -183,6 +185,9 @@ func New(cfgs []config.Guardrail, httpClient *http.Client) (*Engine, error) {
 				}
 				g.res, g.resName = append(g.res, re), append(g.resName, pn)
 			}
+		case "prompt_injection":
+			g.typ = typInjection
+			g.inj, err = newInjector(c, g.action)
 		case "webhook":
 			g.typ = typWebhook
 			g.hook, err = newWebhook(&c.Webhook, httpClient)
@@ -272,11 +277,15 @@ func (e *Engine) Select(extra []string) *Set {
 type Set struct {
 	in, out []*guard
 	outMask bool
+	inj     []*guard // prompt_injection guardrails, whatever their stage (see CheckToolResult)
 }
 
 func newSet(gs []*guard) *Set {
 	s := &Set{}
 	for _, g := range gs {
+		if g.typ == typInjection {
+			s.inj = append(s.inj, g)
+		}
 		if g.input {
 			s.in = append(s.in, g)
 		}
@@ -321,6 +330,12 @@ func check(ctx context.Context, stage string, guards []*guard, text string) (str
 	var v Verdict
 	var scratch [24]span
 	for _, g := range guards {
+		if g.typ == typInjection {
+			if g.runInjection(ctx, stage, text, &v) {
+				return text, v
+			}
+			continue
+		}
 		if g.typ == typWebhook || g.typ == typRemote {
 			var blocked bool
 			if text, blocked = g.runExternal(ctx, stage, text, &v, true); blocked {

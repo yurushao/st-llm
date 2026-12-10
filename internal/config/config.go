@@ -302,6 +302,8 @@ type Guardrail struct {
 	Tencent          GuardrailTencent          `yaml:"tencent"`
 	Presidio         GuardrailPresidio         `yaml:"presidio"`
 	OpenAIModeration GuardrailOpenAIModeration `yaml:"openai_moderation"`
+	// Prompt-injection detection (type: prompt_injection) and decode-before-inspect; see guardrail_injection.go.
+	GuardrailInjection `yaml:",inline"`
 }
 
 type GuardrailPattern struct {
@@ -911,6 +913,7 @@ func (c *Config) validate() error {
 		switch g.Type {
 		case "pii", "keyword", "regex", "webhook":
 		case "aliyun_text_moderation", "tencent_text_moderation", "presidio", "openai_moderation":
+		case "prompt_injection":
 		default:
 			return fmt.Errorf("guardrail %s: 不支持的 type %q", g.Name, g.Type)
 		}
