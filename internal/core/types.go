@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -54,7 +55,11 @@ type Pricing struct {
 	CacheWritePerMTok float64 `json:"cache_write_cost_per_mtok" yaml:"cache_write_cost_per_mtok"` // 0 => same as input
 	PerRequest        float64 `json:"cost_per_request" yaml:"cost_per_request"`
 	PerImage          float64 `json:"cost_per_image" yaml:"cost_per_image"`
-	Currency          string  `json:"currency" yaml:"currency"`
+	// Audio token prices (Realtime API). 0 => the text price of the same direction applies.
+	AudioInputPerMTok     float64 `json:"audio_input_cost_per_mtok,omitempty" yaml:"audio_input_cost_per_mtok"`
+	AudioOutputPerMTok    float64 `json:"audio_output_cost_per_mtok,omitempty" yaml:"audio_output_cost_per_mtok"`
+	AudioCacheReadPerMTok float64 `json:"audio_cache_read_cost_per_mtok,omitempty" yaml:"audio_cache_read_cost_per_mtok"` // 0 => audio input price
+	Currency              string  `json:"currency" yaml:"currency"`
 }
 
 // Deployment is one concrete upstream endpoint+credential serving a public model group.
@@ -114,6 +119,12 @@ type Deployment struct {
 	// carries them). The gateway resolves it when the deployment is loaded into the router; a deployment
 	// whose credential is missing is not loaded.
 	CredentialName string
+	// Endpoints is the allow-list of gateway endpoints this deployment serves, in normalized form
+	// ("/chat/completions", "/embeddings", "/realtime", ...; see config.NormalizeEndpoint). nil = no restriction.
+	// It comes from model_info.supported_endpoints (with enforce_supported_endpoints) or from a non-chat
+	// model_info.mode. EndpointsShown is the same list as the operator wrote it, for error messages.
+	Endpoints      []string
+	EndpointsShown []string
 	// Cloud holds what the native cloud adapters need besides APIKey / APIBase (Vertex AI project, location and
 	// service-account credential; AWS region and SigV4 credential). nil for every other deployment.
 	Cloud *CloudParams
@@ -145,7 +156,12 @@ type Usage struct {
 	CacheWriteTokens int64 `json:"cache_write_tokens"`
 	ReasoningTokens  int64 `json:"reasoning_tokens"`
 	Images           int64 `json:"images"`
-	Estimated        bool  `json:"estimated"` // true when the upstream reported nothing and we estimated
+	// Audio tokens (Realtime API): subsets of PromptTokens / CompletionTokens / CacheReadTokens, priced with the
+	// audio rates of the deployment when it has any.
+	AudioInputTokens     int64 `json:"audio_input_tokens,omitempty"`
+	AudioOutputTokens    int64 `json:"audio_output_tokens,omitempty"`
+	AudioCacheReadTokens int64 `json:"audio_cache_read_tokens,omitempty"`
+	Estimated            bool  `json:"estimated"` // true when the upstream reported nothing and we estimated
 }
 
 func (u Usage) Total() int64 { return u.PromptTokens + u.CompletionTokens }
@@ -329,9 +345,15 @@ type SpendLog struct {
 	// "auto=<router model>;via=<rule|semantic|complexity|default|sticky>;target=<model>;reason=<short text>".
 	// "" for requests that named their model directly. The router's own helper calls (routing embedding,
 	// classifier) are rows of their own with via=helper and target=<the helper model group>.
-	RouteInfo    string `json:"route_info,omitempty"`
-	RequestBody  string `json:"request_body,omitempty"`  // only when store_prompts is enabled (already redacted)
-	ResponseBody string `json:"response_body,omitempty"` // only when store_prompts is enabled
+	RouteInfo string `json:"route_info,omitempty"`
+	// CostBreakdown itemizes Cost (see cost.go); nil for rows that were not priced from a deployment.
+	CostBreakdown *CostBreakdown `json:"cost_breakdown,omitempty"`
+	// GuardrailInfo is the guardrail report of the request as a JSON array (LiteLLM's
+	// standard_logging_guardrail_information: name, mode, status, duration, counts by category — never matched
+	// text); nil when no guardrail ran. Stored in the row's "extra" document.
+	GuardrailInfo json.RawMessage `json:"guardrail_information,omitempty"`
+	RequestBody   string          `json:"request_body,omitempty"`  // only when store_prompts is enabled (already redacted)
+	ResponseBody  string          `json:"response_body,omitempty"` // only when store_prompts is enabled
 	// AutoCreateEndUser asks the store to create the customer record named by EndUser when this row's spend
 	// is applied and no such customer exists yet (set by the gateway only while its creation caps allow it).
 	AutoCreateEndUser bool `json:"auto_create_end_user,omitempty"`
@@ -343,6 +365,10 @@ type SpendLog struct {
 	// besides its key / team / user / customer. Not a log column: it travels with the row to WriteSpend
 	// (and through the disk spool) so the pool counters share the row's exactly-once guarantee.
 	Charges []Charge `json:"charges,omitempty"`
+	// QueueTime is how long the request spent in the gateway before its first upstream attempt started
+	// (authentication, guardrails, rate-limit and capacity waits, the /queue wait); 0 when no attempt was
+	// made. It feeds the queue-time histograms and is neither serialized nor persisted.
+	QueueTime time.Duration `json:"-"`
 	// Trace is the request's trace context and step timings for trace-exporting callbacks (see trace.go).
 	// nil unless trace export is enabled; never serialized or persisted.
 	Trace *TraceInfo `json:"-"`
