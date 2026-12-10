@@ -356,8 +356,21 @@ guardrails:
   #   stage: both
   #   action: block
   #   keyword_files: [/etc/stllm/sensitive_words.txt]
+  # - name: prompt-injection
+  #   type: prompt_injection           # 提示词注入 / 越狱检测（本地规则，不调用模型）
+  #   action: log                      # 建议先 log 观察误报，再改为 block；不支持 mask
+  #   sensitivity: medium              # low | medium | high
+  #   sources: [user, tool, document, transcript]   # 检查哪些来源的文本；工具结果 / 文档 / 转写阈值更低
+  #   decode: [base64, url]            # 解码后再检测一遍；可选 base64, base32, hex, url, unicode_escape, all, none
+  #   # disable_rules: [exfil_image]   # 关闭个别内置规则
+  #   # patterns: [{ name: internal-codeword, regex: "open sesame" }]   # 追加规则（不区分大小写，单条即命中）
+  # - name: pii-encoded
+  #   type: pii
+  #   action: mask
+  #   entities: [phone, id_card]
+  #   decode: [base64]                 # pii / keyword / regex 也可开启解码：Base64 里的手机号同样脱敏后按原编码写回
   # - name: content-audit
-  #   type: webhook                    # 对接企业自有的内容安全服务
+  #   type: webhook                    # 对接企业自有的内容安全服务（或专用的大模型防火墙），只收到前面护栏处理后的文本
   #   stage: input
   #   webhook: { url: "http://audit.internal/check", timeout: 3s, fail_open: false }
   #

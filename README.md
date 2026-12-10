@@ -111,6 +111,13 @@
 - PII：手机号、身份证（校验位）、银行卡（Luhn）、邮箱、IPv4、护照、统一社会信用代码、车牌、各类密钥；可脱敏、拦截或仅记录
 - 敏感词：Aho-Corasick 自动机，支持十万级词库与全半角、零宽字符、分隔符干扰归一化
 - 自定义正则、外部内容安全 Webhook；输入与输出两个阶段；可按密钥启用
+- **提示词注入检测**（`type: prompt_injection`，本地规则，不调用模型，动作 block / log）：
+  - 中英文规则族：指令覆盖（“忽略之前的所有指令”）、角色劫持与越狱模式、套取系统提示词、伪造角色标记（`<|im_start|>system`、`[INST]`）、数据外传、对用户隐瞒、隐藏字符（Unicode tag 字符、双向控制符、零宽字符）；每条规则有权重，累计达到阈值才算命中，`sensitivity: low | medium | high` 调整阈值，`disable_rules` 关闭单条规则，`patterns` 追加自定义正则
+  - **区分来源（间接注入）**：网关把每段文本的来源告诉护栏——用户输入、工具返回、附件文档、音频转写。来自工具 / 文档 / 转写的内容阈值更低，并多几条只在这些来源生效的规则（“助手，请你…”、冒充 `SYSTEM:` 的行、把内容发到某个 URL）：同一句话由用户说出是正常请求，出现在网页或工具结果里就是攻击。系统提示词与模型输出不检查
+  - 检查范围：对话请求中的用户消息、工具结果（OpenAI `tool` 消息、Anthropic `tool_result`、Responses `function_call_output`）、文本类内联附件（`text/*`、JSON、CSV、XML、Markdown、HTML 等 base64 文件，以及 Anthropic 文本文档）；MCP 工具结果、提示词与资源；`/v1/audio/transcriptions` 返回的转写文本
+- **先解码再检测**（`decode: [base64, base32, hex, url, unicode_escape]`）：对编码后的内容解码再过一遍同样的规则，嵌套最多两层，有数量与大小上限。`prompt_injection` 默认开启 base64 与 url；`pii`、`keyword`、`regex` 默认关闭、可按护栏开启——脱敏动作会把解码后的内容脱敏再按原编码写回
+- 文本类内联附件同样经过 `pii` / `keyword` / `regex` 等其他输入护栏（此前不检查附件内容）
+- **串接外部大模型防火墙**：规则检测覆盖不了的部分（基于模型的注入识别、图片 / PDF / 音频内容）交给专用产品——把它的检测接口配置为 `type: webhook` 护栏并放在本地护栏之后即可，它只会收到前面护栏脱敏后的文本
 - 第三方内容安全服务（与内置护栏同一套引擎，可按密钥启用、分输入 / 输出阶段、block / log 动作）：
   - **阿里云内容安全 文本审核增强版 PLUS**（`type: aliyun_text_moderation`；`TextModerationPlus`，输入用 `llm_query_moderation`、输出用 `llm_response_moderation`，按风险等级 high / medium / low 设定拦截阈值；签名支持 V1 HMAC-SHA1 与 V3 ACS3-HMAC-SHA256）
   - **腾讯云 文本内容安全 TMS**（`type: tencent_text_moderation`；`TextModeration`，TC3-HMAC-SHA256 签名；`Suggestion=Block` 拦截，可选 `Review` 也拦截）
@@ -288,7 +295,8 @@ LiteLLM 兼容性（conformance）测试的运行方式与结果见 [`conformanc
 - **厂商直通路由**：不走响应缓存、不做跨模型回退；输出护栏只能拦截不能脱敏（非流式整体拦截，流式在违规片段写出前中断连接，客户端看到的是被截断的流）；请求体不是 JSON 对象时（如文件上传）不经过输入护栏；使用 AWS SDK 时网关只取签名中的 Access Key Id 作为网关密钥，不校验客户端签名；Gemini 不带 `alt=sse` 的流式（JSON 数组）会原样流式回传，但用量在结束后才解析且超过 16 MiB 时改为估算；通过名称匹配厂商模型 id 时不支持通配部署；直通路由下 Vertex 访问令牌被提前吊销不会自动重试；只支持 GET / POST / DELETE；Gemini 原生客户端只能到达 Gemini 格式的部署（没有实现"Gemini 请求 → 其他厂商"的转换，也没有根路径上的 `/v1beta/models/{model}:generateContent` 入口）；不带模型名的账号级请求仅限管理员（LiteLLM 对任意密钥开放）。
 - **告警与回调未对真实服务验证**：飞书、钉钉、企业微信按官方文档实现并用本地 mock 校验签名；`langfuse` 回调使用其旧版 ingestion 接口，新版可能已停用，新部署请用 `langfuse_otel`。各回调、OpenTelemetry、密钥管理器、第三方护栏分别对什么做过验证，见下文“对真实服务的验证情况”。
 - **Token 估算**：上游不返回用量时按字符估算（非分词器），`/v1/messages/count_tokens` 同为估算值。
-- **流式输出护栏只能拦截不能脱敏**；流式中超过约 1 KiB 的敏感片段可能漏检。
+- **流式输出护栏只能拦截不能脱敏**；流式中超过约 4 KiB 的敏感片段可能漏检。带 `decode` 的输出护栏在流式响应中每累计约 2 KiB 及结束时检查一次，命中时编码片段本身已经发出，只能截断其后的内容。
+- **提示词注入检测是规则匹配，不是分类器**：只识别已知说法（中英文），换一种表述或用其他语言即可绕过，讨论提示词注入的正常文本也可能被判为命中；没有用标注语料测过检出率与误报率。建议先以 `action: log` 上线观察，再决定是否改为 block。不检查 PDF、Office 文档、图片中的文字，也不检查直接交给多模态模型的音频（只检查转写接口返回的文本）；厂商直通路由不区分文本来源，一律按用户输入处理；经文件接口上传后按 `file_id` 引用的文件不检查。
 - **熔断状态、管理面登录节流为各副本独立**；限流在 Redis 故障时默认退化为各副本本地限流。
 - **钉钉 / 飞书 / 企业微信登录未对真实服务验证**：三种控制台登录依据各厂商官方文档实现，目前只在本地模拟服务（fake server）上通过测试，尚未在真实的钉钉 / 飞书 / 企业微信环境中验证，上线前请在测试企业中完整走通登录、权限白名单和部门映射。已知限制：飞书使用文档标注为"历史版本"的 `authen/v2/oauth/token` 与 `tenant_access_token/internal` 接口（新版 v3 接口未实现）；钉钉通讯录查询使用旧版 `oapi.dingtalk.com`（`gettoken`、`topapi`）接口；企业微信不获取手机号 / 邮箱等敏感信息（需成员 OAuth2 手动授权，未实现）；部门白名单与团队映射只匹配成员的直属部门，不展开上级部门；登录 state 的"一次性"在单个网关进程内保证，多副本部署时依赖厂商授权码的一次性。
 - **MCP 网关的范围**：代理 tools / prompts / resources，不代理 sampling / elicitation / tasks / `resources/subscribe` / `completion/complete` / logging，也不代理 2026-07-28 的 `input_required` 结果；工具结果里的资源链接 URI 不改写（提示词与资源读取结果中的会改写）；资源 URI 的 `mcpgw://<别名>/` 前缀会让依赖原始 scheme 的客户端行为（如按 `ui://` 识别）失效；上游 OAuth 仅实现客户端凭证授权并需显式配置 `token_url`（**未实现**：按用户的授权码 + PKCE 交互式授权、动态客户端注册 / CIMD、RFC 9728 / RFC 8414 端点发现、`private_key_jwt`），令牌缓存为各副本独立；OAuth 只在本地模拟的令牌端点上测试过，未对真实授权服务器验证；不支持 stdio 上游；`/mcp` 的响应始终是单个 JSON（不开服务端推送流，`GET` 返回 405，不转发进度通知）；不支持 JSON-RPC 批量请求；对 2026-07-28 上游不订阅 `subscriptions/listen`（工具列表靠 TTL 刷新）；网关签发的会话 ID 是自包含的签名令牌，任一副本可校验，但 `DELETE` 只在处理它的副本上吊销；工具描述原样转发（仅限长，可用 `tool_name_to_description` 覆盖）；通过接口添加的上游不走环境变量中的出站代理；对话中的工具循环在 `stream: true` 时先完成循环再把最终结果以流的形式一次性送出；Anthropic 格式的 `/v1/messages` 不支持挂接网关 MCP 工具；控制台“接入示例”中的 Claude Code / Cursor 配置依据其公开文档编写，未用这两个客户端实测。已用官方 Python SDK（2.3.0，客户端与服务端；legacy / auto / 2026-07-28 三种模式，Streamable HTTP 与 SSE 两种上游）与 MCP Inspector CLI 联调，覆盖 tools、prompts、resources 与资源模板；未对其他厂商的远程 MCP 服务验证。
