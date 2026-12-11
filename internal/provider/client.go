@@ -542,6 +542,8 @@ func URL(dep *core.Deployment, endpoint, model string) (string, error) {
 		switch {
 		case azureV1Endpoints[endpoint]:
 			u = azureResourceBase(base) + "/openai/v1" + p
+		case azureClassicEndpoints[endpoint]: // resource-level, with api-version (objects.go)
+			u = azureResourceBase(base) + "/openai" + p
 		case strings.Contains(lower, "/openai/deployments/"):
 			u = base + p // api_base already pins the deployment
 		case model == "":
