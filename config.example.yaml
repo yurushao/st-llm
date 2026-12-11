@@ -97,6 +97,46 @@ model_list:
   #                                                                    chat / 不写 mode 不受限
   #   model_info.supported_endpoints: ["/v1/embeddings"]               显式列表, 需同时设
   #   model_info.enforce_supported_endpoints: true                     才生效 (LiteLLM 语义); 设为 false 则完全不限制
+  # 重排 (POST /v1/rerank、/v2/rerank, Cohere 形态的请求与响应): 网关按厂商方言改写请求并把响应归一化。
+  #   已知方言: cohere、jina_ai、voyage、siliconflow、dashscope (原生 text-rerank 接口)、qianfan、together、zhipu、tei;
+  #   其余 OpenAI 兼容厂商 (xinference、vllm、custom …) 按 Cohere / Jina 形态原样转发。
+  #   计费: 按 token (input_cost_per_mtok) 或按检索次数 (cost_per_1k_search_units; LiteLLM 的 input_cost_per_query 也可)
+  # - model_name: bge-reranker
+  #   params: { model: siliconflow/BAAI/bge-reranker-v2-m3, api_key: os.environ/SILICONFLOW_API_KEY }
+  #   model_info: { mode: rerank, input_cost_per_mtok: 0.5 }
+  # - model_name: gte-rerank
+  #   params: { model: dashscope/gte-rerank-v2, api_key: os.environ/DASHSCOPE_API_KEY }
+  #   model_info: { mode: rerank, input_cost_per_mtok: 0.8 }
+  # - model_name: cohere-rerank
+  #   params: { model: cohere/rerank-v3.5, api_key: os.environ/COHERE_API_KEY }
+  #   model_info: { mode: rerank, cost_per_1k_search_units: 14 }        # 每 1000 次检索的价格 (与 currency 同币种)
+  #
+  # 非 OpenAI 兼容厂商的原生适配 (网关内仍是 OpenAI 流水线, 适配层负责协议转换; 均只在模拟上游上验证, 见 README):
+  # - model_name: command-a                                             # Cohere v2: 对话 / 向量 / 重排
+  #   params: { model: cohere/command-a-03-2025, api_key: os.environ/COHERE_API_KEY }
+  # - model_name: qwen-plus-native                                      # 阿里云百炼原生接口 (兼容模式没有的参数 / 模型)
+  #   params: { model: dashscope_native/qwen-plus, api_key: os.environ/DASHSCOPE_API_KEY }
+  # - model_name: granite                                               # IBM watsonx.ai: api_key 为 IBM Cloud API Key
+  #   params:
+  #     model: watsonx/ibm/granite-3-8b-instruct
+  #     api_base: https://us-south.ml.cloud.ibm.com
+  #     api_key: os.environ/WATSONX_APIKEY
+  #     extra_body: { project_id: "<项目 ID>" }                          # 或 space_id
+  # - model_name: llama-replicate                                       # Replicate: 轮询 prediction; 流式为完成后一次性回放
+  #   params: { model: replicate/meta/meta-llama-3-70b-instruct, api_key: os.environ/REPLICATE_API_TOKEN, timeout: 120s }
+  # - model_name: my-sagemaker-llm                                      # SageMaker InvokeEndpoint (SigV4)
+  #   params:
+  #     model: sagemaker/my-endpoint-name
+  #     aws_region_name: us-east-1
+  #     aws_access_key_id: os.environ/AWS_ACCESS_KEY_ID
+  #     aws_secret_access_key: os.environ/AWS_SECRET_ACCESS_KEY
+  #     # extra_body: { sagemaker_payload: tgi }                        # 默认 messages (OpenAI chat 结构); tgi = inputs / parameters
+  #
+  # Realtime 翻译会话 (/v1/realtime/translations): 按音频时长计费
+  # - model_name: realtime-translate
+  #   params: { model: openai/gpt-realtime-translate, api_key: os.environ/OPENAI_API_KEY }
+  #   model_info: { mode: realtime, audio_input_cost_per_second: 0.004, currency: CNY }   # 或 LiteLLM 的 input_cost_per_second (美元)
+  #
   # Realtime API 部署 (OpenAI / Azure OpenAI), 音频 token 可单独定价 (不写则按文本价):
   # - model_name: gpt-realtime
   #   params: { model: openai/gpt-realtime, api_key: os.environ/OPENAI_API_KEY }
@@ -303,6 +343,8 @@ router:
     gpt-3.5-turbo: deepseek-chat
   # health_check_interval: 5m        # 后台主动探活 (会产生极少量 token 消耗)
   # timeout_status: 504              # 上游超时返回给客户端的状态码: 504 (默认) 或 408 (LiteLLM 的做法); 主流 SDK 对两者都会自动重试
+  # connect_error_status: 502        # 上游不可达 (DNS / 拒绝连接 / TLS 失败, 未收到任何 HTTP 响应) 时返回的状态码:
+  #                                  # 502 (默认) 或 500 (LiteLLM 的做法); 上游自己返回的 5xx 不会被改写
   # retry_after: 0                   # 重试已尝试过的部署前至少等待的秒数 (0 = 仅按指数退避)
   # enable_tag_filtering: false      # 标签路由: 带标签的请求只由标签匹配 (或标记为 default) 的部署服务; 也可只对单个密钥开启 (密钥的 router_settings)
   # tag_filtering_match_any: true    # true: 任一标签相同即匹配; false: 部署必须包含请求的全部标签
@@ -422,6 +464,24 @@ guardrails:
   #   # confidence_threshold: 0.5
   #   # detect_execution_intent: true    # false = 只要出现被拦截语言的代码块就处理
   #
+  # - name: no-internal-docs
+  #   type: custom_code                  # 自定义规则：Python 语法的受限子集，由网关自带的沙箱解释器执行（见 README）
+  #   stage: input                       # input | output | both；每段被检查的文本调用一次（inputs["texts"] 只含这一段）
+  #   default_on: false
+  #   action: block                      # block（默认：按规则的 block() / modify() 执行）| log（只记录，不拦截不改写）
+  #   # custom_code_file: /etc/stllm/rules/no_internal_docs.py   # 仅配置文件可用；与 custom_code 二选一
+  #   # custom_code_timeout: 100ms       # 单次运行时限，默认 100ms，最大 2s；超时 / 出错按拦截处理（log 除外）
+  #   # custom_code_max_steps: 200000    # 单次运行的求值步数上限，默认 200000，最大 5000000
+  #   custom_code: |
+  #     def apply_guardrail(inputs, request_data, input_type):
+  #         meta = request_data.get("metadata") or {}
+  #         for text in inputs["texts"]:
+  #             if regex_match(text, r"(?i)internal[- ]only"):
+  #                 return block("内部资料不得发送给模型", detection_info={"rule": "internal-only"})
+  #             if meta.get("department") == "intern" and word_count(text) > 2000:
+  #                 return block("请求过长")
+  #         return allow()                 # 也可以 flag("原因")（只记录）或 modify(texts=[...])（改写这段文本）
+  #
   # 护栏的选择与豁免（不在配置文件里，而在密钥 / 团队 / 请求上）：
   #   密钥: guardrails: [名称] 或 metadata.guardrails: [名称]          团队: metadata.guardrails: [名称]
   #   请求: "guardrails": ["名称"]（只能增加，不能关闭默认护栏）；"include_guardrail_response": true 返回执行信息
@@ -493,6 +553,43 @@ guardrails:
   #      #   self-harm: 0.3
   #      timeout: 3s
   #      fail_open: false
+  #
+  #  - name: bedrock-guard
+  #    type: bedrock                       # Amazon Bedrock Guardrails（独立的 ApplyGuardrail 接口，SigV4 签名）
+  #    stage: both                         # input 以 source=INPUT 调用，output 以 source=OUTPUT 调用
+  #    action: block                       # block | log（不支持 mask：是否脱敏由 Bedrock 护栏自身的 ANONYMIZE 策略决定）
+  #    default_on: false
+  #    bedrock:
+  #      guardrail_identifier: gr1abc23    # 护栏 ID 或 ARN（LiteLLM 的 guardrailIdentifier）
+  #      guardrail_version: "1"            # DRAFT 或版本号（LiteLLM 的 guardrailVersion）
+  #      aws_region_name: us-east-1        # 缺省取 AWS_REGION / AWS_REGION_NAME / AWS_DEFAULT_REGION
+  #      aws_access_key_id: os.environ/AWS_ACCESS_KEY_ID          # 缺省使用网关进程环境中的 AWS_ACCESS_KEY_ID /
+  #      aws_secret_access_key: os.environ/AWS_SECRET_ACCESS_KEY  # AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN
+  #      # aws_session_token: ...
+  #      # aws_bedrock_runtime_endpoint: https://vpce-xxx.bedrock-runtime.us-east-1.vpce.amazonaws.com
+  #      #   自定义地址必须同时提供上面的凭证：环境中的凭证只会发往 AWS 区域地址或环境变量 AWS_BEDROCK_RUNTIME_ENDPOINT
+  #      timeout: 3s
+  #      fail_open: false
+  #    # 流式输出：整段响应先缓冲、判定后再下发（被拦截时返回 HTTP 400，客户端收不到任何模型输出），首字节时间 = 生成完成时间
+
+# ---- 护栏策略（LiteLLM 的 policies / policy_attachments；也可在运行时通过 /policies 接口或控制台管理）----
+# 策略把护栏打包并可继承；附件决定策略作用于哪些请求。策略只会给请求“增加”护栏，不会关闭默认护栏。
+# 写在这里的策略与附件归配置文件所有：接口中可见（definition_location: config），不能通过接口修改或删除。
+# policies:
+#   baseline:
+#     description: 所有请求的基线
+#     guardrails: { add: [pii-mask] }
+#   finance:
+#     inherit: baseline                  # 在父策略解析出的护栏之上添加 / 移除
+#     guardrails: { add: [no-internal-docs], remove: [] }   # remove 只能去掉同一继承链上父策略添加的护栏
+#     condition: { model: "gpt-4.*" }    # 可选：模型名或 RE2 正则（须匹配完整名称），也可写列表；不匹配时本策略自己的
+#                                        # add / remove 不生效，但无条件的父策略仍然生效
+# policy_attachments:
+#   - { policy: baseline, scope: "*" }                 # 全部请求
+#   - { policy: finance, teams: ["finance-*"] }        # 团队别名或 ID；keys（密钥别名）、models、tags 同理，* 为通配
+#   - { policy: finance, keys: ["fin-app"], models: ["gpt-4*"], priority: 10 }   # 写了的维度必须全部匹配
+#   # - { policy: fallback, scope: "*", default: true }  # default: 仅在没有其他附件匹配该请求时生效
+#   # 标签（tags）由调用方在请求中自行填写：只按标签限定的附件相当于调用方自愿启用，不能当作强制控制
 
 alerting:
   budget_thresholds: [0.8, 1.0]
@@ -563,6 +660,27 @@ logging:
   #    # compress: false                     # 默认 gzip 压缩请求体
   #    # ca_file: /etc/ssl/es-ca.pem
   #    # skip_tls_verify: true
+  #
+  #  # Kafka (标准库实现的生产者: Metadata / Produce, RecordBatch v2 + CRC32C, 分区 leader 路由与重试)。
+  #  # 每条调用日志一条 JSON 消息, key 为请求 ID。至少一次投递 (无幂等生产者): broker 重启 / leader 切换 /
+  #  # 超时后重发的批次可能重复, 消费端按 key (request_id) 去重。集群不可达期间记录留在内存缓冲中并持续重试,
+  #  # 缓冲满后丢弃新记录并计数; 正常停机时最多等待 20 秒冲刷。详见 README “Kafka 回调”
+  #  - type: kafka
+  #    brokers: ["kafka-1.internal:9092", "kafka-2.internal:9092"]   # bootstrap 列表 (host:port)
+  #    topic: stllm-logs                     # 需已存在 (或 broker 开启了自动建主题)
+  #    # acks: all                           # all (默认, 等待全部 ISR) | "1" (仅 leader)
+  #    # partitioner: hash                   # hash (默认: 按请求 ID, 与 Java 客户端相同的 murmur2) | round_robin
+  #    # compress: true                      # 默认 gzip 压缩批次; false = 不压缩 (不支持 snappy / lz4 / zstd)
+  #    # sasl_mechanism: SCRAM-SHA-512       # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512 (只填 username / password 时为 PLAIN)
+  #    # username: os.environ/KAFKA_USER
+  #    # password: os.environ/KAFKA_PASSWORD
+  #    # tls: true                           # TLS; SASL/PLAIN 不带 TLS 时口令明文传输 (启动日志会警告)
+  #    # ca_file: /etc/ssl/kafka-ca.pem      # 私有 CA; tls_cert_file / tls_key_file: 客户端证书 (mTLS)
+  #    # client_id: stllm
+  #    # timeout: 10s                        # 连接 / 单次请求超时 (同时作为 broker 端的 produce 超时)
+  #    # flush_interval: 50ms                # 攒批等待 (linger)
+  #    # batch_size: 512                     # 单分区批次的目标大小, 单位 KiB (未压缩)
+  #    # max_buffer_mb: 64                   # 内存缓冲上限
   #
   #  # Langfuse（经其 OTLP 入口 /api/public/otel/v1/traces，protobuf）。每个请求一条 generation；与上面的 langfuse
   #  # （旧版 ingestion 接口）二选一。未对真实 Langfuse 验证, 见 README
