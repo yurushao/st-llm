@@ -128,7 +128,7 @@ type IdentityStore interface {
 // ObjectRecord is the ownership record of one upstream object (uploaded file or batch) created through the
 // gateway. Object holds the last upstream representation seen (JSON).
 type ObjectRecord struct {
-	Kind  string // "file" | "batch"
+	Kind  string // "file" | "batch" | "video" | "vector_store" | "ft_job" | "assistant" | "thread" | "run" | "container"
 	ID    string // upstream object id
 	Owner string // tenant scope: "team:<id>" | "key:<hash>" | "user:<id>" | "master"
 
@@ -141,6 +141,9 @@ type ObjectRecord struct {
 	CreatedAt int64 // unix seconds, as reported to clients
 	Object    []byte
 	Billed    bool
+	// Meta is gateway-side metadata (JSON; see ObjectMetaStore). Written on insert, afterwards only through
+	// SetObjectMeta: PutObject never overwrites it.
+	Meta []byte
 }
 
 // ObjectStore persists ObjectRecords in the database, so every replica sees the same ownership index.
@@ -155,6 +158,12 @@ type ObjectStore interface {
 	// MarkObjectBilled atomically sets Billed and reports whether this call flipped it (compare-and-set):
 	// of any number of concurrent callers on any replica exactly one gets true.
 	MarkObjectBilled(ctx context.Context, kind, id string) (bool, error)
+}
+
+// ObjectMetaStore is implemented by stores that keep gateway-side metadata next to an ObjectRecord.
+type ObjectMetaStore interface {
+	// SetObjectMeta replaces the Meta of an existing object; a missing object is not an error.
+	SetObjectMeta(ctx context.Context, kind, id string, meta []byte) error
 }
 
 // Daily rollup bucket kinds.

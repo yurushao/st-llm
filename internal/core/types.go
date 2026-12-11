@@ -64,7 +64,16 @@ type Pricing struct {
 	AudioInputPerSecond  float64 `json:"audio_input_cost_per_second,omitempty" yaml:"audio_input_cost_per_second"`
 	AudioOutputPerSecond float64 `json:"audio_output_cost_per_second,omitempty" yaml:"audio_output_cost_per_second"`
 	Per1KSearchUnits     float64 `json:"cost_per_1k_search_units,omitempty" yaml:"cost_per_1k_search_units"`
-	Currency             string  `json:"currency" yaml:"currency"`
+	// Prices of asynchronous / page-counted work (all additive, 0 = not priced): video generation per second of
+	// generated video (VideoPerSecondBySize overrides the rate for a size such as "1280x720" or a resolution
+	// class such as "720p"; VideoPerVideo is a flat price per completed video), OCR per processed page, and
+	// fine-tuning per one million trained tokens.
+	VideoPerSecond       float64            `json:"video_cost_per_second,omitempty" yaml:"video_cost_per_second"`
+	VideoPerSecondBySize map[string]float64 `json:"video_cost_per_second_by_size,omitempty" yaml:"video_cost_per_second_by_size"`
+	VideoPerVideo        float64            `json:"video_cost_per_video,omitempty" yaml:"video_cost_per_video"`
+	OCRPerPage           float64            `json:"ocr_cost_per_page,omitempty" yaml:"ocr_cost_per_page"`
+	TrainingPerMTok      float64            `json:"training_cost_per_mtok,omitempty" yaml:"training_cost_per_mtok"`
+	Currency             string             `json:"currency" yaml:"currency"`
 }
 
 // Deployment is one concrete upstream endpoint+credential serving a public model group.
