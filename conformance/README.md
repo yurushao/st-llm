@@ -558,3 +558,31 @@ Still not run, with the reason for each:
 - No `tests/e2e` case calls the assistants / threads, fine-tuning, search, evals or `/utils/transform_request`
   routes, and none drives a video job beyond the guardrail block; these are covered by stllm's own e2e tests only
   (`internal/server/*_e2e_test.go`) and, for videos, by one real job on TokenJet (see README.md).
+
+## Gateway-managed vector stores, RAG, evals, skills (2026-12-10 PST / 2026-12-11 UTC)
+
+stllm gained gateway-managed vector stores on self-hosted backends (OpenSearch / Elasticsearch, Milvus, pgvector),
+retrieval in chat / responses (`vector_store_ids`, `file_search`), `/v1/rag/ingest`, `/v1/rag/query`,
+`/vector_store/*`, `/v1/evals` and `/v1/skills`. `tests/e2e` was searched for cases touching these routes
+(`grep -rlE "vector_store|/rag/|file_search|/evals|/skills|/indexes"` over `tests/e2e`): the only module is
+`llm_translation/test_vector_stores_e2e.py`, already selected. There is no `tests/e2e` case for RAG, `file_search`
+retrieval, evals, skills or `/v1/indexes` (LiteLLM covers those only in `tests/integration`, which is not run here —
+see "Not attempted"), so no new case could be selected and no `CONF_*` container mode was added: the vector database
+backends are verified by stllm's own suites against real containers instead (README.md, "对真实服务的验证情况").
+
+Subset run on private ports (`CONF_PORT=14600 CONF_MOCK_PORT=14610 CONF_PHASES=main`), regression check of the modules
+whose routes changed: the vector store routes now dispatch managed ids, `/v1/responses` and `/v1/chat/completions`
+gained the retrieval hook, `/v1/messages` and the pass-through gained the `container.skills` check.
+
+| Module | Cases run | Result |
+|---|---:|---|
+| `llm_translation/test_vector_stores_e2e.py` | 5 | 3 passed, 2 skipped upstream ("stage red") — unchanged |
+| `llm_translation/test_responses_e2e.py` | 6 | 5 passed, 1 skipped upstream — unchanged |
+| `llm_translation/test_messages_e2e.py` | 4 | 2 passed, 2 skipped upstream |
+| `llm_translation/test_containers_e2e.py` | 1 | 1 passed |
+| `llm_translation/test_files_batches_contract_e2e.py` | 3 | 3 passed |
+| `guardrails/test_tool_permission_guardrail_e2e.py` | 6 | 6 passed |
+| `guardrails/test_block_code_execution_guardrail_e2e.py` | 1 | 1 passed |
+
+Subset result: **21 passed, 0 failed, 5 skipped upstream**. The global numbers earlier in this document were not
+re-measured. The two "stage red" vector store cases stay skipped by upstream's own marker (they cannot be selected).

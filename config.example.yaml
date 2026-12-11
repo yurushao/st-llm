@@ -656,6 +656,43 @@ alerting:
   #  - { type: dingtalk, url: os.environ/DINGTALK_WEBHOOK, secret: os.environ/DINGTALK_SECRET }
   #  - { type: wecom,    url: os.environ/WECOM_WEBHOOK }
 
+# 网关托管的向量库 (自建向量数据库; /v1/vector_stores 带 backend 创建, /v1/rag/ingest, /v1/rag/query,
+# 对话中的 file_search / vector_store_ids 检索)。后端也可以由管理员在控制台"向量库"页或 /vector_store/backends 注册
+# (接口注册的地址受 SSRF 策略约束, 密码 / API Key 加密保存且不会被任何接口返回)。
+# 同一后端上的所有向量库共享一个索引, 每一块都带租户范围与向量库 ID, 每次检索 / 删除都按这两个字段过滤。
+# vector_stores:
+#   backends:
+#     - name: kb-opensearch
+#       type: opensearch                    # opensearch | elasticsearch | milvus | pgvector
+#       api_base: http://10.0.0.5:9200
+#       username: stllm
+#       password: os.environ/OPENSEARCH_PASSWORD
+#       index: stllm_kb                     # 不存在时由网关创建 (Lucene HNSW, cosinesimil)
+#       dimensions: 1024                    # 须与 embedding_model 的输出维度一致
+#       embedding_model: bge-m3             # 网关中 mode: embedding 的模型; 调用方须有其权限, 向量调用计入调用方
+#     - name: kb-milvus
+#       type: milvus                        # REST API v2 (http://host:19530)
+#       api_base: http://10.0.0.6:19530
+#       api_key: os.environ/MILVUS_TOKEN    # "user:password" 或 Zilliz Cloud API Key
+#       index: stllm_kb
+#       dimensions: 1024
+#       embedding_model: bge-m3
+#     - name: kb-pg
+#       type: pgvector                      # 直连 PostgreSQL (需要 vector 扩展; 表不存在时由网关创建)
+#       api_base: postgres://stllm@10.0.0.7:5432/kb?sslmode=require   # 地址里不写密码, 只接受 sslmode 参数
+#       password: os.environ/PGVECTOR_PASSWORD
+#       index: stllm_kb                     # 表名 (不能含 '-')
+#       dimensions: 1024
+#       embedding_model: bge-m3
+#   max_file_mb: 20                         # 单个导入文件的文本上限 (仅 UTF-8 文本)
+#   max_chunks_per_file: 4000
+#   embedding_batch_size: 64                # 导入时每次向量调用的块数
+#   max_stores_per_owner: 200
+#   max_files_per_store: 10000
+#   rag_max_results: 8                      # 对话检索时每个向量库默认取回的块数 (工具的 max_num_results 可覆盖, 至多 50)
+#   rag_max_context_tokens: 4000            # 一次请求注入的检索内容上限 (按网关的 token 估算)
+#   rag_on_blocked_chunk: drop              # 检索到的块被护栏拦截时: drop 丢弃该块 | block 拒绝整个请求
+
 logging:
   level: info
   format: json
