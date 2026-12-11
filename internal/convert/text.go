@@ -224,6 +224,10 @@ const (
 	tokensPerPDFMin  = 1500 // floor for an inline PDF document
 )
 
+// IsCJK is isCJK for other packages (the chunker of gateway-managed vector stores counts tokens with the same
+// rule as EstimateTokens).
+func IsCJK(r rune) bool { return isCJK(r) }
+
 // isCJK reports whether r is a CJK ideograph, kana, hangul or full-width form — scripts where tokenizers
 // produce roughly one token per character.
 func isCJK(r rune) bool {

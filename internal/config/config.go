@@ -72,6 +72,8 @@ type Config struct {
 	AutoRouters []*autoroute.Spec  `yaml:"-"`            // model_list entries whose model is "auto_router/..." (see autoroute.go)
 	OTel        OTel               `yaml:"otel"`         // OpenTelemetry OTLP/HTTP export (see otel.go)
 	Realtime    Realtime           `yaml:"realtime"`     // OpenAI Realtime API surface (see dataplane.go)
+	// VectorStores: gateway-managed vector stores on self-hosted vector databases (see vectorstores.go).
+	VectorStores VectorStores `yaml:"vector_stores"`
 	// Secrets resolves secret manager references (secret_managers:, see secrets.go); nil when none is declared.
 	// SecretsVersion is its version when this config was resolved (a later change triggers a reload).
 	Secrets        *secretmgr.Registry `yaml:"-"`
@@ -501,6 +503,7 @@ func Parse(raw []byte) (*Config, error) {
 	cfg.Router.Keys = sectionKeys(&root, "router")
 	cfg.applyDefaults()
 	cfg.applyMCPDefaults()
+	cfg.applyVectorStoreDefaults()
 	if err := cfg.build(); err != nil {
 		return nil, err
 	}
@@ -508,6 +511,9 @@ func Parse(raw []byte) (*Config, error) {
 		return nil, fmt.Errorf("server.require_https 需要 server.trusted_proxies (其 X-Forwarded-Proto 可信的反向代理 / 隧道地址) 或 server.tls_cert_file: 否则网关无从得知客户端使用的协议")
 	}
 	if err := cfg.validateMCP(); err != nil {
+		return nil, err
+	}
+	if err := cfg.validateVectorStores(); err != nil {
 		return nil, err
 	}
 	return cfg, cfg.validate()

@@ -14,6 +14,8 @@ const (
 	EndpointSearch          = "search"           // POST /search (Perplexity Search shape, what LiteLLM's /v1/search returns)
 	EndpointImageVariations = "image_variations" // POST /images/variations (multipart)
 	EndpointTranslation     = "translations"     // POST /audio/translations (multipart)
+	EndpointEvals           = "evals"            // /evals (CRUD, runs, output items; OpenAI Evals API)
+	EndpointSkills          = "skills"           // /skills (Anthropic Skills API: CRUD, versions)
 )
 
 // Deployment modes that serve only their own endpoint family (LiteLLM's names).
