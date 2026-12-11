@@ -17,10 +17,10 @@ const (
 // providerMatrixMarkdown renders the provider table of README.md from the presets and the adapter registry.
 func providerMatrixMarkdown() string {
 	evidence := map[string]string{
-		"docs":          "官方文档（直接抓取，含该地址）",
-		"docs-rendered": "官方文档（渲染后的页面）",
-		"unverified":    "**未核实**",
-		"":              "—（无默认地址）",
+		preset.EvidenceProbed:     "`probed` 探测通过",
+		preset.EvidenceDocs:       "`docs` 仅官方文档",
+		preset.EvidenceUnverified: "`unverified` **未核实**",
+		preset.EvidenceNone:       "—（无默认地址）",
 	}
 	region := map[string]string{"cn": "境内", "global": "境外", "private": "私有"}
 	var b strings.Builder

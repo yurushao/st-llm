@@ -47,6 +47,9 @@ type ownedObject struct {
 	Created int64           `json:"created"`
 	Object  json.RawMessage `json:"object,omitempty"` // last upstream representation seen
 	Billed  bool            `json:"billed,omitempty"` // batches: token spend reconciled
+	// Meta is what the gateway itself knows about the object (objMeta as JSON; see objects.go). Stored when the
+	// object is first Put; afterwards only SetMeta changes it.
+	Meta json.RawMessage `json:"meta,omitempty"`
 }
 
 // objectStore persists ownedObjects. Implementations must be safe for concurrent use and durable: Put, Delete and
@@ -64,6 +67,8 @@ type objectStore interface {
 	// MarkBilled sets Billed and reports whether this call was the one that flipped it (compare-and-set, atomic
 	// across replicas).
 	MarkBilled(kind, id string) (bool, error)
+	// SetMeta replaces the gateway-side metadata of an existing object.
+	SetMeta(kind, id string, meta []byte) error
 	Close() error
 }
 
@@ -90,7 +95,7 @@ func toRecord(o *ownedObject) *core.ObjectRecord {
 	return &core.ObjectRecord{
 		Kind: o.Kind, ID: o.ID, Owner: o.Owner, KeyHash: o.KeyHash, KeyAlias: o.KeyAlias, TeamID: o.TeamID, UserID: o.UserID,
 		DeploymentID: o.DepID, ModelGroup: o.Group, Model: o.Model, Provider: o.Provider, APIBase: o.APIBase,
-		Purpose: o.Purpose, Checked: o.Checked, CreatedAt: o.Created, Object: o.Object, Billed: o.Billed,
+		Purpose: o.Purpose, Checked: o.Checked, CreatedAt: o.Created, Object: o.Object, Billed: o.Billed, Meta: o.Meta,
 	}
 }
 
@@ -98,7 +103,7 @@ func fromRecord(r *core.ObjectRecord) *ownedObject {
 	return &ownedObject{
 		Kind: r.Kind, ID: r.ID, Owner: r.Owner, KeyHash: r.KeyHash, KeyAlias: r.KeyAlias, TeamID: r.TeamID, UserID: r.UserID,
 		DepID: r.DeploymentID, Group: r.ModelGroup, Model: r.Model, Provider: r.Provider, APIBase: r.APIBase,
-		Purpose: r.Purpose, Checked: r.Checked, Created: r.CreatedAt, Object: r.Object, Billed: r.Billed,
+		Purpose: r.Purpose, Checked: r.Checked, Created: r.CreatedAt, Object: r.Object, Billed: r.Billed, Meta: r.Meta,
 	}
 }
 
@@ -149,6 +154,16 @@ func (s *dbObjectStore) MarkBilled(kind, id string) (bool, error) {
 	ctx, cancel := objCtx()
 	defer cancel()
 	return s.db.MarkObjectBilled(ctx, kind, id)
+}
+
+func (s *dbObjectStore) SetMeta(kind, id string, meta []byte) error {
+	ms, ok := s.db.(core.ObjectMetaStore)
+	if !ok {
+		return errors.New("object store: metadata is not supported by this backend")
+	}
+	ctx, cancel := objCtx()
+	defer cancel()
+	return ms.SetObjectMeta(ctx, kind, id, meta)
 }
 
 // Close is a no-op: the database handle belongs to the App.

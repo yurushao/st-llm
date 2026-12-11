@@ -39,6 +39,10 @@ type Server struct {
 
 	rtOnce sync.Once
 	rt     *realtimeFake // Realtime API fake (realtime.go)
+
+	objOnce    sync.Once
+	objects    *objects               // videos, vector stores, fine-tuning, assistants ... (objects.go)
+	objHeaders map[string]http.Header // last request headers per object path (objects.go)
 }
 
 // New builds a mock. MOCKLLM_MIN_LATENCY (a Go duration such as "5ms") sets a floor on response latency.
@@ -123,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	both("/audio/transcriptions", s.transcribe)
 	both("/moderations", s.moderations) // keyword stand-in for OpenAI Moderations (guardrail_fakes.go)
 	s.registerResources(mux)
+	s.registerObjects(mux)  // videos, vector stores, fine-tuning, assistants, containers, ocr, search ... (objects.go)
 	s.registerCloud(mux)    // Gemini / Vertex AI / Bedrock fakes (cloud_*.go)
 	s.registerRealtime(mux) // OpenAI Realtime API fake: WebSocket + client_secrets / calls (realtime.go)
 	s.registerVendors(mux)  // non-OpenAI-compatible provider APIs under their own prefixes (vendors.go)

@@ -597,6 +597,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /openai/deployments/{deployment}/chat/completions", a.handleChat(core.FormatOpenAI))
 	mux.HandleFunc("POST /openai/deployments/{deployment}/embeddings", a.handleGeneric(core.EndpointEmbeddings))
 	a.registerExtensions(mux)   // /responses, /files, /batches
+	a.registerObjectAPIs(mux)   // /videos, /vector_stores, /fine_tuning, /assistants, /threads, /containers, /moderations ... (objects_routes.go)
 	a.registerPassthrough(mux)  // vendor pass-through: /gemini, /vertex_ai, /bedrock, /anthropic, /openai, /azure (passthrough.go)
 	a.registerGoogleNative(mux) // Gemini API shape at the root: /v1beta/models/{model}:generateContent ... (google_native.go)
 	a.registerRealtime(mux)     // OpenAI Realtime API: /v1/realtime (WebSocket), client_secrets, calls (realtime.go)

@@ -24,6 +24,9 @@ type extensions struct {
 	// gateway database so every replica shares it.
 	objects objectStore
 	dataDir string
+	// jobs tracks the unfinished asynchronous objects (videos, fine-tuning jobs, runs) the gateway polls
+	// itself; see objjobs.go.
+	jobs objectJobs
 }
 
 const (
@@ -55,6 +58,7 @@ func (a *App) initExtensions(cfg *config.Config) error {
 		return fmt.Errorf("打开文件/批任务归属索引失败: %w", err)
 	}
 	x.objects = objs
+	a.startObjectJobs(cfg)
 	return nil
 }
 

@@ -212,6 +212,14 @@ func (a *App) handleResponses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Upstream objects the request references (vector stores of a file_search tool, files, containers) must be
+	// the caller's own and live on one deployment, which then serves the request; see endpoints_more.go.
+	if refPin, ok := st.responseRefs(pin); !ok {
+		return
+	} else if refPin != "" {
+		pin = refPin
+	}
+
 	if !st.applyInputGuardrails(func(fn func(string) string) {
 		if nb, n := convert.MapResponsesInputTexts(st.body, st.fromRole(fn)); n > 0 {
 			st.body = nb
