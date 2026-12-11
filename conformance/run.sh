@@ -6,6 +6,21 @@
 #      CONF_RESULTS (output dir), CONF_TEST_TIMEOUT (per-test seconds), CONF_KEEP_TMP=1 (keep temp dir with DB + logs)
 #      CONF_REDIS=1 (opt-in Redis mode, see below), CONF_REDIS_PORT (default: a free port), CONF_REDIS_SERVER (binary),
 #      CONF_RATE_LIMIT_ALGORITHM (sliding|fixed: written into the run's config copy; default: whatever config.yaml says)
+#      CONF_PHASES (space separated, default "main fixed-window"; see "Phases" below)
+#
+# Phases. A run has up to two phases, each with its own gateway process, its own database and its own report:
+#   main          the selected suites against the stack described by config.yaml (sliding-window rate limiter,
+#                 E2E_POLL_TIMEOUT lowered to 30 s for speed). This is the phase every number in README.md's suite
+#                 table refers to; results/junit.xml and the first section of results/summary.md.
+#   fixed-window  ONE case, quota_management/ratelimit/test_rate_limit_e2e.py::…::test_rpm_limit_resets_after_window,
+#                 against a second gateway started from the same config copy with rate_limit.algorithm: fixed
+#                 (LiteLLM's window semantics, an stllm option) and with the upstream harness's own default
+#                 E2E_POLL_TIMEOUT (120 s; the case polls for a 60 s window to reopen, which a 30 s timeout cannot
+#                 observe on any proxy). results/junit-fixed-window.xml and a separate, labelled section of
+#                 results/summary.md. It takes about 65 s. The case ALSO stays in the main phase, where it fails:
+#                 the two results are reported side by side and never merged. Skipped (and said so) when CONF_ONLY
+#                 narrows the run to paths that do not contain the case. Extra pytest args (after --) apply to
+#                 the main phase only.
 #
 # Redis mode (CONF_REDIS=1): starts a throw-away redis-server on 127.0.0.1 (no persistence, data dir inside the
 # run's temp dir), points the gateway's rate limiter and response cache at it (general.redis_url,
@@ -26,6 +41,17 @@ VENV="$HERE/.venv"
 
 REDIS_MODE="${CONF_REDIS:-0}"
 RL_ALGORITHM="${CONF_RATE_LIMIT_ALGORITHM:-}"
+PHASES="${CONF_PHASES:-main fixed-window}"
+PHASE_MAIN=0; PHASE_FIXED=0
+for ph in $PHASES; do
+  case "$ph" in
+    main) PHASE_MAIN=1 ;;
+    fixed-window) PHASE_FIXED=1 ;;
+    *) echo "conformance: CONF_PHASES knows 'main' and 'fixed-window' (got '$ph')" >&2; exit 2 ;;
+  esac
+done
+[[ "$PHASE_MAIN" == 1 || "$PHASE_FIXED" == 1 ]] || { echo "conformance: CONF_PHASES selects no phase" >&2; exit 2; }
+FIXED_CASE="quota_management/ratelimit/test_rate_limit_e2e.py::TestKeyRateLimits::test_rpm_limit_resets_after_window"
 
 EXTRA=()
 if [[ "${1:-}" == "--" ]]; then shift; EXTRA=("$@"); fi
@@ -96,6 +122,13 @@ PROVIDER_ENV=(
   OPENAI_API_KEY=mock-openai-key OPENAI_API_BASE="$CONF_MOCK_URL/v1"
   ANTHROPIC_API_KEY=mock-anthropic-key ANTHROPIC_API_BASE="$CONF_MOCK_URL"
   GEMINI_API_KEY=mock-gemini-key GEMINI_API_BASE="$CONF_MOCK_URL/v1"
+  # Bedrock guardrails (guardrails/test_bedrock_guardrail_e2e.py, test_streaming_guardrail_e2e.py): the gateway signs
+  # ApplyGuardrail with these credentials and sends it to the mock's fake of that API, which verifies the SigV4
+  # signature (the secret is the one the fake derives for this access key id) and blocks the words the cases use.
+  # The two BEDROCK_GUARDRAIL_* variables are read by the cases themselves.
+  AWS_ACCESS_KEY_ID=AKIAMOCKCONFORMANCE AWS_SECRET_ACCESS_KEY="mock-secret/AKIAMOCKCONFORMANCE/wJalrXUtnFEMI"
+  AWS_REGION=us-east-1 AWS_BEDROCK_RUNTIME_ENDPOINT="$CONF_MOCK_URL"
+  BEDROCK_GUARDRAIL_IDENTIFIER=mockguardrail1 BEDROCK_GUARDRAIL_VERSION=1
 )
 
 echo "== start mock upstream :$MOCK_PORT and stllm :$PORT (tmp $TMP)"
@@ -158,14 +191,50 @@ if [[ -n "$RL_ALGORITHM" ]]; then
   [[ "$(grep -c "^  algorithm: $RL_ALGORITHM\$" "$TMP/config.yaml")" == 1 ]] \
     || die "could not set rate_limit.algorithm in the config copy (config.yaml layout changed?)"
 fi
-env "${PROVIDER_ENV[@]}" "$REPO/bin/stllm" --config "$TMP/config.yaml" >"$TMP/stllm.log" 2>&1 &
-GW_PID=$!
-for i in $(seq 1 100); do
-  if curl -fsS "http://127.0.0.1:$PORT/health/readiness" >/dev/null 2>&1; then break; fi
-  kill -0 "$GW_PID" 2>/dev/null || { cat "$TMP/stllm.log" >&2; die "stllm exited during startup"; }
-  sleep 0.1
-  [[ $i == 100 ]] && die "stllm did not become ready"
-done
+# start_gateway <config> <log> [<data dir exported as CONF_TMP>]: starts stllm and waits until it is ready.
+start_gateway() {
+  local cfg="$1" log="$2" data="${3:-$TMP}"
+  CONF_TMP="$data" env "${PROVIDER_ENV[@]}" "$REPO/bin/stllm" --config "$cfg" >"$log" 2>&1 &
+  GW_PID=$!
+  for i in $(seq 1 100); do
+    if curl -fsS "http://127.0.0.1:$PORT/health/readiness" >/dev/null 2>&1; then return 0; fi
+    kill -0 "$GW_PID" 2>/dev/null || { cat "$log" >&2; GW_PID=""; die "stllm exited during startup"; }
+    sleep 0.1
+  done
+  die "stllm did not become ready"
+}
+# stop_gateway: stops the gateway this script started (graceful: SIGTERM, then waits for the process).
+stop_gateway() {
+  [[ -n "$GW_PID" ]] || return 0
+  kill "$GW_PID" 2>/dev/null || true
+  wait "$GW_PID" 2>/dev/null || true
+  GW_PID=""
+  for i in $(seq 1 50); do port_busy "$PORT" || return 0; sleep 0.1; done
+  die "port $PORT did not become free after the gateway stopped"
+}
+# run_pytest <junit file> <E2E_POLL_TIMEOUT, "" = the upstream harness default> <pytest args...>
+run_pytest() {
+  local junit="$1" poll="$2"; shift 2
+  local poll_env=()
+  if [[ -n "$poll" ]]; then poll_env=(E2E_POLL_TIMEOUT="$poll"); fi
+  (
+    cd "$LITELLM_SRC/tests/e2e"
+    # Redis variables of the caller's shell never leak in: the tests see the run's own Redis or none.
+    env -u DATABASE_URL -u REDIS_HOST -u REDIS_PORT -u REDIS_URL -u REDIS_PASSWORD -u REDIS_SSL -u REDIS_CLUSTER \
+      -u E2E_POLL_TIMEOUT \
+      ${REDIS_ENV[@]+"${REDIS_ENV[@]}"} \
+      PYTHONDONTWRITEBYTECODE=1 \
+      LITELLM_PROXY_URL="http://127.0.0.1:$PORT" LITELLM_MASTER_KEY="$CONF_MASTER_KEY" \
+      "${PROVIDER_ENV[@]}" \
+      E2E_FIXTURE_MODE=live E2E_PROPAGATION_TIMEOUT="${E2E_PROPAGATION_TIMEOUT:-0}" \
+      ${poll_env[@]+"${poll_env[@]}"} E2E_POLL_INTERVAL="${E2E_POLL_INTERVAL:-0.5}" \
+      E2E_REQUEST_TIMEOUT="${E2E_REQUEST_TIMEOUT:-20}" \
+      "$VENV/bin/python" -m pytest "$@" \
+        -p no:cacheprovider --reruns 0 --timeout "${CONF_TEST_TIMEOUT:-180}" -q -o junit_family=xunit1 \
+        --junitxml "$junit"
+  )
+}
+MAIN_POLL_TIMEOUT="${E2E_POLL_TIMEOUT:-30}"
 
 # Selection: suites (paths relative to tests/e2e) and per-case deselections with reasons.
 SELECT=(); while IFS= read -r line; do
@@ -190,29 +259,20 @@ DESELECT=(); while IFS= read -r line; do
   [[ -n "$node" ]] && DESELECT+=(--deselect "$node")
 done <"$EFFECTIVE"
 
-mkdir -p "$RESULTS"; rm -f "$RESULTS/junit.xml"
+mkdir -p "$RESULTS"; rm -f "$RESULTS/junit.xml" "$RESULTS/junit-fixed-window.xml" "$RESULTS/summary.md"
 MODE_LABEL="default (memory backends, no Redis)"
 [[ "$REDIS_MODE" == 1 ]] && MODE_LABEL="CONF_REDIS=1 (rate limiter and response cache on Redis)"
+BASE_LABEL="$MODE_LABEL"
 [[ -n "$RL_ALGORITHM" ]] && MODE_LABEL="$MODE_LABEL, rate_limit.algorithm=$RL_ALGORITHM"
-echo "== pytest (${#SELECT[@]} selected paths, $(( ${#DESELECT[@]} / 2 )) deselected cases; mode: $MODE_LABEL)"
-set +e
-(
-  cd "$LITELLM_SRC/tests/e2e"
-  # Redis variables of the caller's shell never leak in: the tests see the run's own Redis or none.
-  env -u DATABASE_URL -u REDIS_HOST -u REDIS_PORT -u REDIS_URL -u REDIS_PASSWORD -u REDIS_SSL -u REDIS_CLUSTER \
-    ${REDIS_ENV[@]+"${REDIS_ENV[@]}"} \
-    PYTHONDONTWRITEBYTECODE=1 \
-    LITELLM_PROXY_URL="http://127.0.0.1:$PORT" LITELLM_MASTER_KEY="$CONF_MASTER_KEY" \
-    "${PROVIDER_ENV[@]}" \
-    E2E_FIXTURE_MODE=live E2E_PROPAGATION_TIMEOUT="${E2E_PROPAGATION_TIMEOUT:-0}" \
-    E2E_POLL_TIMEOUT="${E2E_POLL_TIMEOUT:-30}" E2E_POLL_INTERVAL="${E2E_POLL_INTERVAL:-0.5}" \
-    E2E_REQUEST_TIMEOUT="${E2E_REQUEST_TIMEOUT:-20}" \
-    "$VENV/bin/python" -m pytest "${SELECT[@]}" ${DESELECT[@]+"${DESELECT[@]}"} \
-      -p no:cacheprovider --reruns 0 --timeout "${CONF_TEST_TIMEOUT:-180}" -q -o junit_family=xunit1 \
-      --junitxml "$RESULTS/junit.xml" ${EXTRA[@]+"${EXTRA[@]}"}
-)
-RC=$?
-set -e
+RC=0
+if [[ "$PHASE_MAIN" == 1 ]]; then
+  start_gateway "$TMP/config.yaml" "$TMP/stllm.log"
+  echo "== phase main: pytest (${#SELECT[@]} selected paths, $(( ${#DESELECT[@]} / 2 )) deselected cases; mode: $MODE_LABEL)"
+  set +e
+  run_pytest "$RESULTS/junit.xml" "$MAIN_POLL_TIMEOUT" "${SELECT[@]}" ${DESELECT[@]+"${DESELECT[@]}"} ${EXTRA[@]+"${EXTRA[@]}"}
+  RC=$?
+  set -e
+fi
 # Evidence that the gateway really ran on this Redis (and was not silently on its fail-open memory fallback): the
 # commands redis-server served, read before it is stopped. EVALSHA/EVAL are the rate limiter, GET/SET the cache.
 REDIS_NOTE=""
@@ -239,10 +299,57 @@ except OSError as exc:
 PY
 )"
 fi
-echo "== summary"
-[[ -f "$RESULTS/junit.xml" ]] || die "pytest produced no JUnit report (rc=$RC)"
-{
-  "$VENV/bin/python" "$HERE/summarize.py" "$RESULTS/junit.xml" "$EFFECTIVE" "$MODE_LABEL"
-  [[ -z "$REDIS_NOTE" ]] || printf '\n%s\n' "$REDIS_NOTE"
-} | tee "$RESULTS/summary.md"
-exit $RC
+if [[ "$PHASE_MAIN" == 1 ]]; then
+  echo "== summary (phase main)"
+  [[ -f "$RESULTS/junit.xml" ]] || die "pytest produced no JUnit report (rc=$RC)"
+  {
+    echo "## Phase main"
+    echo
+    "$VENV/bin/python" "$HERE/summarize.py" "$RESULTS/junit.xml" "$EFFECTIVE" "$MODE_LABEL, E2E_POLL_TIMEOUT=$MAIN_POLL_TIMEOUT"
+    [[ -z "$REDIS_NOTE" ]] || printf '\n%s\n' "$REDIS_NOTE"
+  } | tee "$RESULTS/summary.md"
+fi
+
+# ---- phase fixed-window: one case, a second gateway in fixed-window mode, the upstream default poll timeout ----
+RC2=0
+if [[ "$PHASE_FIXED" == 1 ]]; then
+  in_scope=0
+  for sel in "${SELECT[@]}"; do
+    sel="${sel%/}"
+    if [[ "$FIXED_CASE" == "$sel" || "$FIXED_CASE" == "$sel"/* || "$FIXED_CASE" == "$sel"::* ]]; then in_scope=1; fi
+  done
+  if [[ "$in_scope" == 0 ]]; then
+    echo "== phase fixed-window: skipped (the selected paths do not contain $FIXED_CASE)"
+    printf '\n## Phase fixed-window\n\nNot run: the selected paths do not contain `%s`.\n' "$FIXED_CASE" >>"$RESULTS/summary.md"
+  else
+    stop_gateway
+    mkdir -p "$TMP/fixed-window"
+    awk '
+      /^[^[:space:]#]/ { section = $1 }
+      section == "rate_limit:" && /^  algorithm:/ { next }
+      { print }
+      /^rate_limit:/ { print "  algorithm: fixed" }
+    ' "$TMP/config.yaml" >"$TMP/config.fixed-window.yaml"
+    [[ "$(grep -c '^  algorithm: fixed$' "$TMP/config.fixed-window.yaml")" == 1 ]] \
+      || die "could not set rate_limit.algorithm: fixed in the phase's config copy (config.yaml layout changed?)"
+    start_gateway "$TMP/config.fixed-window.yaml" "$TMP/stllm-fixed-window.log" "$TMP/fixed-window"
+    FIXED_LABEL="$BASE_LABEL, rate_limit.algorithm=fixed, E2E_POLL_TIMEOUT=upstream default (120 s), separate gateway process and database"
+    echo "== phase fixed-window: pytest $FIXED_CASE (mode: $FIXED_LABEL)"
+    set +e
+    run_pytest "$RESULTS/junit-fixed-window.xml" "" "$FIXED_CASE"
+    RC2=$?
+    set -e
+    [[ -f "$RESULTS/junit-fixed-window.xml" ]] || die "phase fixed-window produced no JUnit report (rc=$RC2)"
+    # The phase exists for exactly one case: a run that collected nothing (the case was renamed upstream) is a failure.
+    grep -q '<testcase ' "$RESULTS/junit-fixed-window.xml" || { RC2=1; echo "conformance: phase fixed-window collected no test ($FIXED_CASE not found)" >&2; }
+    : >"$TMP/deselected.none.txt"
+    {
+      printf '\n## Phase fixed-window\n\n'
+      echo "One case, run separately from the main phase and not counted in its totals: \`$FIXED_CASE\`."
+      echo
+      "$VENV/bin/python" "$HERE/summarize.py" "$RESULTS/junit-fixed-window.xml" "$TMP/deselected.none.txt" "$FIXED_LABEL"
+    } | tee -a "$RESULTS/summary.md"
+  fi
+fi
+[[ "$RC" != 0 ]] && exit "$RC"
+exit "$RC2"

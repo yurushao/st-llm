@@ -14,12 +14,21 @@ batches/test_batches_e2e.py::TestGeminiFiles::test_gemini_file_upload
 # needs a real provider / the LiteLLM cost map is removed through deselected.txt, and upstream's own skips stay.
 # Whole-suite paths cannot be used: logging and llm_translation hold modules that import the litellm package (or
 # reportlab) and would abort collection. codex and mcp have no case that can run on the mock and are not selected.
-# guardrails: the cases that only need the /guardrails registry with the content filter, block_code_execution or
-# tool_permission (not selected: Bedrock guardrails, OpenAI moderation, /policies, custom_code, the Vertex video case).
+# guardrails: every module except the Vertex video case (test_key_guardrail_video_e2e.py: /v1/videos on a Vertex
+# deployment, needs a real provider). The Bedrock guardrail and OpenAI moderation cases run against the fakes of
+# those two APIs in mockllm (run.sh points the gateway at them); what they prove is listed in README.md under
+# "Guardrails: policies, custom_code, Bedrock, OpenAI moderation".
 guardrails/test_apply_guardrail_e2e.py
+guardrails/test_bedrock_guardrail_e2e.py
 guardrails/test_block_code_execution_guardrail_e2e.py
+guardrails/test_guardrail_dispatch_e2e.py
 guardrails/test_guardrail_information_response_e2e.py
 guardrails/test_key_guardrail_image_edit_e2e.py
+guardrails/test_openai_moderation_category_matrix_e2e.py
+guardrails/test_openai_moderation_guardrail_e2e.py
+guardrails/test_policy_inherited_guardrail_e2e.py
+guardrails/test_responses_pre_call_block_stream_e2e.py
+guardrails/test_streaming_guardrail_e2e.py
 guardrails/test_team_disable_global_guardrail_e2e.py
 guardrails/test_tool_permission_guardrail_e2e.py
 # logging: the two Prometheus /metrics cases (not selected: Datadog, S3, GCS, OTEL collector + Jaeger, Langfuse).

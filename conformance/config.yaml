@@ -59,6 +59,10 @@ router:
   # LiteLLM answers an upstream timeout with 408; stllm's default is 504. The compatibility switch is on here
   # because this run measures LiteLLM compatibility (see README.md, "Environment differences").
   timeout_status: 408
+  # LiteLLM answers an unreachable upstream with 500 (its APIConnectionError); stllm's default is 502 Bad Gateway.
+  # Same reasoning as timeout_status: the switch is on because this run measures LiteLLM compatibility.
+  # router/test_reliability_cooldowns_e2e.py::test_5xx_trips_cooldown_then_recovers passes ONLY with it.
+  connect_error_status: 500
   num_retries: 2
   retry_backoff: 50ms
   max_retry_backoff: 500ms

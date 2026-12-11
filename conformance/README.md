@@ -25,7 +25,8 @@ CONF_REDIS=1 conformance/run.sh                            # rate limiter and re
    gateway/mock logs.
 
 Environment knobs: `LITELLM_SRC`, `CONF_ONLY`, `CONF_PORT` / `CONF_MOCK_PORT`, `CONF_RESULTS`, `CONF_TEST_TIMEOUT`
-(per-test seconds, default 180), `CONF_KEEP_TMP=1`, `E2E_POLL_TIMEOUT` (default 30 s; upstream default is 120 s).
+(per-test seconds, default 180), `CONF_KEEP_TMP=1`, `E2E_POLL_TIMEOUT` (default 30 s in the main phase; upstream default
+is 120 s), `CONF_PHASES` (default `main fixed-window`; see "Phases" near the end of this document).
 
 `CONF_REDIS=1` additionally starts a throwaway `redis-server` (found in `CONF_REDIS_SERVER`, `PATH` or
 `/opt/homebrew/bin`) on a free port (or `CONF_REDIS_PORT`) bound to 127.0.0.1, without persistence, inside the run's
@@ -201,12 +202,12 @@ The skips are upstream's own: `test_created_server_is_listed_with_every_field` (
 `test_llm_classifier_runs_and_routes_by_semantic_tier` (LIT-4521; no longer deselected, it skips itself), and the
 two per-request routing-strategy cases upstream disabled (LIT-7682).
 
-### The 2 failures (same in both modes)
+### The 2 failures (same in both modes; state of each as of 2026-12-10 in the last column)
 
 | Case | Cause | Status |
 |---|---|---|
-| `ratelimit/test_rate_limit_e2e::test_rpm_limit_resets_after_window` | The case waits for a key with `rpm_limit: 1` to recover and requires that to take at least 55 s, but polls for `E2E_POLL_TIMEOUT`, which this harness sets to 30 s: it cannot pass here on any proxy. Run on its own with `E2E_POLL_TIMEOUT=120` it passes: deterministically in 60 s with `rate_limit.algorithm: fixed` (LiteLLM's semantics, now available as an option; verified on the memory and the Redis backend), and usually but not always with the default sliding window (recovery between 60 s and 120 s after the request, depending on where in the clock minute it landed; 89 s in the control run). The harness timeout and the default algorithm were left as they are, so the case keeps failing in the full run. | Harness limit; the semantic difference is now a configuration choice. |
-| `router/test_reliability_cooldowns_e2e::test_5xx_trips_cooldown_then_recovers` | The case builds its "always 500" deployment by pointing a deployment at this same proxy fronting an unreachable address. LiteLLM answers an unreachable upstream with 500 (`APIConnectionError.status_code`); stllm answers 502 Bad Gateway, so the first assertion fails before the cooldown behaviour is looked at. A switch like `router.timeout_status` was considered and not added: this test is the only reason found (the OpenAI and Anthropic SDKs retry every status >= 500 in the same branch), and 502 tells an operator the fault is upstream of the gateway. The same cooldown / zero-weight-backup behaviour is exercised by the 429, 401 and timeout variants, which pass. | Deliberate difference, documented in the README's known limitations. |
+| `ratelimit/test_rate_limit_e2e::test_rpm_limit_resets_after_window` | The case waits for a key with `rpm_limit: 1` to recover and requires that to take at least 55 s, but polls for `E2E_POLL_TIMEOUT`, which the main phase of this harness sets to 30 s: it cannot pass there on any proxy, and it keeps failing in the main phase. Since 2026-12-10 `run.sh` also runs it in a separate, separately reported phase (`fixed-window`, see "Phases" below): a second gateway with `rate_limit.algorithm: fixed` (LiteLLM's window semantics, an stllm option) and the upstream default `E2E_POLL_TIMEOUT` of 120 s, where it passes in about 60 s. With the default sliding window and a 120 s timeout it passes usually but not always (recovery between 60 s and 120 s after the request, depending on where in the clock minute it landed). | Main phase: fails (harness limit, kept on purpose). Phase `fixed-window`: passes. The two results are never merged. |
+| `router/test_reliability_cooldowns_e2e::test_5xx_trips_cooldown_then_recovers` | The case builds its "always 500" deployment by pointing a deployment at this same proxy fronting an unreachable address. LiteLLM answers an unreachable upstream with 500 (`APIConnectionError.status_code`); stllm answers 502 Bad Gateway by default, so the first assertion fails before the cooldown behaviour is looked at. Since 2026-12-10 there is a switch, `router.connect_error_status: 500` (default 502), and `config.yaml` of this harness sets it — like `router.timeout_status: 408` — because the run measures LiteLLM compatibility. | **Passes only with the switch.** With stllm's default (502) it fails at its first assertion; the default was not changed (502 tells an operator the fault is upstream of the gateway, and SDKs retry both). |
 
 ### What changed since the previous run
 
@@ -336,6 +337,59 @@ video case (1) need real providers, `/policies` (2) and `custom_code` (2) are no
 `test_request_naming_an_unknown_guardrail_fails_closed` is skipped upstream (stllm answers 400 "Guardrail not found";
 covered by its own tests).
 
+## Guardrails: policies, custom_code, Bedrock, OpenAI moderation (2026-12-10, 10:00 PST / 18:00 UTC)
+
+The whole `guardrails` directory (31 collected cases, selected or not) was run before and after this work on private
+ports (`CONF_PORT=4320 CONF_MOCK_PORT=4330 CONF_ONLY=guardrails CONF_PHASES=main`). The global numbers at the top of
+this document are not changed by it and the full suite has not been re-run on this tree.
+
+| `guardrails` (all 31 cases) | passed | failed | upstream skip |
+|---|---:|---:|---:|
+| before | 16 | 14 | 1 |
+| after | 29 | 1 | 1 |
+
+`selected.txt` now lists every guardrails module except `test_key_guardrail_video_e2e.py`; with that selection the
+suite is 29 passed / 0 failed / 1 skipped (30 run).
+
+What the 13 newly passing cases exercise, and against what:
+
+| Cases | Gateway feature | Upstream |
+|---|---|---|
+| `test_policy_inherited_guardrail_e2e` (2) | `/policies`, `/policies/attachments`, tag-scoped attachment, inheritance with a model condition, `x-litellm-applied-guardrails` | none (keyword guardrails) |
+| `test_responses_pre_call_block_stream_e2e` (2) | `custom_code` guardrail: the case's Python source is compiled by stllm's own interpreter (a strict subset of Python, `internal/guardrail/rulelang`); a pre-call `block()` answers 200 with a completed assistant message, streamed and not | none |
+| `test_bedrock_guardrail_e2e` (6), `test_streaming_guardrail_e2e` (1) | `bedrock` guardrail: SigV4-signed ApplyGuardrail, pre / during / post call, the held-back stream (a blocked stream is an HTTP 400 with no model text) | `mockllm`'s fake of ApplyGuardrail: verifies the SigV4 signature with an independent implementation; blocks the word `FORBIDDENWORD` (word policy) and any text mentioning sourdough (denied topic), which is what the cases send |
+| `test_openai_moderation_guardrail_e2e` (2) | `openai_moderation` guardrail with `api_key: os.environ/OPENAI_API_KEY` and the endpoint taken from `OPENAI_API_BASE` | `mockllm`'s `/v1/moderations`: a keyword stand-in for the classifier |
+
+Reading these passes honestly:
+
+- The Bedrock and moderation cases prove the gateway's side of the contract — the request it sends, the signature,
+  how it turns a verdict into a response on each surface — **not** that a real Bedrock guardrail or OpenAI's
+  classifier would flag these prompts. The fakes return the verdict the cases expect because they were written to
+  flag exactly these texts; no real AWS or OpenAI account was used. `run.sh` passes the fake's credentials
+  (`AWS_ACCESS_KEY_ID`, …, `AWS_BEDROCK_RUNTIME_ENDPOINT`) and the two `BEDROCK_GUARDRAIL_*` variables the cases read.
+- `test_openai_moderation_category_matrix_e2e` (3 cases) already "passed" before this work for the wrong reason: the
+  guardrail could not reach a moderation endpoint, failed closed with a 400, and the guardrail name in the message
+  happened to contain "moderation". They now pass because the fake flags each of the six prompts.
+- Database guardrails now run in creation order (LiteLLM: registration order) instead of name order. The second policy
+  case depends on it: it expects the parent guardrail in `x-litellm-applied-guardrails` although the child's guardrail
+  is the one that blocks, which holds when the parent, registered first, runs first. stllm, like LiteLLM, stops at the
+  first blocking guardrail.
+- The cases poll for propagation; on stllm the replica that takes a write applies it at once, so they pass on the first
+  call.
+
+Still not passing / not run:
+
+- `test_key_guardrail_video_e2e` (1, not selected): `/v1/videos` on a Vertex deployment — no such route, needs a real
+  provider.
+- `test_request_naming_an_unknown_guardrail_fails_closed` (1): skipped upstream ("stage red"). stllm answers 400
+  "Guardrail not found"; covered by its own tests.
+- `quota_management/.../test_bedrock_guardrail_cost_reaches_persisted_spend_row` stays deselected, now as
+  `gap:guardrail-cost`: see `deselected.txt`.
+
+No `tests/e2e` case exercises prompt management (`/prompts`, `prompt_id`): the only mentions are Playwright specs of
+LiteLLM's dashboard (`ui/tests/prompts/*`). Their HTTP calls are replayed in the gateway's own tests
+(`TestPromptLiteLLMUIE2ECases`).
+
 ## llm_translation, router, quota_management: re-run (2026-12-10, 08:39 PST / 16:39 UTC)
 
 Only the `llm_translation` modules of `selected.txt`, `router` and `quota_management` were run for this section, before
@@ -375,7 +429,8 @@ Changes to the selection (`deselected.txt`), +4 cases run:
   a top-level `model` or a null at the top of the session. What these passes show is the gateway's side: authentication,
   model mapping into the session, null handling, and that the caller receives a gateway token instead of the provider's
   secret. They say nothing about the real provider's behaviour.
-- re-filed as `gap:realtime-translations` (4 cases): the translation-session cases. `/v1/realtime/translations/*` is not
+- re-filed as `gap:realtime-translations` (4 cases; implemented later the same day, see the last section of this
+  document): the translation-session cases. `/v1/realtime/translations/*` is not
   implemented. One of them (`test_translation_session_on_the_realtime_route_is_rejected`) would pass — stllm answers 400
   naming the translations endpoint — but only because translation sessions are refused altogether, so it stays out.
 - unchanged: `test_generate_content_returns_response_cost_header` stays under `litellm-internal:cost-map` (the route is
@@ -395,3 +450,64 @@ The 12 skipped `llm_translation` cases were re-read: every one is upstream's own
 gap" markers on LiteLLM's side for 500-instead-of-400 validation cases and the pass-through header contract, an unknown
 response id returning 400, and two Vertex partner models the upstream project cannot reach). None is a gateway behaviour
 to fix; they cannot be made to run from here.
+
+## Phases (2026-12-10)
+
+`run.sh` runs up to two phases (`CONF_PHASES`, default `main fixed-window`), each with its own gateway process, its
+own database and its own section of `results/summary.md`:
+
+| Phase | What runs | Stack | Report |
+|---|---|---|---|
+| `main` | the selected suites minus `deselected.txt` | `config.yaml` as it is (sliding-window rate limiter), `E2E_POLL_TIMEOUT=30` | `results/junit.xml`, section "Phase main" — every suite number in this document refers to this phase |
+| `fixed-window` | one case: `quota_management/ratelimit/test_rate_limit_e2e.py::TestKeyRateLimits::test_rpm_limit_resets_after_window` | a second gateway started from the same config copy with `rate_limit.algorithm: fixed`, fresh database, and the upstream harness's default `E2E_POLL_TIMEOUT` (120 s) | `results/junit-fixed-window.xml`, section "Phase fixed-window" — reported separately, never added to the main totals |
+
+The case also stays in the main phase, where it fails: nothing is hidden by the second phase. The phase is skipped
+(and says so) when `CONF_ONLY` selects paths that do not contain the case, fails when the case is not collected (a
+rename upstream), and adds about 65 s to a run. `CONF_PHASES=main` restores the single-phase behaviour.
+
+## Provider breadth, realtime translations, status switches: re-run (2026-12-10, 10:18 PST / 18:18 UTC)
+
+Only the `llm_translation` modules of `selected.txt`, `router` and `quota_management` were run for this section, on
+private ports (`CONF_PORT=19520 CONF_MOCK_PORT=19530`, `CONF_ONLY` set to those paths). "Before" is the "after" column
+of the previous section (same LiteLLM commit, same paths, measured at 08:39 PST on the tree this work started from);
+it was not re-measured. The global numbers at the top of this document are not changed by this section and the full
+suite has not been re-run on this tree.
+
+| suite | before: passed / failed / skipped / run | after, phase `main`: passed / failed / skipped / run |
+|---|---:|---:|
+| `llm_translation` | 78 / 0 / 12 / 90 | 81 / 0 / 12 / 93 |
+| `quota_management/budgets` | 38 / 0 / 2 / 40 | 38 / 0 / 2 / 40 |
+| `quota_management/ratelimit` | 6 / 1 / 1 / 8 | 6 / 1 / 1 / 8 |
+| `quota_management/spend_tracking` | 59 / 0 / 1 / 60 | 59 / 0 / 1 / 60 |
+| `router` | 23 / 1 / 3 / 27 | 24 / 0 / 3 / 27 |
+| **these paths** | **204 / 2 / 19 / 225** | **208 / 1 / 19 / 228** |
+
+Phase `fixed-window` of the same run: 1 passed / 0 failed / 1 run (`test_rpm_limit_resets_after_window`, 60.5 s).
+In the first run of that phase the case's class name in `run.sh` was wrong and nothing was collected; the name was
+corrected, the phase now fails when it collects nothing, and the phase was run again on its own
+(`CONF_PHASES=fixed-window CONF_ONLY=quota_management`, 16:56 PST / 00:56 UTC on the 11th) — the number above is
+from that second run. A complete two-phase run of the same paths on the final tree (17:24 PST / 01:24 UTC on the
+11th) reproduced both results in one invocation: phase `main` 208 / 1 / 19 / 228, phase `fixed-window` 1 passed.
+
+What changed:
+
+- `router`: `test_5xx_trips_cooldown_then_recovers` passes **with `router.connect_error_status: 500` set in
+  `config.yaml`** (new switch; stllm's default stays 502 and the case fails with the default).
+- `quota_management/ratelimit`: unchanged in the main phase (the one failure is `test_rpm_limit_resets_after_window`
+  under a 30 s poll timeout and the sliding window); it passes in the separate `fixed-window` phase.
+- `llm_translation`: +3 cases run and pass — the translation-session cases formerly filed as
+  `gap:realtime-translations` (`test_translations_route_mints_a_french_translation_session[openai]`,
+  `test_translation_token_is_refused_by_the_realtime_calls_route`,
+  `test_translation_session_on_the_realtime_route_is_rejected`). `/v1/realtime/translations/client_secrets`,
+  `/v1/realtime/translations` (WebSocket) and `/v1/realtime/translations/calls` now exist. The upstream is a new
+  `mockllm` fake of OpenAI's translation routes, written from the API reference (it mints `ek_tr_mock…` secrets, echoes
+  the session with `type: "translation"`, refuses fields a translation session does not have). The passes show the
+  gateway's side — authentication, model mapping, the gateway token, and that a token is bound to the kind of
+  session it was minted for — and nothing about the real provider. The `[azure]` parameter of the first case stays
+  deselected (`needs-real-provider`: it needs `AZURE_API_BASE` / `AZURE_API_KEY`). The category
+  `gap:realtime-translations` no longer exists in `deselected.txt`.
+
+Not covered by any case of these suites (covered by stllm's own tests only): duration billing of translation
+sessions, the rerank dialects and the native provider adapters (Cohere, DashScope native, watsonx, Replicate,
+SageMaker), the Kafka log sink. The `llm_translation` cases that register Cohere / Azure AI Foundry deployments remain
+`needs-real-provider`.
