@@ -22,7 +22,11 @@ type CostBreakdown struct {
 	// tokens account for.
 	AudioInputCost  float64 `json:"audio_input_cost,omitempty"`
 	AudioOutputCost float64 `json:"audio_output_cost,omitempty"`
-	TotalCost       float64 `json:"total_cost"`
+	// DurationCost is the price of audio seconds (audio_input_cost_per_second / audio_output_cost_per_second) and
+	// SearchCost the price of rerank search units (cost_per_1k_search_units); both are part of TotalCost.
+	DurationCost float64 `json:"duration_cost,omitempty"`
+	SearchCost   float64 `json:"search_cost,omitempty"`
+	TotalCost    float64 `json:"total_cost"`
 	// Currency of every amount above ("CNY").
 	Currency string `json:"currency"`
 	// PricingSource says where the rates came from: "config" (model_list of the configuration file) or

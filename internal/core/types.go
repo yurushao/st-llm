@@ -59,7 +59,12 @@ type Pricing struct {
 	AudioInputPerMTok     float64 `json:"audio_input_cost_per_mtok,omitempty" yaml:"audio_input_cost_per_mtok"`
 	AudioOutputPerMTok    float64 `json:"audio_output_cost_per_mtok,omitempty" yaml:"audio_output_cost_per_mtok"`
 	AudioCacheReadPerMTok float64 `json:"audio_cache_read_cost_per_mtok,omitempty" yaml:"audio_cache_read_cost_per_mtok"` // 0 => audio input price
-	Currency              string  `json:"currency" yaml:"currency"`
+	// Prices of usage that is not counted in tokens (all additive, 0 = not priced): audio duration (Realtime
+	// translation sessions) per second of input / output audio, and rerank search units per 1000 units.
+	AudioInputPerSecond  float64 `json:"audio_input_cost_per_second,omitempty" yaml:"audio_input_cost_per_second"`
+	AudioOutputPerSecond float64 `json:"audio_output_cost_per_second,omitempty" yaml:"audio_output_cost_per_second"`
+	Per1KSearchUnits     float64 `json:"cost_per_1k_search_units,omitempty" yaml:"cost_per_1k_search_units"`
+	Currency             string  `json:"currency" yaml:"currency"`
 }
 
 // Deployment is one concrete upstream endpoint+credential serving a public model group.
@@ -161,7 +166,12 @@ type Usage struct {
 	AudioInputTokens     int64 `json:"audio_input_tokens,omitempty"`
 	AudioOutputTokens    int64 `json:"audio_output_tokens,omitempty"`
 	AudioCacheReadTokens int64 `json:"audio_cache_read_tokens,omitempty"`
-	Estimated            bool  `json:"estimated"` // true when the upstream reported nothing and we estimated
+	// Usage that is not counted in tokens: seconds of audio (Realtime translation sessions) and rerank search
+	// units as billed by the provider (Cohere: one unit per query with up to 100 documents).
+	InputSeconds  float64 `json:"input_seconds,omitempty"`
+	OutputSeconds float64 `json:"output_seconds,omitempty"`
+	SearchUnits   int64   `json:"search_units,omitempty"`
+	Estimated     bool    `json:"estimated"` // true when the upstream reported nothing and we estimated
 }
 
 func (u Usage) Total() int64 { return u.PromptTokens + u.CompletionTokens }
@@ -298,6 +308,15 @@ type ModelRecord struct {
 	UpdatedAt time.Time      `json:"updated_at"`
 }
 
+// PromptUse identifies the stored prompt a request used (LiteLLM: StandardLoggingPromptManagementMetadata,
+// which also carries prompt_variables; the variables of a request are never recorded here).
+type PromptUse struct {
+	PromptID    string `json:"prompt_id"`                    // the base id, without a version suffix
+	Version     int    `json:"prompt_version"`               // the version of the registry entry that was used
+	Environment string `json:"prompt_environment,omitempty"` // the environment it was resolved in
+	Integration string `json:"prompt_integration"`           // dotprompt | messages | generic_prompt_management
+}
+
 // SpendLog is one request record (success or failure).
 type SpendLog struct {
 	RequestID string `json:"request_id"`
@@ -352,8 +371,11 @@ type SpendLog struct {
 	// standard_logging_guardrail_information: name, mode, status, duration, counts by category — never matched
 	// text); nil when no guardrail ran. Stored in the row's "extra" document.
 	GuardrailInfo json.RawMessage `json:"guardrail_information,omitempty"`
-	RequestBody   string          `json:"request_body,omitempty"`  // only when store_prompts is enabled (already redacted)
-	ResponseBody  string          `json:"response_body,omitempty"` // only when store_prompts is enabled
+	// Prompt names the stored prompt the request was expanded from (prompt_id in the request body; see
+	// server/prompt_request.go); nil for requests that used none. Stored in the row's "extra" document.
+	Prompt       *PromptUse `json:"prompt_management_metadata,omitempty"`
+	RequestBody  string     `json:"request_body,omitempty"`  // only when store_prompts is enabled (already redacted)
+	ResponseBody string     `json:"response_body,omitempty"` // only when store_prompts is enabled
 	// AutoCreateEndUser asks the store to create the customer record named by EndUser when this row's spend
 	// is applied and no such customer exists yet (set by the gateway only while its creation caps allow it).
 	AutoCreateEndUser bool `json:"auto_create_end_user,omitempty"`

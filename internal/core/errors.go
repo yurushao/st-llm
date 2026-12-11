@@ -45,7 +45,10 @@ type Error struct {
 	Provider   string        // set when the error came from an upstream provider
 	RetryAfter time.Duration // optional hint (rate limits, cooldowns)
 	Upstream   bool          // true when produced by an upstream response/transport failure
-	Cause      error         // wrapped cause, never shown to clients
+	// Transport is true when the upstream could not be reached or the connection broke before any HTTP response
+	// arrived (as opposed to an error status the upstream itself answered). See router.connect_error_status.
+	Transport bool
+	Cause     error // wrapped cause, never shown to clients
 	// Limit describes the rate limit that was hit (set by the rate limiter on its 429s, nil otherwise).
 	Limit *LimitInfo
 }
