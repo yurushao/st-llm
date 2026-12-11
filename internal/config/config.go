@@ -125,6 +125,17 @@ type General struct {
 	// DefaultBatchModel is the model group used by /v1/files and /v1/batches when the request names no target
 	// (model / target_model_names / custom_llm_provider).
 	DefaultBatchModel string `yaml:"default_batch_model"`
+	// DefaultObjectModel is the model group whose deployment receives the model-less calls of the object APIs
+	// (vector stores, threads, containers) when the request names no target; default: default_batch_model,
+	// then the first model group the caller may use that is served by an `openai` deployment (LiteLLM's default
+	// provider for these APIs).
+	DefaultObjectModel string `yaml:"default_object_model"`
+	// ObjectPollInterval is how often the gateway itself polls unfinished video jobs, fine-tuning jobs and
+	// assistant runs so they are billed even when the client never polls. Default 30s.
+	ObjectPollInterval Duration `yaml:"object_poll_interval"`
+	// ModerationModel is the model group used by /v1/moderations when the request names no model (LiteLLM:
+	// general_settings.moderation_model).
+	ModerationModel string `yaml:"moderation_model"`
 	// DataDir holds gateway-owned local files (upload spool).
 	// Default: the directory of the SQLite database, else ./data.
 	DataDir string `yaml:"data_dir"`
@@ -218,6 +229,8 @@ type ModelInfo struct {
 	AllowedFailsPolicy map[string]int `yaml:"allowed_fails_policy" json:"allowed_fails_policy"`
 	// Endpoint gating and Realtime audio prices; see endpoints.go.
 	EndpointInfo `yaml:",inline"`
+	// LiteLLM's price names of the object-style endpoints (videos); see objects.go.
+	ObjectInfo `yaml:",inline"`
 }
 
 type Router struct {
@@ -856,6 +869,9 @@ func BuildDeployment(modelName string, p ModelParams, info ModelInfo, r *Router,
 		}
 	}
 	if err := applyEndpointInfo(d, info); err != nil { // supported_endpoints / mode gating, audio prices (endpoints.go)
+		return nil, err
+	}
+	if err := applyObjectInfo(d, info); err != nil { // video / OCR / fine-tuning prices (objects.go)
 		return nil, err
 	}
 	pr := &d.Pricing
