@@ -43,3 +43,18 @@ type GuardrailCodeExecution struct {
 	// does not only ask for an explanation; a request to run something is blocked even without a code block.
 	DetectExecutionIntent *bool `yaml:"detect_execution_intent"`
 }
+
+// GuardrailCustomCode configures type: custom_code — a rule written by the administrator in a small,
+// sandboxed subset of Python (LiteLLM's custom_code guardrail; see internal/guardrail/rulelang for the
+// language and its limits). The code defines apply_guardrail(inputs, request_data, input_type) and returns
+// allow(), block(reason), flag(reason) or modify(texts=[...]).
+type GuardrailCustomCode struct {
+	CustomCode string `yaml:"custom_code"`
+	// CustomCodeFile reads the code from a file (configuration file only; never through the API).
+	CustomCodeFile string `yaml:"custom_code_file"`
+	// CustomCodeTimeout bounds one run (default 100ms, at most 2s). A run that exceeds it, or any other
+	// limit, fails the request (fail closed) unless the action is log.
+	CustomCodeTimeout Duration `yaml:"custom_code_timeout"`
+	// CustomCodeMaxSteps bounds the evaluation steps of one run (default 200000, at most 5000000).
+	CustomCodeMaxSteps int `yaml:"custom_code_max_steps"`
+}

@@ -93,7 +93,50 @@ func applyCloud(d *core.Deployment, p ModelParams, mode string) error {
 		return applyVertex(d, p)
 	case "bedrock":
 		return applyBedrock(d, p, mode)
+	case "sagemaker":
+		return applySageMaker(d, p)
 	}
+	return nil
+}
+
+// applySageMaker fills the AWS settings of a sagemaker/<endpoint name> deployment (SigV4 InvokeEndpoint; see
+// provider/adapter_more.go). The wire format stays "openai": the adapter writes the endpoint's payload.
+func applySageMaker(d *core.Deployment, p ModelParams) error {
+	c := &core.CloudParams{
+		AWSRegion:       strings.ToLower(strings.TrimSpace(p.AWSRegion)),
+		AWSAccessKeyID:  strings.TrimSpace(p.AWSAccessKeyID),
+		AWSSecretKey:    strings.TrimSpace(p.AWSSecretKey),
+		AWSSessionToken: strings.TrimSpace(p.AWSSessionToken),
+	}
+	if c.AWSRegion == "" {
+		c.AWSRegion = strings.ToLower(firstNonEmpty(os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION")))
+	}
+	if !awsRegionRe.MatchString(c.AWSRegion) {
+		return fmt.Errorf("sagemaker 需要设置有效的 aws_region_name (如 us-east-1)")
+	}
+	if (c.AWSAccessKeyID == "") != (c.AWSSecretKey == "") {
+		return fmt.Errorf("aws_access_key_id 与 aws_secret_access_key 必须同时设置")
+	}
+	if c.AWSSessionToken != "" && c.AWSAccessKeyID == "" {
+		return fmt.Errorf("aws_session_token 需要与 aws_access_key_id / aws_secret_access_key 一起设置")
+	}
+	if d.APIKey != "" {
+		return fmt.Errorf("sagemaker 使用 SigV4 凭证 (aws_access_key_id / aws_secret_access_key), 不支持 api_key")
+	}
+	if d.UpstreamModel == "" || strings.ContainsAny(d.UpstreamModel, "/?# ") {
+		return fmt.Errorf("sagemaker 的 model 应为端点名称 (sagemaker/<EndpointName>)")
+	}
+	if d.Format != core.FormatOpenAI {
+		return fmt.Errorf("sagemaker 仅支持 format openai")
+	}
+	if d.APIBase == "" {
+		suffix := "amazonaws.com"
+		if strings.HasPrefix(c.AWSRegion, "cn-") {
+			suffix = "amazonaws.com.cn"
+		}
+		d.APIBase = "https://runtime.sagemaker." + c.AWSRegion + "." + suffix
+	}
+	d.Cloud = c
 	return nil
 }
 

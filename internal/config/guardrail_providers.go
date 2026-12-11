@@ -79,5 +79,24 @@ type GuardrailOpenAIModeration struct {
 	FailOpen   bool               `yaml:"fail_open"`
 }
 
+// GuardrailBedrock configures Amazon Bedrock Guardrails through the standalone ApplyGuardrail API. The field
+// names are LiteLLM's (guardrailIdentifier / guardrailVersion are also accepted in litellm_params).
+type GuardrailBedrock struct {
+	GuardrailIdentifier string `yaml:"guardrail_identifier"` // guardrail id or ARN
+	GuardrailVersion    string `yaml:"guardrail_version"`    // DRAFT or a version number
+	// Region defaults to AWS_REGION / AWS_REGION_NAME / AWS_DEFAULT_REGION.
+	Region string `yaml:"aws_region_name"`
+	// Credentials; without them the gateway's environment is used (AWS_ACCESS_KEY_ID /
+	// AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN).
+	AccessKeyID     string `yaml:"aws_access_key_id"`
+	SecretAccessKey string `yaml:"aws_secret_access_key"`
+	SessionToken    string `yaml:"aws_session_token"`
+	// Endpoint overrides https://bedrock-runtime.<region>.amazonaws.com (a VPC endpoint). It requires the
+	// credentials above: the environment's are only sent to AWS or to AWS_BEDROCK_RUNTIME_ENDPOINT.
+	Endpoint string   `yaml:"aws_bedrock_runtime_endpoint"`
+	Timeout  Duration `yaml:"timeout"`
+	FailOpen bool     `yaml:"fail_open"`
+}
+
 // RemoteGuardrailTypes lists the guardrail types served by third-party providers.
-var RemoteGuardrailTypes = []string{"aliyun_text_moderation", "tencent_text_moderation", "presidio", "openai_moderation"}
+var RemoteGuardrailTypes = []string{"aliyun_text_moderation", "tencent_text_moderation", "presidio", "openai_moderation", "bedrock"}

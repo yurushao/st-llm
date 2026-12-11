@@ -60,6 +60,8 @@ type Config struct {
 	Cache       Cache              `yaml:"cache"`
 	RateLimit   RateLimit          `yaml:"rate_limit"`
 	Guardrails  []Guardrail        `yaml:"guardrails"`
+	Policies    map[string]Policy  `yaml:"policies"`           // guardrail policies (see policies.go)
+	PolicyBinds []PolicyAttachment `yaml:"policy_attachments"` // where the policies apply
 	Alerting    Alerting           `yaml:"alerting"`
 	Logging     Logging            `yaml:"logging"`
 	JWTAuth     JWTAuth            `yaml:"jwt_auth"`     // enterprise SSO: JWT bearer auth + OIDC console login (see jwt.go)
@@ -237,6 +239,10 @@ type Router struct {
 	// TimeoutStatus is the HTTP status clients get when the upstream timed out: 504 (default, the accurate
 	// gateway status) or 408 (what LiteLLM answers). OpenAI/Anthropic SDKs retry both.
 	TimeoutStatus int `yaml:"timeout_status"`
+	// ConnectErrorStatus is the HTTP status clients get when the upstream could not be reached at all (DNS,
+	// refused / reset connection, TLS failure: no HTTP response was received): 502 (default, Bad Gateway) or
+	// 500 (what LiteLLM answers for its APIConnectionError). An upstream's own 5xx answer is never rewritten.
+	ConnectErrorStatus int `yaml:"connect_error_status"`
 	// EnableTagFiltering turns on tag-based routing for every request: a request carrying tags is only
 	// served by deployments (model_info.tags) with a matching tag or tagged "default"; see README.
 	// A key can switch it on for itself through its router_settings.
@@ -307,9 +313,11 @@ type Guardrail struct {
 	Tencent          GuardrailTencent          `yaml:"tencent"`
 	Presidio         GuardrailPresidio         `yaml:"presidio"`
 	OpenAIModeration GuardrailOpenAIModeration `yaml:"openai_moderation"`
+	Bedrock          GuardrailBedrock          `yaml:"bedrock"` // type: bedrock (Amazon Bedrock Guardrails)
 	// Built-in agent controls (type: tool_permission | block_code_execution); see guardrail_builtin.go.
 	GuardrailToolPermission `yaml:",inline"`
 	GuardrailCodeExecution  `yaml:",inline"`
+	GuardrailCustomCode     `yaml:",inline"` // type: custom_code
 	// Prompt-injection detection (type: prompt_injection) and decode-before-inspect; see guardrail_injection.go.
 	GuardrailInjection `yaml:",inline"`
 }
@@ -359,7 +367,7 @@ const (
 )
 
 type Callback struct {
-	Type          string            `yaml:"type"` // webhook | file | langfuse | s3 | aliyun_sls | datadog | elasticsearch | opensearch
+	Type          string            `yaml:"type"` // webhook | file | langfuse | s3 | aliyun_sls | datadog | elasticsearch | opensearch | kafka
 	URL           string            `yaml:"url"`  // webhook
 	Headers       map[string]string `yaml:"headers"`
 	Path          string            `yaml:"path"` // file (JSONL, rotated by size)
@@ -400,6 +408,18 @@ type Callback struct {
 	SkipTLSVerify bool     `yaml:"skip_tls_verify"`
 	CAFile        string   `yaml:"ca_file"`  // PEM bundle trusted in addition to the system roots
 	Compress      *bool    `yaml:"compress"` // gzip request bodies where optional (default true)
+
+	// kafka (internal/observe/sink_kafka.go). Topic, Username / Password (SASL), CAFile, SkipTLSVerify, Compress
+	// (gzip), MaxBufferMB, FlushInterval (linger) and BatchSize (KiB per partition batch) above are reused.
+	Brokers       []string `yaml:"brokers"`        // bootstrap host:port list
+	Acks          string   `yaml:"acks"`           // "all" (default) | "1"
+	SASLMechanism string   `yaml:"sasl_mechanism"` // PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512 (default PLAIN when username is set)
+	TLS           bool     `yaml:"tls"`            // connect with TLS (implied by ca_file / tls_cert_file)
+	TLSCertFile   string   `yaml:"tls_cert_file"`  // client certificate (mTLS), PEM
+	TLSKeyFile    string   `yaml:"tls_key_file"`
+	ClientID      string   `yaml:"client_id"`   // default "stllm"
+	Partitioner   string   `yaml:"partitioner"` // hash (by request id, default) | round_robin
+	Timeout       Duration `yaml:"timeout"`     // connect / request timeout, default 10s
 }
 
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -597,6 +617,9 @@ func (c *Config) applyDefaults() {
 	}
 	if r.TimeoutStatus == 0 {
 		r.TimeoutStatus = 504
+	}
+	if r.ConnectErrorStatus == 0 {
+		r.ConnectErrorStatus = 502
 	}
 	if c.Queue.MaxSize == 0 {
 		c.Queue.MaxSize = 1000
@@ -910,6 +933,11 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("router.timeout_status 仅支持 504 或 408")
 	}
+	switch c.Router.ConnectErrorStatus {
+	case 502, 500:
+	default:
+		return fmt.Errorf("router.connect_error_status 仅支持 502 或 500")
+	}
 	switch c.RateLimit.Algorithm {
 	case "sliding", "fixed":
 	default:
@@ -924,8 +952,8 @@ func (c *Config) validate() error {
 	for _, g := range c.Guardrails {
 		switch g.Type {
 		case "pii", "keyword", "regex", "webhook":
-		case "aliyun_text_moderation", "tencent_text_moderation", "presidio", "openai_moderation":
-		case "tool_permission", "block_code_execution":
+		case "aliyun_text_moderation", "tencent_text_moderation", "presidio", "openai_moderation", "bedrock":
+		case "tool_permission", "block_code_execution", "custom_code":
 		case "prompt_injection":
 		default:
 			return fmt.Errorf("guardrail %s: 不支持的 type %q", g.Name, g.Type)

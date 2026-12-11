@@ -38,7 +38,7 @@ func TestParseDefaultsAndPresets(t *testing.T) {
 		t.Fatalf("deployments = %d", len(cfg.Deployments))
 	}
 	ds, cl, lo, az := cfg.Deployments[0], cfg.Deployments[1], cfg.Deployments[2], cfg.Deployments[3]
-	if ds.APIBase != "https://api.deepseek.com/v1" || ds.APIKey != "secret" || ds.Region != core.RegionCN || ds.Format != core.FormatOpenAI ||
+	if ds.APIBase != "https://api.deepseek.com" || ds.APIKey != "secret" || ds.Region != core.RegionCN || ds.Format != core.FormatOpenAI ||
 		ds.Timeout != 45*time.Second || ds.RPM != 10 || ds.Weight != 1 || ds.Pricing.Currency != "CNY" || !ds.StreamUsage {
 		t.Fatalf("deepseek: %+v", ds)
 	}

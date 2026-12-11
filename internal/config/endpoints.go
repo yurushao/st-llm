@@ -28,6 +28,13 @@ type EndpointInfo struct {
 	InputCostPerAudioToken     float64 `yaml:"input_cost_per_audio_token" json:"input_cost_per_audio_token"`
 	OutputCostPerAudioToken    float64 `yaml:"output_cost_per_audio_token" json:"output_cost_per_audio_token"`
 	CacheReadCostPerAudioToken float64 `yaml:"cache_read_input_audio_token_cost" json:"cache_read_input_audio_token_cost"`
+
+	// LiteLLM-style USD prices of usage that is not counted in tokens, used when the stllm fields
+	// (audio_input_cost_per_second, audio_output_cost_per_second, cost_per_1k_search_units) are empty:
+	// per second of audio (Realtime translation sessions) and per rerank query (one search unit).
+	InputCostPerSecond  float64 `yaml:"input_cost_per_second" json:"input_cost_per_second"`
+	OutputCostPerSecond float64 `yaml:"output_cost_per_second" json:"output_cost_per_second"`
+	InputCostPerQuery   float64 `yaml:"input_cost_per_query" json:"input_cost_per_query"`
 }
 
 // NormalizeEndpoint reduces an endpoint spelling to its comparable form: lower case, one leading slash, without
@@ -135,6 +142,31 @@ func applyEndpointInfo(d *core.Deployment, info ModelInfo) error {
 			}
 		} else {
 			return fmt.Errorf("input_cost_per_audio_token 等按 token 计价的音频单价以美元计, 不能与人民币价目混用; 请改用 audio_input_cost_per_mtok / audio_output_cost_per_mtok")
+		}
+	}
+	if pr.AudioInputPerSecond < 0 || pr.AudioOutputPerSecond < 0 || pr.Per1KSearchUnits < 0 ||
+		info.InputCostPerSecond < 0 || info.OutputCostPerSecond < 0 || info.InputCostPerQuery < 0 {
+		return fmt.Errorf("按时长 / 按检索次数的单价不能为负数")
+	}
+	// The same rule for LiteLLM's per-second and per-query prices: USD, never mixed into a CNY price list.
+	if info.InputCostPerSecond > 0 || info.OutputCostPerSecond > 0 || info.InputCostPerQuery > 0 {
+		cur := strings.ToUpper(pr.Currency)
+		usdTokens := (info.InputCostPerToken > 0 || info.OutputCostPerToken > 0) && pr.InputPerMTok == 0 && pr.OutputPerMTok == 0
+		if cur == "USD" || (cur == "" && pr.InputPerMTok == 0 && pr.OutputPerMTok == 0) || usdTokens || perToken {
+			if pr.AudioInputPerSecond == 0 {
+				pr.AudioInputPerSecond = info.InputCostPerSecond
+			}
+			if pr.AudioOutputPerSecond == 0 {
+				pr.AudioOutputPerSecond = info.OutputCostPerSecond
+			}
+			if pr.Per1KSearchUnits == 0 {
+				pr.Per1KSearchUnits = info.InputCostPerQuery * 1000
+			}
+			if cur == "" {
+				pr.Currency = "USD"
+			}
+		} else {
+			return fmt.Errorf("input_cost_per_second / output_cost_per_second / input_cost_per_query 以美元计, 不能与人民币价目混用; 请改用 audio_input_cost_per_second / audio_output_cost_per_second / cost_per_1k_search_units")
 		}
 	}
 	return nil
