@@ -35,6 +35,15 @@ general:
   log_retention_days: 90
   audit_retention_days: 180
   usd_to_cny: 7.2                 # 以美元计价的模型按此汇率折算为人民币
+  # 对象类接口 (向量库 /v1/vector_stores、线程 /v1/threads、容器 /v1/containers) 的请求未指定目标时使用的模型组。
+  # 目标的选择顺序: 请求引用的对象所在的部署 -> model / target_model_names / custom_llm_provider
+  # -> default_object_model -> default_batch_model (/v1/files 与 /v1/batches 的默认模型) -> 调用方可用的第一个 openai 部署。
+  # default_object_model: gpt-4o
+  # /v1/moderations 的请求未带 model 时使用的模型组 (LiteLLM: general_settings.moderation_model);
+  # 不设置时使用调用方可用的第一个 mode: moderation 模型。
+  # moderation_model: omni-moderation
+  # 网关自行查询未结束的视频任务 / 微调任务 / 助手 Run 的间隔 (任务结束后计费, 调用方不轮询也会计费)。默认 30s。
+  # object_poll_interval: 30s
   # data_residency: cn_only       # 全局数据不出境: 禁止路由到境外(region: global)的部署
   allow_requests_on_db_unavailable: true   # 数据库短暂不可用时, 已缓存的密钥继续可用
   # 用户个人预算 (user.max_budget) 的覆盖范围。false (默认, 与 LiteLLM 一致): 只约束该用户的个人密钥;
@@ -64,9 +73,30 @@ general:
 
 # 模型列表: 同一个 model_name 配多条即为一个负载均衡组
 # model 格式为 "厂商/上游模型名"。内置厂商: deepseek dashscope(通义) zhipu moonshot volcengine(豆包)
-# qianfan(文心) hunyuan minimax siliconflow stepfun lingyi baichuan spark sensenova
+# qianfan(文心) hunyuan minimax siliconflow stepfun baichuan spark sensenova
 # openai anthropic azure gemini openrouter xai mistral groq ollama vllm xinference custom custom_anthropic
 # 原生协议: gemini_native (Gemini generateContent)  vertex_ai (Gemini / Claude on Vertex AI)  bedrock (AWS Bedrock)
+# 全部预置 (含默认地址及其证据等级 probed / docs / unverified) 见 README "厂商矩阵" 或 GET /providers。
+# (lingyi 零一万物的开放平台已于 2026-09-03 停止 API 服务, 该预置不再有默认地址。)
+#
+# LiteLLM 的厂商名可以原样使用 (together_ai/ fireworks_ai/ perplexity/ nvidia_nim/ volcengine/ dashscope/
+# featherless_ai/ sambanova/ ...; 逐个名称的去向见 internal/preset/litellm_providers.json), 例如:
+#   - model_name: my-together-model
+#     params: { model: together_ai/<Together 的模型名>, api_key: os.environ/TOGETHER_API_KEY }
+#   - model_name: my-perplexity-model
+#     params: { model: perplexity/<Perplexity 的模型名>, api_key: os.environ/PERPLEXITYAI_API_KEY }
+# 注意默认主机与 LiteLLM 不同的几个名称: minimax/ moonshot/ huawei_maas/ 在 stllm 是境内站 (国际站用 minimax_intl/
+# moonshot_intl/ huawei_maas_intl/), tencent/ 是混元 (LiteLLM 的 TokenHub 国际站用 tencent_tokenhub_intl/)。
+# 没有专属预置的 LiteLLM 厂商名 (codestral/ meta_llama/ gmi/ ...) 解析为 custom, 需要 api_base:
+#   - model_name: codestral
+#     params: { model: codestral/<模型名>, api_base: https://codestral.mistral.ai/v1, api_key: os.environ/CODESTRAL_API_KEY }
+# 2026-12-10 新增的境内预置示例 (地址来自官方文档, 且探测得到鉴权错误):
+#   - model_name: mimo
+#     params: { model: xiaomi_mimo/<模型名>, api_key: os.environ/MIMO_API_KEY }
+#   - model_name: tokenhub-deepseek
+#     params: { model: tencent_tokenhub/<模型名>, api_key: os.environ/TOKENHUB_API_KEY }
+#   - model_name: glm-claude-format          # 智谱的 Anthropic 兼容端点 (x-api-key)
+#     params: { model: zhipu_anthropic/<模型名>, api_key: os.environ/ZHIPU_API_KEY }
 # 下列价格仅为示例, 请以各厂商官网最新价格为准。单位: 元 / 百万 tokens
 model_list:
   - model_name: deepseek-chat
@@ -110,6 +140,33 @@ model_list:
   # - model_name: cohere-rerank
   #   params: { model: cohere/rerank-v3.5, api_key: os.environ/COHERE_API_KEY }
   #   model_info: { mode: rerank, cost_per_1k_search_units: 14 }        # 每 1000 次检索的价格 (与 currency 同币种)
+  #
+  # 视频生成 (/v1/videos): 任务完成后计费一次 = 时长 x 单价 + video_cost_per_video + cost_per_request。
+  #   单价: video_cost_per_second_by_size 中的尺寸 ("1280x720") 或分辨率档 ("720p"), 否则 video_cost_per_second
+  #   (LiteLLM 的 output_cost_per_video_per_second / output_cost_per_video 也可, 按美元计)。
+  # - model_name: seedance
+  #   params: { model: custom/seedance-2.0-mini, api_base: https://api.example.com/v1, api_key: os.environ/VIDEO_API_KEY }
+  #   model_info: { mode: video_generation, video_cost_per_second: 0.5, video_cost_per_second_by_size: { "480p": 0.3, "1920x1080": 1.2 } }
+  #
+  # OCR (/v1/ocr, Mistral OCR 格式): 按处理的页数计费。
+  # - model_name: ocr
+  #   params: { model: mistral/mistral-ocr-latest, api_key: os.environ/MISTRAL_API_KEY }
+  #   model_info: { mode: ocr, ocr_cost_per_page: 0.007, currency: USD }
+  #
+  # 联网搜索 (/v1/search/{search_tool_name}): "搜索工具" 即 mode: search 的模型组, 上游须为 Perplexity Search 格式
+  # (POST {api_base}/search), 按查询次数计费。
+  # - model_name: web-search
+  #   params: { model: perplexity/search, api_key: os.environ/PERPLEXITY_API_KEY }
+  #   model_info: { mode: search, cost_per_1k_search_units: 5, currency: USD }
+  #
+  # 内容审核 (/v1/moderations): mode: moderation 的部署只服务该接口。
+  # - model_name: omni-moderation
+  #   params: { model: openai/omni-moderation-latest, api_key: os.environ/OPENAI_API_KEY }
+  #   model_info: { mode: moderation }
+  #
+  # 微调 (/v1/fine_tuning/jobs): training_cost_per_mtok 为每百万训练 token 的价格 (任务成功后计费一次);
+  # 向量库检索 (/v1/vector_stores/{id}/search) 按 cost_per_1k_search_units 计费。二者写在承载这些对象的对话模型上:
+  #   model_info: { input_cost_per_mtok: 2.5, output_cost_per_mtok: 10, currency: USD, training_cost_per_mtok: 25, cost_per_1k_search_units: 2.5 }
   #
   # 非 OpenAI 兼容厂商的原生适配 (网关内仍是 OpenAI 流水线, 适配层负责协议转换; 均只在模拟上游上验证, 见 README):
   # - model_name: command-a                                             # Cohere v2: 对话 / 向量 / 重排
