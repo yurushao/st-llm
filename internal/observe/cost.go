@@ -21,16 +21,36 @@ import (
 // The result is never negative, NaN or infinite; negative token counts are treated as zero and cached
 // token counts are clamped so they never exceed the prompt total.
 func Cost(p core.Pricing, u core.Usage, usdToCNY float64) float64 {
+	return costOf(p, u, usdToCNY).total
+}
+
+// costOf prices a usage: tokens (with or without audio tokens) plus what is not counted in tokens — audio
+// seconds and rerank search units. Without the latter the result is exactly what the token functions return.
+func costOf(p core.Pricing, u core.Usage, usdToCNY float64) costItems {
+	var it costItems
 	if u.AudioInputTokens <= 0 && u.AudioOutputTokens <= 0 {
-		return costParts(p, u, usdToCNY).total
+		it = costParts(p, u, usdToCNY)
+	} else {
+		it = costAudio(p, u, usdToCNY)
 	}
-	return costAudio(p, u, usdToCNY).total
+	if u.InputSeconds <= 0 && u.OutputSeconds <= 0 && u.SearchUnits <= 0 {
+		return it
+	}
+	fx := 1.0
+	if strings.EqualFold(strings.TrimSpace(p.Currency), "USD") {
+		fx = usdToCNY
+	}
+	it.duration = (math.Max(u.InputSeconds, 0)*math.Max(p.AudioInputPerSecond, 0) + math.Max(u.OutputSeconds, 0)*math.Max(p.AudioOutputPerSecond, 0)) * fx
+	it.search = float64(nonNeg(u.SearchUnits)) * math.Max(p.Per1KSearchUnits, 0) / 1000 * fx
+	it.total += it.duration + it.search
+	return it.sane()
 }
 
 // costItems is a cost with its components, every amount already in CNY.
 type costItems struct {
 	input, output, cacheRead, cacheWrite, request, image float64
 	audioIn, audioOut                                    float64
+	duration, search                                     float64
 	total                                                float64
 }
 
@@ -134,13 +154,9 @@ func (c costItems) sane() costItems {
 // Breakdown itemizes what Cost returns for the same arguments (see core.CostBreakdown). source names where the
 // pricing came from ("config" | "db"). ReasoningCost is the part of OutputCost that reasoning tokens account for.
 func Breakdown(p core.Pricing, u core.Usage, usdToCNY float64, source string) *core.CostBreakdown {
-	var it costItems
-	if u.AudioInputTokens <= 0 && u.AudioOutputTokens <= 0 {
-		it = costParts(p, u, usdToCNY)
-	} else {
-		it = costAudio(p, u, usdToCNY)
-	}
+	it := costOf(p, u, usdToCNY)
 	b := &core.CostBreakdown{
+		DurationCost: it.duration, SearchCost: it.search,
 		InputCost: it.input, OutputCost: it.output, CacheReadCost: it.cacheRead, CacheCreationCost: it.cacheWrite,
 		RequestCost: it.request, ImageCost: it.image, AudioInputCost: it.audioIn, AudioOutputCost: it.audioOut,
 		TotalCost: it.total, Currency: "CNY", PricingSource: source,

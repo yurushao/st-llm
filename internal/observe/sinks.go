@@ -64,8 +64,10 @@ func NewSinks(cfgs []config.Callback, logger *slog.Logger) ([]Sink, error) {
 			s, err = newDatadogSink(c)
 		case "elasticsearch", "opensearch":
 			s, err = newElasticSink(c, strings.ToLower(strings.TrimSpace(c.Type)))
+		case "kafka":
+			s, err = newKafkaSink(c, logger)
 		default:
-			err = fmt.Errorf("不支持的回调类型 %q (可选: webhook, file, langfuse, s3, aliyun_sls, datadog, elasticsearch, opensearch)", c.Type)
+			err = fmt.Errorf("不支持的回调类型 %q (可选: webhook, file, langfuse, langfuse_otel, s3, aliyun_sls, datadog, elasticsearch, opensearch, kafka)", c.Type)
 		}
 		if err != nil {
 			return fail(i, err)
