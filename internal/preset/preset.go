@@ -22,24 +22,41 @@ type Preset struct {
 	// providers where every chat model is reachable through it; everything else is bridged unless the deployment
 	// opts in with params.responses_api.
 	ResponsesAPI bool
+	// Adapter names the native wire adapter (internal/provider/adapter*.go) that serves this provider's chat and
+	// embeddings endpoints: the gateway pipeline still speaks Format (OpenAI) and the adapter translates to the
+	// provider's own API. "" = the provider is OpenAI-compatible as it is.
+	Adapter string
+	// Rerank is the provider's rerank request dialect (convert.RerankDialects); "" = generic (Cohere / Jina style
+	// body forwarded as sent). Responses of every dialect are normalised to the Cohere shape.
+	Rerank string
+	// Docs is the official documentation page on which the base URL and the authentication scheme were read
+	// (2026-12-10); "" for presets that take an operator-supplied api_base.
+	Docs string
+	// Evidence says how far that reading went: "service" (requests against the real service succeeded), "docs"
+	// (the URL is printed on the Docs page, fetched directly), "docs-rendered" (read from a JavaScript-rendered
+	// page through a fetch tool, not reproduced with a plain HTTP fetch), "unverified" (no official page could
+	// be opened; the URL is the one this preset has always shipped with) or "" (nothing to verify: no default URL).
+	Evidence string
+	// Note is a short operator-facing remark (regional variants, model naming, caveats).
+	Note string
 }
 
 var presets = map[string]Preset{
 	// ---- 境内 ----
-	"deepseek":    {Label: "DeepSeek", APIBase: "https://api.deepseek.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
+	"deepseek":    {Label: "DeepSeek", APIBase: "https://api.deepseek.com", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"dashscope":   {Label: "阿里云百炼 / 通义千问", APIBase: "https://dashscope.aliyuncs.com/compatible-mode/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"zhipu":       {Label: "智谱 GLM", APIBase: "https://open.bigmodel.cn/api/paas/v4", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"moonshot":    {Label: "月之暗面 Kimi", APIBase: "https://api.moonshot.cn/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"volcengine":  {Label: "火山引擎方舟 / 豆包", APIBase: "https://ark.cn-beijing.volces.com/api/v3", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"qianfan":     {Label: "百度千帆 / 文心", APIBase: "https://qianfan.baidubce.com/v2", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"hunyuan":     {Label: "腾讯混元", APIBase: "https://api.hunyuan.cloud.tencent.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
-	"minimax":     {Label: "MiniMax", APIBase: "https://api.minimaxi.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
+	"minimax":     {Label: "MiniMax", APIBase: "https://api.minimax.cn/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"siliconflow": {Label: "硅基流动", APIBase: "https://api.siliconflow.cn/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"stepfun":     {Label: "阶跃星辰", APIBase: "https://api.stepfun.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"lingyi":      {Label: "零一万物", APIBase: "https://api.lingyiwanwu.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"baichuan":    {Label: "百川智能", APIBase: "https://api.baichuan-ai.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"spark":       {Label: "讯飞星火", APIBase: "https://spark-api-open.xf-yun.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
-	"sensenova":   {Label: "商汤日日新", APIBase: "https://api.sensenova.cn/compatible-mode/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
+	"sensenova":   {Label: "商汤日日新", APIBase: "https://api.sensenova.cn/compatible-mode/v2", Format: core.FormatOpenAI, Region: core.RegionCN},
 	// ---- 境外 ----
 	"openai":    {Label: "OpenAI", APIBase: "https://api.openai.com/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal, ResponsesAPI: true},
 	"anthropic": {Label: "Anthropic Claude", APIBase: "https://api.anthropic.com", Format: core.FormatAnthropic, Region: core.RegionGlobal},
@@ -74,6 +91,35 @@ var aliases = map[string]string{
 }
 
 func init() {
+	for name, p := range morePresets { // more.go
+		if _, dup := presets[name]; dup {
+			panic("preset: duplicate " + name)
+		}
+		presets[name] = p
+	}
+	for name, e := range builtinEvidence {
+		p, ok := presets[name]
+		if !ok {
+			panic("preset: evidence for unknown preset " + name)
+		}
+		p.Docs, p.Evidence = e[0], e[1]
+		if len(e) > 2 {
+			p.Note = e[2]
+		}
+		if len(e) > 3 {
+			p.Rerank = e[3]
+		}
+		presets[name] = p
+	}
+	for alias, target := range moreAliases {
+		if _, dup := aliases[alias]; dup {
+			panic("preset: duplicate alias " + alias)
+		}
+		if _, ok := presets[target]; !ok {
+			panic("preset: alias to unknown preset " + target)
+		}
+		aliases[alias] = target
+	}
 	for name, p := range presets {
 		p.Name = name
 		presets[name] = p
