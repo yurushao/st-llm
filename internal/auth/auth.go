@@ -187,7 +187,8 @@ type Service struct {
 	neg   map[string]time.Time // hashes known not to exist (brute-force shield)
 	idx   identityExt          // team memberships, customers, access groups; see identity.go
 
-	ext atomic.Pointer[ExternalAuthenticator] // optional JWT/OIDC authenticator; see external.go
+	ext   atomic.Pointer[ExternalAuthenticator] // optional JWT/OIDC authenticator; see external.go
+	local atomic.Pointer[ExternalAuthenticator] // console password-login sessions; see SetLocalAuthenticator
 	// userBudgetOnTeamKeys: whether a user's personal budget also covers keys that belong to a team.
 	userBudgetOnTeamKeys atomic.Bool
 
@@ -282,6 +283,11 @@ func (s *Service) Authenticate(ctx context.Context, token, clientIP string) (*Id
 	}
 	if s.IsMaster(token) {
 		return &Identity{Principal: core.Principal{IsMaster: true, Role: core.RoleAdmin, KeyAlias: "master"}}, nil
+	}
+	if loc := s.local.Load(); loc != nil {
+		if id, handled, err := (*loc)(ctx, token, clientIP); handled {
+			return id, err
+		}
 	}
 	if ext := s.ext.Load(); ext != nil {
 		if id, handled, err := (*ext)(ctx, token, clientIP); handled {

@@ -63,6 +63,7 @@ type App struct {
 	gate     *authGate      // data-plane throttle for repeated invalid credentials; see authgate.go (nil = off)
 	ext      extensions
 	jwt      atomic.Pointer[jwtauth.Authenticator] // nil unless jwt_auth is configured; see sso.go
+	console  *consoleAuth                          // username/password console login; see console_users.go
 
 	adminIPs *secure.IPSet
 	trusted  *secure.IPSet
@@ -191,6 +192,9 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	}
 	if err := a.setupJWT(cfg); err != nil {
 		return nil, err
+	}
+	if err := a.setupConsoleUsers(cfg.General.Crypto, cfg.General.SecretKey); err != nil {
+		return nil, fmt.Errorf("初始化控制台用户登录失败: %w", err)
 	}
 
 	if err := a.syncDBModels(ctx); err != nil {
@@ -611,6 +615,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /health/readiness/details", a.handleReadyDetails)
 
 	a.registerAdmin(mux)
+	a.registerConsoleUsers(mux)
 	if !a.cfg.Load().Server.DisableUI {
 		a.registerSSO(mux)
 		a.registerUI(mux)

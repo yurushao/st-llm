@@ -282,3 +282,13 @@ func clip(s string, n int) string {
 	}
 	return strings.ToValidUTF8(s, "")
 }
+
+// SetLocalAuthenticator installs (or, with nil, removes) the authenticator for console sessions issued by the
+// gateway's own username/password login. It is consulted before the external (JWT/OIDC) authenticator.
+func (s *Service) SetLocalAuthenticator(fn ExternalAuthenticator) {
+	if fn == nil {
+		s.local.Store(nil)
+		return
+	}
+	s.local.Store(&fn)
+}

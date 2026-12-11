@@ -561,7 +561,8 @@ const SS_TEAM = 'stllm_ta_team';
 // me: the caller as GET /auth/whoami describes it (null when the gateway does not answer that route).
 const S = { key: null, status: null, role: '', canWrite: false, isMaster: false, ta: null, who: '', whoSub: '', me: null };
 const isSSO = k => /^stsso1\./.test(k || '');
-function msg401(k) { return isSSO(k) ? '会话已过期，请重新登录' : '登录已失效，请重新输入管理密钥'; }
+const isPw = k => /^stpw1\./.test(k || ''); // username/password console session
+function msg401(k) { return isSSO(k) || isPw(k) ? '会话已过期，请重新登录' : '登录已失效，请重新输入管理密钥'; }
 try { S.key = sessionStorage.getItem(SS_KEY); } catch (e) {}
 
 function qs(o) {
@@ -1085,21 +1086,61 @@ const visiblePages = () => PAGES.filter(p => S.ta ? (p.ta && (!p.oa || S.ta.orgs
 // ---------- login ----------
 function renderLogin(message) {
   closeAllOverlays();
-  const key = inp({ type: 'password', id: 'login-key', placeholder: 'sk-…', autocomplete: 'off', required: true });
+  let mode = 'password';
+  const user = inp({ type: 'text', id: 'login-user', placeholder: '用户名', autocomplete: 'username', spellcheck: 'false' });
+  const pass = inp({ type: 'password', id: 'login-pass', placeholder: '密码', autocomplete: 'current-password' });
+  const key = inp({ type: 'password', id: 'login-key', placeholder: 'sk-…', autocomplete: 'off' });
+  const pwFields = h('div', { style: 'display:grid;gap:14px' },
+    h('div', { class: 'field' }, h('label', { for: 'login-user' }, '用户名'), user),
+    h('div', { class: 'field' }, h('label', { for: 'login-pass' }, '密码'), pass));
+  const keyFields = h('div', { style: 'display:grid;gap:14px', hidden: true },
+    h('div', { class: 'field' }, h('label', { for: 'login-key' }, '管理密钥'), key),
+    h('p', { class: 'sub' }, '使用主密钥、具有管理员 / 只读角色的密钥，或团队管理员名下的密钥登录。'));
   const err = h('div', { class: 'login-err', role: 'alert' }, message || '');
   const btn = h('button', { class: 'btn primary', type: 'submit' }, '登录');
+  const toggle = h('button', { class: 'link', type: 'button', id: 'login-mode' }, '改用 API 密钥登录');
+  toggle.addEventListener('click', () => {
+    mode = mode === 'password' ? 'key' : 'password';
+    pwFields.hidden = mode !== 'password'; keyFields.hidden = mode !== 'key';
+    toggle.textContent = mode === 'password' ? '改用 API 密钥登录' : '改用用户名密码登录';
+    err.textContent = '';
+    (mode === 'password' ? user : key).focus();
+  });
   const ssoBox = h('div', { hidden: true, style: 'display:grid;gap:14px' });
+  const finish = k => {
+    S.key = k;
+    try { sessionStorage.setItem(SS_KEY, k); } catch (x) {}
+    identify();
+    route();
+  };
   const form = h('form', { class: 'login-form', onsubmit: async e => {
     e.preventDefault();
+    err.textContent = '';
+    if (mode === 'password') {
+      const u = user.value.trim(), p = pass.value;
+      if (!u) { err.textContent = '请输入用户名'; user.focus(); return; }
+      if (!p) { err.textContent = '请输入密码'; pass.focus(); return; }
+      btn.disabled = true; btn.textContent = '正在验证…';
+      try {
+        const r = await api('POST', '/auth/login', { username: u, password: p }, { key: '-', login: true });
+        const tok = r && typeof r.token === 'string' ? r.token : '';
+        if (!isPw(tok)) throw new Error('网关返回了无效的会话');
+        await signIn(tok);
+        pass.value = '';
+        finish(tok);
+      } catch (ex) {
+        err.textContent = ex.status === 401 ? '用户名或密码错误' : ex.status === 404 ? '此网关未启用用户名密码登录，请改用 API 密钥' : ex.message;
+        btn.disabled = false; btn.textContent = '登录';
+        pass.select();
+      }
+      return;
+    }
     const k = key.value.trim();
     if (!k) { err.textContent = '请输入管理密钥'; key.focus(); return; }
-    btn.disabled = true; btn.textContent = '正在验证…'; err.textContent = '';
+    btn.disabled = true; btn.textContent = '正在验证…';
     try {
       await signIn(k);
-      S.key = k;
-      try { sessionStorage.setItem(SS_KEY, k); } catch (x) {}
-      identify();
-      route();
+      finish(k);
     } catch (ex) {
       err.textContent = ex.status === 401 ? '密钥无效，请检查后重试' : ex.message;
       btn.disabled = false; btn.textContent = '登录';
@@ -1107,10 +1148,9 @@ function renderLogin(message) {
     }
   } },
     h('h1', null, '登录控制台'),
-    h('p', { class: 'sub' }, '使用主密钥、具有管理员 / 只读角色的密钥，或团队管理员名下的密钥登录。'),
-    h('div', { class: 'field' }, h('label', { for: 'login-key' }, '管理密钥'), key),
-    btn, err, ssoBox,
-    h('p', { class: 'sub' }, '凭据只保存在当前浏览器标签页的会话中，关闭标签页或退出登录后即清除。'));
+    pwFields, keyFields,
+    btn, err, h('div', null, toggle), ssoBox,
+    h('p', { class: 'sub' }, '登录凭据只保存在当前浏览器标签页的会话中，关闭标签页或退出登录后即清除。'));
   // Offer single sign-on only when the gateway says it is configured: one button per enabled provider. A
   // gateway that predates `providers` only reports `enabled` (the OIDC login). The link target is never taken
   // from the response as is: it is the fixed login route, plus the provider id for an enterprise provider.
@@ -1134,10 +1174,10 @@ function renderLogin(message) {
   }).catch(() => {});
   mount(document.getElementById('app'), h('div', { class: 'login' },
     h('div', { class: 'login-side' },
-      h('div', null, h('div', { class: 'brand-name' }, brandMark(), 'stllm'), h('p', null, '企业大模型统一接入网关：一套接口接入境内外与私有化模型，密钥、预算、限流与审计集中管理。')),
+      h('div', null, h('div', { class: 'brand-name' }, brandMark(), 'stllm'), h('p', null, '大模型统一接入网关：一套接口接入云端与私有化模型，密钥、预算、限流与审计集中管理。')),
       h('div', { class: 'login-facts' }, h('div', null, '所有界面资源随程序内置，可在隔离内网中使用'), h('div', null, '管理操作全部写入审计日志'), h('div', null, '密钥只以摘要形式存储，明文仅在创建时显示一次'))),
     h('div', { class: 'login-main' }, h('div', { class: 'login-theme' }, themeBtn()), form)));
-  key.focus();
+  user.focus();
 }
 function logout(message) {
   S.key = null; S.status = null; S.role = ''; S.canWrite = false; S.isMaster = false; S.ta = null; S.who = ''; S.whoSub = ''; S.me = null;
@@ -1228,7 +1268,10 @@ async function identify() {
   const k = S.key;
   S.who = ''; S.whoSub = '';
   const me = S.me;
-  if (S.isMaster) S.who = '主密钥';
+  let pwUser = '';
+  if (isPw(k)) { try { pwUser = String(JSON.parse(atob(k.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).u || ''); } catch (e) {} }
+  if (pwUser) { S.who = pwUser; S.whoSub = S.isMaster ? '所有者' : ''; }
+  else if (S.isMaster) S.who = '主密钥';
   else if (me) {
     const alias = me.key_alias && !/^sso:/.test(me.key_alias) ? String(me.key_alias) : '';
     S.who = alias || String(me.user_email || me.user_id || '');
@@ -1332,7 +1375,13 @@ function renderShell(page) {
         themeBtn(),
         h('button', { class: 'btn', type: 'button', 'aria-label': '退出登录', onclick: () => logout('') }, icon('logout'), h('span', { class: 'hide-s' }, '退出登录'))),
       content));
+  // The shell is rebuilt on every route change; keep the sidebar where the user scrolled it.
+  const oldNav = document.querySelector('#app .nav');
+  const navTop = oldNav ? oldNav.scrollTop : 0, navLeft = oldNav ? oldNav.scrollLeft : 0;
   mount(document.getElementById('app'), shell);
+  nav.scrollTop = navTop; nav.scrollLeft = navLeft;
+  const cur = nav.querySelector('a[aria-current="page"]');
+  if (cur && !oldNav) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   paintWho();
   if (S.ta && S.ta.orgs.length) content.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '当前身份为组织管理员：可以在所管理的组织内创建、删除团队，并管理这些团队的成员、密钥与用量；组织本身的设置和全局页面不可用。'));
   else if (S.ta) content.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '当前身份为团队管理员：只能管理自己担任管理员的团队的成员、密钥与用量，全局页面不可用。'));

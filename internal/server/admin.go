@@ -186,6 +186,9 @@ func translateStoreErr(err error) error {
 }
 
 func actor(id *auth.Identity) string {
+	if strings.HasPrefix(id.KeyAlias, "user:") { // console user (password login), including owners
+		return id.KeyAlias
+	}
 	if id.IsMaster {
 		return "master"
 	}
