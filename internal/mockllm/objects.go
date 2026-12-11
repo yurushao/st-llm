@@ -292,6 +292,8 @@ func (s *Server) registerObjects(mux *http.ServeMux) {
 	route("DELETE", "/containers/{id}/files/{sub}", s.childDelete("containers", "container_files", "container_id", "container.file.deleted"))
 	route("GET", "/containers/{id}/files/{sub}/content", s.childContent("containers", "container_files", "container_id"))
 
+	s.registerEvalsSkills(route) // evals_skills.go
+
 	// stateless
 	route("POST", "/ocr", s.ocr)
 	route("POST", "/search", s.search)

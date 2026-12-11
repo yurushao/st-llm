@@ -61,6 +61,7 @@ type state struct {
 
 	tr  *reqTrace   // OpenTelemetry trace state; nil unless trace export is on (see otel.go)
 	sem *semPending // semantic-cache entry to index when the request succeeds (see semantic.go)
+	rag *ragState   // retrieval from gateway-managed vector stores (nil for most requests; see vs_rag.go)
 }
 
 func (a *App) newState(w http.ResponseWriter, r *http.Request, endpoint, format string) *state {
@@ -922,6 +923,16 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !st.ragChat() { // retrieval from gateway-managed vector stores (vector_store_ids / file_search); see vs_rag.go
+			return
+		}
+		var skillPin *core.Deployment // custom skills in container.skills pin the request to their account (skills.go)
+		if format == core.FormatAnthropic && st.body["container"] != nil {
+			var okSkills bool
+			if skillPin, okSkills = st.skillRefs(st.body); !okSkills {
+				return
+			}
+		}
 		st.est = convert.EstimateRequestTokens(st.body, format)
 		if !st.rateLimit() {
 			return
@@ -930,7 +941,8 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 		// response cache
 		var cacheKey string
 		var cacheTTL time.Duration
-		if a.cache != nil && !st.outputGuarded() { // a caller whose output is inspected is never served an unchecked copy
+		// a caller whose output is inspected is never served an unchecked copy; retrieval answers are never cached
+		if a.cache != nil && !st.outputGuarded() && st.rag == nil {
 			if okc, noStore, ttl := cache.Cacheable(st.body, false); okc {
 				key := cache.RequestKey(st.cacheScope(), endpoint, st.group, st.body)
 				t0 := st.tr.now()
@@ -964,7 +976,9 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 				}
 			}
 		}
-		lease, err := st.execute(st.routeRequest(st.residencyFilter(nil)), func(ctx context.Context, dep *core.Deployment, upModel string) error {
+		rreq := st.routeRequest(st.residencyFilter(onAccount(skillPin)))
+		rreq.DisableFallbacks = rreq.DisableFallbacks || skillPin != nil
+		lease, err := st.execute(rreq, func(ctx context.Context, dep *core.Deployment, upModel string) error {
 			if m := a.dbModel(dep.ID); m != nil && m.mock != "" {
 				rs, merr := st.mockResponse(dep, upModel, m.mock)
 				if merr != nil {
@@ -1092,6 +1106,9 @@ func (st *state) serveJSON(resp *provider.Response, cacheKey string, cacheTTL ti
 	}
 	st.ttft = time.Since(st.start)
 	st.log.ResponseID = responseID(out)
+	if st.rag != nil && st.format == core.FormatOpenAI {
+		out = st.rag.annotateChat(out) // search results of gateway-managed vector stores; see vs_rag.go
+	}
 	setCostHeader(st.w, cost)
 	st.guardHeaders()
 	writeRaw(st.w, http.StatusOK, "", st.attachGuardInfo(out)) // the report is never part of what is cached
@@ -1253,6 +1270,11 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 	case streamErr != nil && streamErr.Status != 499:
 		sw.terminate(st.format, st.model, streamErr, false)
 	case streamErr == nil && st.format == core.FormatOpenAI:
+		if st.rag != nil { // search results of gateway-managed vector stores (vs_rag.go)
+			if rev, ok := st.rag.streamChunk(st); ok {
+				_ = sw.write(rev)
+			}
+		}
 		if iev, ok := st.guardInfoChunk(); ok { // include_guardrail_response: the report as a last chunk
 			_ = sw.write(iev)
 		}

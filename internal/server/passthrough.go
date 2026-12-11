@@ -407,6 +407,13 @@ func (a *App) servePassthrough(st *state, pc *passCall) {
 	} else if !st.selectGuards() {
 		return
 	}
+	var skillPin *core.Deployment // container.skills: only the caller's custom skills, on their account (skills.go)
+	if pc.body != nil && pc.body["container"] != nil {
+		var okSkills bool
+		if skillPin, okSkills = st.skillRefs(pc.body); !okSkills {
+			return
+		}
+	}
 	st.est = int64(len(pc.raw) / 4)
 	if !st.rateLimit() {
 		return
@@ -418,7 +425,7 @@ func (a *App) servePassthrough(st *state, pc *passCall) {
 		upErr   *passUpstreamError
 	)
 	filter := st.residencyFilter(func(d *core.Deployment) bool {
-		return passMatches(d, pc) && (upstream == "" || d.UpstreamModel == upstream)
+		return passMatches(d, pc) && (upstream == "" || d.UpstreamModel == upstream) && (skillPin == nil || onAccount(skillPin)(d))
 	})
 	lease, err := st.execute(router.Request{Model: st.model, Filter: filter, EstTokens: st.est, DisableFallbacks: true},
 		func(ctx context.Context, dep *core.Deployment, upModel string) error {

@@ -555,6 +555,12 @@ func (st *state) serveIndex(kind string, keep func(*ownedObject) bool, refresh f
 		}
 		objs = kept
 	}
+	st.serveObjects(objs, refresh, defLimit, maxLimit)
+}
+
+// serveObjects writes one page of objects (in creation order) as an OpenAI list, paged with limit / after /
+// before / order; refresh may re-read the page before it is written.
+func (st *state) serveObjects(objs []*ownedObject, refresh func([]*ownedObject), defLimit, maxLimit int) {
 	q := st.r.URL.Query()
 	if q.Get("order") != "asc" { // newest first by default
 		for i, j := 0, len(objs)-1; i < j; i, j = i+1, j-1 {

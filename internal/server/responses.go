@@ -212,6 +212,11 @@ func (a *App) handleResponses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// file_search tools on gateway-managed vector stores are served by the gateway itself (vs_rag.go); they are
+	// removed here, before the references of provider-hosted objects are checked.
+	if !st.ragResponsesPrepare() {
+		return
+	}
 	// Upstream objects the request references (vector stores of a file_search tool, files, containers) must be
 	// the caller's own and live on one deployment, which then serves the request; see endpoints_more.go.
 	if refPin, ok := st.responseRefs(pin); !ok {
@@ -225,6 +230,9 @@ func (a *App) handleResponses(w http.ResponseWriter, r *http.Request) {
 			st.body = nb
 		}
 	}) {
+		return
+	}
+	if !st.ragResponsesInject() { // search the gateway-managed stores and inject the context (vs_rag.go)
 		return
 	}
 	// Translate once up front; whether the translation is needed (and whether its failure matters) is decided per
@@ -349,13 +357,23 @@ func (rs *respCall) remember(id string, obj map[string]any, raw []byte) {
 	st := rs.st
 	rec := &respRecord{Native: rs.native, DepID: st.lease.Dep.ID, Group: st.lease.Group}
 	if !rs.native {
-		input := convert.ResponsesInputItems(st.body["input"])
+		reqInput := st.body["input"]
+		if st.rag != nil && st.rag.injected { // the retrieved context is not part of the conversation
+			reqInput = st.rag.origInput
+		}
+		input := convert.ResponsesInputItems(reqInput)
 		items := make([]any, 0, len(rs.history)+len(input)+4)
 		items = append(items, rs.history...)
 		items = append(items, input...)
 		rec.InputN = len(items)
 		if out, ok := obj["output"].([]any); ok {
-			items = append(items, out...)
+			for _, it := range out {
+				// the gateway's own file_search_call item (vs_rag.go) is not a turn a chat upstream can replay
+				if im, _ := it.(map[string]any); im != nil && im["type"] == "file_search_call" && st.rag != nil {
+					continue
+				}
+				items = append(items, it)
+			}
 		}
 		ensureItemIDs(items[len(rs.history):rec.InputN])
 		rec.Items, rec.Response = items, raw
@@ -461,6 +479,12 @@ func (rs *respCall) serveJSON(resp *provider.Response) {
 	}
 	st.ttft = time.Since(st.start)
 	st.log.ResponseID = truncate(id, maxResponseID)
+	if st.rag != nil { // file_search_call item and file_citation annotations (vs_rag.go)
+		var mobj map[string]any
+		if out, mobj = st.rag.annotateResponses(out); mobj != nil && !rs.native {
+			obj = mobj
+		}
+	}
 	setCostHeader(st.w, cost)
 	st.guardHeaders()
 	writeRaw(st.w, http.StatusOK, "", st.attachGuardInfo(out)) // the report is not part of the stored response

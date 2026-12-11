@@ -322,32 +322,35 @@ func (a *App) objList(api objAPI, live bool) http.HandlerFunc {
 		}
 		var refresh func([]*ownedObject)
 		if live {
-			refresh = func(objs []*ownedObject) {
-				sem := make(chan struct{}, 8)
-				var wg sync.WaitGroup
-				for _, o := range objs {
-					dep := a.objectDeployment(o)
-					if dep == nil || !st.regionAdmits(dep) {
-						continue
-					}
-					wg.Add(1)
-					go func(o *ownedObject, dep *core.Deployment) {
-						defer wg.Done()
-						sem <- struct{}{}
-						defer func() { <-sem }()
-						ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-						defer cancel()
-						resp, err := a.upstream.Do(ctx, dep, provider.Call{Endpoint: api.endpoint, Method: http.MethodGet, Path: "/" + o.ID, Header: api.header(nil)})
-						if err == nil {
-							a.refresh(o, resp.Body)
-						}
-					}(o, dep)
-				}
-				wg.Wait()
-			}
+			refresh = func(objs []*ownedObject) { a.refreshObjects(r, api, st, objs) }
 		}
 		st.serveIndex(api.kind, nil, refresh, 20, 100)
 	}
+}
+
+// refreshObjects re-reads objects from their deployments (their status changes upstream), at most 8 at a time.
+func (a *App) refreshObjects(r *http.Request, api objAPI, st *state, objs []*ownedObject) {
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for _, o := range objs {
+		dep := a.objectDeployment(o)
+		if dep == nil || !st.regionAdmits(dep) {
+			continue
+		}
+		wg.Add(1)
+		go func(o *ownedObject, dep *core.Deployment) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+			defer cancel()
+			resp, err := a.upstream.Do(ctx, dep, provider.Call{Endpoint: api.endpoint, Method: http.MethodGet, Path: "/" + o.ID, Header: api.header(nil)})
+			if err == nil {
+				a.refresh(o, resp.Body)
+			}
+		}(o, dep)
+	}
+	wg.Wait()
 }
 
 // subSpec describes a call on a sub-resource of an owned object: /<collection>/{id}<path>.

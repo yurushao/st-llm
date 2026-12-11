@@ -13,7 +13,7 @@ import (
 
 // The reconciler of asynchronous objects.
 //
-// A video job, a fine-tuning job and an assistant run are billed when the gateway sees them finished. Seeing
+// A video job, a fine-tuning job, an assistant run and an eval run are billed when the gateway sees them finished. Seeing
 // that only on the client's own polls would let a caller submit paid work and never look at it again, so the
 // gateway polls every unfinished object itself: the ones created on this replica are tracked in memory, and a
 // periodic scan of the ownership index picks up the ones created on other replicas (or before a restart).
@@ -28,7 +28,7 @@ const (
 )
 
 // jobKinds are the object kinds that finish asynchronously.
-var jobKinds = []string{kindVideo, kindFineTune, kindRun}
+var jobKinds = []string{kindVideo, kindFineTune, kindRun, kindEvalRun}
 
 type objectJobs struct {
 	mu       sync.Mutex
@@ -151,6 +151,12 @@ func (a *App) pollJob(ctx context.Context, kind, id string) (settled bool) {
 			return true
 		}
 		call.Endpoint, call.Path, call.Header = core.EndpointThreads, "/"+parent+"/runs/"+o.ID, assistantsBeta(nil)
+	case kindEvalRun:
+		parent := o.meta().Parent
+		if _, valid := resourceID(parent); !valid {
+			return true
+		}
+		call.Endpoint, call.Path = core.EndpointEvals, "/"+parent+"/runs/"+o.ID
 	default:
 		return true
 	}
@@ -169,6 +175,8 @@ func (a *App) pollJob(ctx context.Context, kind, id string) (settled bool) {
 		return a.observeVideo(nil, o, dep, resp.Body)
 	case kindFineTune:
 		return a.observeFineTune(nil, o, dep, resp.Body)
+	case kindEvalRun:
+		return a.observeEvalRun(nil, o, dep, resp.Body)
 	default:
 		return a.observeRun(nil, o, dep, resp.Body)
 	}

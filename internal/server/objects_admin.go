@@ -14,11 +14,12 @@ import (
 
 // Operator views of the ownership index (console pages "对象") and the registration of fine-tuned models.
 //
-//	GET  /objects?kind=video|vector_store|ft_job|assistant|thread|run|container|file|batch[&owner=&q=&limit=&offset=]
+//	GET  /objects?kind=video|vector_store|ft_job|assistant|thread|run|container|file|batch|eval|eval_run|skill[&owner=&q=&limit=&offset=]
 //	GET  /objects/{kind}/{id}
 //	POST /fine_tuning/jobs/{id}/register   {"model_name": "...", "model_info": {...}}
 
-var objectKinds = []string{kindVideo, kindVectorStore, kindFineTune, kindAssistant, kindThread, kindRun, kindContainer, kindFile, kindBatch}
+var objectKinds = []string{kindVideo, kindVectorStore, kindFineTune, kindAssistant, kindThread, kindRun, kindContainer, kindFile, kindBatch,
+	kindEval, kindEvalRun, kindSkill}
 
 func validObjectKind(k string) bool {
 	for _, v := range objectKinds {

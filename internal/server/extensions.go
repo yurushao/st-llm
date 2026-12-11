@@ -63,6 +63,7 @@ func (a *App) initExtensions(cfg *config.Config) error {
 }
 
 func (a *App) closeExtensions() {
+	a.vs.closeAll()
 	if a.ext.responses != nil {
 		_ = a.ext.responses.Close()
 	}

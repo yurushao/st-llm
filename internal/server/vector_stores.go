@@ -26,25 +26,28 @@ import (
 var vsAPI = objAPI{endpoint: core.EndpointVectorStores, kind: kindVectorStore, what: "Vector Stores", nameField: "name"}
 
 func (a *App) registerVectorStores(route func(method, path string, h http.HandlerFunc)) {
-	route("POST", "/vector_stores", a.objCreate(vsAPI, createOpts{audit: "vector_store.create"}))
-	route("GET", "/vector_stores", a.objList(vsAPI, true))
-	route("GET", "/vector_stores/{id}", a.objGet(vsAPI))
-	route("POST", "/vector_stores/{id}", a.objModify(vsAPI, createOpts{audit: "vector_store.update"}))
-	route("DELETE", "/vector_stores/{id}", a.objDelete(vsAPI, "vector_store.delete"))
-	route("POST", "/vector_stores/{id}/search", a.objSub(vsAPI, subSpec{method: "POST", path: "/search", body: true,
+	// Ids of gateway-managed stores (vs_managed.go) are served by the gateway itself; every other id passes
+	// through to the store's provider account.
+	gw := func(method, path string, h http.HandlerFunc) { route(method, path, a.managedRoute(path, method, h)) }
+	route("POST", "/vector_stores", a.gwCreateOr(a.objCreate(vsAPI, createOpts{audit: "vector_store.create"})))
+	route("GET", "/vector_stores", a.vectorStoreList)
+	gw("GET", "/vector_stores/{id}", a.objGet(vsAPI))
+	gw("POST", "/vector_stores/{id}", a.objModify(vsAPI, createOpts{audit: "vector_store.update"}))
+	gw("DELETE", "/vector_stores/{id}", a.objDelete(vsAPI, "vector_store.delete"))
+	gw("POST", "/vector_stores/{id}/search", a.objSub(vsAPI, subSpec{method: "POST", path: "/search", body: true,
 		guard: []string{"query"}, spend: true, reply: vectorSearchReply}))
 
 	page := []string{"limit", "after", "before", "order", "filter"}
-	route("POST", "/vector_stores/{id}/files", a.objSub(vsAPI, subSpec{method: "POST", path: "/files", body: true, audit: "vector_store.file.attach"}))
-	route("GET", "/vector_stores/{id}/files", a.objSub(vsAPI, subSpec{method: "GET", path: "/files", query: page}))
-	route("GET", "/vector_stores/{id}/files/{file_id}", a.objSub(vsAPI, subSpec{method: "GET", path: "/files/{file_id}"}))
-	route("POST", "/vector_stores/{id}/files/{file_id}", a.objSub(vsAPI, subSpec{method: "POST", path: "/files/{file_id}", body: true, audit: "vector_store.file.update"}))
-	route("DELETE", "/vector_stores/{id}/files/{file_id}", a.objSub(vsAPI, subSpec{method: "DELETE", path: "/files/{file_id}", audit: "vector_store.file.detach"}))
-	route("GET", "/vector_stores/{id}/files/{file_id}/content", a.objSub(vsAPI, subSpec{method: "GET", path: "/files/{file_id}/content"}))
-	route("POST", "/vector_stores/{id}/file_batches", a.objSub(vsAPI, subSpec{method: "POST", path: "/file_batches", body: true, audit: "vector_store.file_batch.create"}))
-	route("GET", "/vector_stores/{id}/file_batches/{batch_id}", a.objSub(vsAPI, subSpec{method: "GET", path: "/file_batches/{batch_id}"}))
-	route("POST", "/vector_stores/{id}/file_batches/{batch_id}/cancel", a.objSub(vsAPI, subSpec{method: "POST", path: "/file_batches/{batch_id}/cancel", audit: "vector_store.file_batch.cancel"}))
-	route("GET", "/vector_stores/{id}/file_batches/{batch_id}/files", a.objSub(vsAPI, subSpec{method: "GET", path: "/file_batches/{batch_id}/files", query: page}))
+	gw("POST", "/vector_stores/{id}/files", a.objSub(vsAPI, subSpec{method: "POST", path: "/files", body: true, audit: "vector_store.file.attach"}))
+	gw("GET", "/vector_stores/{id}/files", a.objSub(vsAPI, subSpec{method: "GET", path: "/files", query: page}))
+	gw("GET", "/vector_stores/{id}/files/{file_id}", a.objSub(vsAPI, subSpec{method: "GET", path: "/files/{file_id}"}))
+	gw("POST", "/vector_stores/{id}/files/{file_id}", a.objSub(vsAPI, subSpec{method: "POST", path: "/files/{file_id}", body: true, audit: "vector_store.file.update"}))
+	gw("DELETE", "/vector_stores/{id}/files/{file_id}", a.objSub(vsAPI, subSpec{method: "DELETE", path: "/files/{file_id}", audit: "vector_store.file.detach"}))
+	gw("GET", "/vector_stores/{id}/files/{file_id}/content", a.objSub(vsAPI, subSpec{method: "GET", path: "/files/{file_id}/content"}))
+	gw("POST", "/vector_stores/{id}/file_batches", a.objSub(vsAPI, subSpec{method: "POST", path: "/file_batches", body: true, audit: "vector_store.file_batch.create"}))
+	gw("GET", "/vector_stores/{id}/file_batches/{batch_id}", a.objSub(vsAPI, subSpec{method: "GET", path: "/file_batches/{batch_id}"}))
+	gw("POST", "/vector_stores/{id}/file_batches/{batch_id}/cancel", a.objSub(vsAPI, subSpec{method: "POST", path: "/file_batches/{batch_id}/cancel", audit: "vector_store.file_batch.cancel"}))
+	gw("GET", "/vector_stores/{id}/file_batches/{batch_id}/files", a.objSub(vsAPI, subSpec{method: "GET", path: "/file_batches/{batch_id}/files", query: page}))
 }
 
 // vectorSearchReply meters a search and runs the output guardrails over the retrieved text.

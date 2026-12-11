@@ -85,6 +85,7 @@ type App struct {
 	prompts  promptState              // stored prompts (/prompts, prompt_id on a request); see prompts_admin.go
 	pol      policyState              // guardrail policies and attachments (/policies); see policies.go
 	rt       realtimeState            // live Realtime API sessions; see realtime.go
+	vs       vsRegistry               // vector database connections of gateway-managed vector stores; see vs_backends.go
 
 	httpSrv  *http.Server
 	bg       sync.WaitGroup

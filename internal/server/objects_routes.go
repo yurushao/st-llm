@@ -23,10 +23,13 @@ func (a *App) registerObjectAPIs(mux *routeMux) {
 	route("GET", "/videos/{id}/content", a.handleVideoContent)
 	route("POST", "/videos/{id}/remix", a.handleVideoDerive("remix"))
 
-	a.registerVectorStores(route) // vector_stores.go
-	a.registerFineTuning(route)   // fine_tuning.go
-	a.registerAssistants(route)   // assistants.go
-	a.registerContainers(route)   // containers.go
+	a.registerVectorStores(route)      // vector_stores.go (+ gateway-managed stores, vs_managed.go)
+	a.registerSkills(mux)              // /v1/skills (skills.go)
+	a.registerEvals(route)             // /v1/evals (evals.go)
+	a.registerVectorStoreRegistry(mux) // /vector_store/*, /v1/rag/*, /vector_store/backends (vs_litellm.go, vs_backends.go)
+	a.registerFineTuning(route)        // fine_tuning.go
+	a.registerAssistants(route)        // assistants.go
+	a.registerContainers(route)        // containers.go
 
 	// stateless endpoints (endpoints_more.go)
 	route("POST", "/moderations", a.handleModerations)
