@@ -419,7 +419,10 @@ func (g *mcpGateway) callTool(ctx context.Context, c *mcpCaller, public string, 
 		}
 	}
 
-	guards := a.guardsFor(c.id)
+	guards, gerr := a.guardsFor(c.id)
+	if gerr != nil { // a guardrail policy cannot be honoured: fail closed
+		return finish(nil, &mcpCallErr{kind: "blocked", err: gerr})
+	}
 	note := func(v guardrail.Verdict) {
 		if v.Masked > 0 {
 			a.metrics.GuardrailEvent("mask", "mask")

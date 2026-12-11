@@ -118,6 +118,7 @@ func (a *App) registerRealtime(mux *routeMux) {
 	both("POST", "/realtime/calls", a.handleRealtimeCalls)
 	mux.HandleFunc("POST /openai/v1/realtime/calls", a.handleRealtimeCalls)
 	both("POST", "/realtime/calls/{call_id}/hangup", a.handleRealtimeHangup)
+	a.registerRealtimeTranslations(both) // /realtime/translations… (realtime_translation.go)
 }
 
 func realtimeDisabled() *core.Error {
@@ -284,7 +285,11 @@ func originAllowed(r *http.Request, allowed []string) bool {
 	return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
 }
 
-func (a *App) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
+func (a *App) handleRealtimeWS(w http.ResponseWriter, r *http.Request) { a.realtimeWS(w, r, false) }
+
+// realtimeWS serves a WebSocket session: a conversation / transcription session, or (translation) a translation
+// session on the provider's /realtime/translations (realtime_translation.go).
+func (a *App) realtimeWS(w http.ResponseWriter, r *http.Request, translation bool) {
 	st := a.newState(w, r, core.EndpointRealtime, core.FormatOpenAI)
 	st.log.Stream = true
 	rc := st.cfg.Realtime
@@ -306,6 +311,10 @@ func (a *App) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 		}
 		tok = t
 		st.useIdentity(id)
+		if (tok.Type == rtTranslation) != translation {
+			st.fail(rtTokenWrongEndpoint())
+			return
+		}
 	} else {
 		if cred != "" {
 			rq := r.Clone(r.Context())
@@ -340,7 +349,7 @@ func (a *App) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 	if tok != nil {
 		st.restoreTokenAttribution(tok)
 	}
-	if st.refuseRealtimeUnderToolGuard() {
+	if !st.selectRealtimeGuards() {
 		return
 	}
 	if !st.rateLimit() {
@@ -366,7 +375,7 @@ func (a *App) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 	lease, err := st.execute(req, func(ctx context.Context, dep *core.Deployment, upModel string) error {
 		// A transcription session is selected by intent; the provider takes the model from the session then.
 		uq := url.Values{}
-		if intent == "transcription" || (tok != nil && tok.Type == "transcription") {
+		if !translation && (intent == "transcription" || (tok != nil && tok.Type == "transcription")) {
 			uq.Set("intent", "transcription")
 		} else {
 			uq.Set("model", upModel)
@@ -374,6 +383,9 @@ func (a *App) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 		opt := provider.RealtimeDialOptions{
 			Query: uq.Encode(), Beta: beta, SafetyIdentifier: r.Header.Get("Openai-Safety-Identifier"),
 			HandshakeTimeout: rc.HandshakeTimeout.D(), MaxMessageBytes: int64(rc.MaxMessageKB) << 10,
+		}
+		if translation {
+			opt.Sub = "/translations"
 		}
 		if tok != nil {
 			opt.Bearer = tok.EK
@@ -402,6 +414,9 @@ func (a *App) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess := a.newRealtimeSession(st, client, up, "")
+	if translation {
+		sess.tr = newRTTranslationMeter(sess) // billed by audio duration (realtime_translation.go)
+	}
 	if !a.rt.add(sess, rc.MaxSessions) {
 		sess.end(ws.CloseTryAgainLater, "too many sessions", core.NewError(http.StatusServiceUnavailable, core.CodeNoDeployment, "Realtime 会话数已达上限"))
 		sess.finish()
@@ -540,7 +555,7 @@ func (a *App) handleRealtimeSecret(kind string) http.HandlerFunc {
 		}
 		body := st.body
 		session := body
-		if kind == "client_secrets" {
+		if rtNestedSession(kind) {
 			session, _ = body["session"].(map[string]any)
 			if session == nil {
 				session = map[string]any{}
@@ -550,10 +565,15 @@ func (a *App) handleRealtimeSecret(kind string) http.HandlerFunc {
 		switch {
 		case kind == "transcription_sessions":
 			typ = "transcription"
+		case kind == rtTranslationSecrets: // the translations route mints translation sessions and nothing else
+			typ = rtTranslation
+		case typ == rtTranslation:
+			st.fail(core.ErrBadRequest("translation 会话需使用 /v1/realtime/translations/client_secrets (Translation sessions require the translations endpoint)"))
+			return
 		case typ == "":
 			typ = "realtime"
 		}
-		if typ != "realtime" && typ != "transcription" {
+		if typ != "realtime" && typ != "transcription" && typ != rtTranslation {
 			st.fail(core.ErrBadRequest("不支持的会话类型 " + truncate(typ, 32) + " (supported session types: realtime, transcription; translation sessions require the translations endpoint, which this gateway does not serve)"))
 			return
 		}
@@ -589,7 +609,7 @@ func (a *App) handleRealtimeSecret(kind string) http.HandlerFunc {
 		if !okGuard {
 			return
 		}
-		if st.refuseRealtimeUnderToolGuard() {
+		if !st.checkRealtimeSessionTools(&session) {
 			return
 		}
 		if !st.rateLimit() {
@@ -614,7 +634,7 @@ func (a *App) handleRealtimeSecret(kind string) http.HandlerFunc {
 			}
 			setModel(sess, upModel)
 			var out map[string]any
-			if kind == "client_secrets" {
+			if rtNestedSession(kind) {
 				sess["type"] = typ
 				out = map[string]any{"session": sess}
 				if ea, ok := body["expires_after"].(map[string]any); ok {
@@ -801,6 +821,11 @@ func encodeCallBody(sdp []byte, session map[string]any) ([]byte, string, error) 
 // (a backend creating the call itself: the offer goes upstream with the deployment's key, as a multipart form
 // with the session configuration).
 func (a *App) handleRealtimeCalls(w http.ResponseWriter, r *http.Request) {
+	a.realtimeCalls(w, r, false)
+}
+
+// realtimeCalls serves POST /realtime/calls and (translation) POST /realtime/translations/calls.
+func (a *App) realtimeCalls(w http.ResponseWriter, r *http.Request, translation bool) {
 	st := a.newState(w, r, core.EndpointRealtime, core.FormatOpenAI)
 	rc := st.cfg.Realtime
 	if !*rc.Enabled {
@@ -821,7 +846,14 @@ func (a *App) handleRealtimeCalls(w http.ResponseWriter, r *http.Request) {
 		}
 		tok = t
 		st.useIdentity(id)
+		if (tok.Type == rtTranslation) != translation { // a token only opens calls of the kind it was minted for
+			st.fail(rtTokenWrongEndpoint())
+			return
+		}
 	} else if !st.authenticate() {
+		return
+	} else if translation {
+		st.fail(core.ErrBadRequest("translation 通话需使用 /v1/realtime/translations/client_secrets 签发的会话令牌 (translation calls take a client secret minted by the translations endpoint)"))
 		return
 	}
 	raw, rerr := io.ReadAll(http.MaxBytesReader(w, r.Body, rtMaxSDPBody))
@@ -902,7 +934,7 @@ func (a *App) handleRealtimeCalls(w http.ResponseWriter, r *http.Request) {
 	zero := 0
 	req.NumRetries = &zero
 	lease, err := st.execute(req, func(ctx context.Context, dep *core.Deployment, upModel string) error {
-		hr := provider.RealtimeHTTPRequest{Sub: "/calls", Accept: "application/sdp", Beta: r.Header.Get("Openai-Beta")}
+		hr := provider.RealtimeHTTPRequest{Sub: rtCallsSub(translation), Accept: "application/sdp", Beta: r.Header.Get("Openai-Beta")}
 		if tok != nil {
 			// The ephemeral secret already carries the session configuration: the offer goes up alone.
 			hr.Bearer, hr.Body, hr.ContentType = tok.EK, call.sdp, "application/sdp"
@@ -961,6 +993,7 @@ func (a *App) handleRealtimeCalls(w http.ResponseWriter, r *http.Request) {
 		}
 		dctx, cancel := context.WithTimeout(r.Context(), rc.HandshakeTimeout.D())
 		obs, derr := a.upstream.RealtimeDial(dctx, served, provider.RealtimeDialOptions{
+			Sub:   rtObserverSub(translation),
 			Query: "call_id=" + url.QueryEscape(callID), HandshakeTimeout: rc.HandshakeTimeout.D(), MaxMessageBytes: int64(rc.MaxMessageKB) << 10,
 		})
 		cancel()
@@ -970,6 +1003,9 @@ func (a *App) handleRealtimeCalls(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sess = a.newRealtimeSession(st, nil, obs, callID)
+		if translation {
+			sess.tr = newRTTranslationMeter(sess)
+		}
 		if !a.rt.add(sess, rc.MaxSessions) {
 			e := core.NewError(http.StatusServiceUnavailable, core.CodeNoDeployment, "Realtime 会话数已达上限或网关正在关闭, 通话未建立 (too many realtime sessions)")
 			e.RetryAfter = 5 * time.Second

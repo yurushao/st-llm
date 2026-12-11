@@ -46,8 +46,9 @@ import (
 // Storage and replicas: one document per guardrail in stllm_docs (kind "guardrail", id = the name, so a name
 // is unique across replicas). The replica that takes a write applies it at once; the others pick it up on
 // their next sync tick (10 seconds). The effective engine is the file's guardrails followed by the database
-// ones in name order; each database guardrail is compiled on its own, so one that no longer compiles is
-// skipped with a warning and never affects the others or the file's guardrails.
+// ones in the order they were created (LiteLLM runs guardrails in registration order); each database
+// guardrail is compiled on its own, so one that no longer compiles is skipped with a warning and never
+// affects the others or the file's guardrails.
 //
 // Ownership: a guardrail defined in the configuration file is owned by the file — it is listed (location
 // "config") but cannot be changed or deleted here, and its name cannot be reused.
@@ -93,8 +94,9 @@ type guardrailRegistry struct {
 }
 
 type builtGuardrail struct {
-	hash string            // of the stored document and the address policy it was compiled under
-	eng  *guardrail.Engine // nil when the document does not compile
+	hash    string            // of the stored document and the address policy it was compiled under
+	eng     *guardrail.Engine // nil when the document does not compile
+	created time.Time         // decides the position among the database guardrails
 }
 
 // setFileGuardrails installs the engine compiled from the configuration file (startup and reload) together
@@ -121,7 +123,15 @@ func (a *App) composeGuardrailsLocked() {
 		}
 		names = append(names, n)
 	}
-	sort.Strings(names)
+	// Registration order (LiteLLM's), by name where the times are equal: the guardrail created first runs
+	// first, and an update keeps its place. The order is the same on every replica.
+	sort.Slice(names, func(i, j int) bool {
+		a, b := g.built[names[i]], g.built[names[j]]
+		if !a.created.Equal(b.created) {
+			return a.created.Before(b.created)
+		}
+		return names[i] < names[j]
+	})
 	engines := make([]*guardrail.Engine, 0, len(names)+1)
 	engines = append(engines, g.file)
 	for _, n := range names {
@@ -173,7 +183,7 @@ func (a *App) syncGuardrails(ctx context.Context) error {
 			built[d.Name] = prev // unchanged: keep the compiled guardrail (and its warning already logged)
 			continue
 		}
-		b := &builtGuardrail{hash: hash}
+		b := &builtGuardrail{hash: hash, created: d.CreatedAt}
 		if eng, err := a.compileGuardrail(d.Name, d.Def, loopback); err != nil {
 			a.log.Warn("忽略无法加载的数据库护栏", "guardrail", d.Name, "id", d.ID, "err", err.Error())
 		} else {
@@ -454,6 +464,14 @@ func (a *App) sealGuardrailDef(plain map[string]any, id *auth.Identity) (stored 
 	if ferr != nil {
 		return nil, nil, ferr
 	}
+	if plain["type"] == "bedrock" && !id.IsMaster {
+		// Like an os.environ/ reference: only the master key may make a guardrail use the gateway's own
+		// AWS credentials (the definition names none).
+		if b, _ := plain["bedrock"].(map[string]any); b["aws_access_key_id"] == nil || b["aws_access_key_id"] == "" {
+			return nil, nil, core.ErrForbidden(core.CodePermissionDenied,
+				"只有主密钥可以创建使用网关自身 AWS 凭证的 Bedrock 护栏; 请在定义中提供 aws_access_key_id / aws_secret_access_key")
+		}
+	}
 	sort.Strings(addrs)
 	return out.(map[string]any), addrs, nil
 }
@@ -553,11 +571,11 @@ func emptySecretPaths(plain map[string]any) map[string]bool {
 var litellmOnlyGuardrails = map[string]bool{}
 
 func init() {
-	for _, n := range strings.Fields(`aporia bedrock dynamoai guardrails_ai lakera lakera_v2 hide-secrets hiddenlayer aim
+	for _, n := range strings.Fields(`aporia dynamoai guardrails_ai lakera lakera_v2 hide-secrets hiddenlayer aim
 		cato_networks pangea crowdstrike_aidr lasso pillar grayswan panw_prisma_airs cisco_ai_defense azure/prompt_shield
 		azure/text_moderations model_armor noma noma_v2 zscaler_ai_guard javelin enkryptai ibm_guardrails
 		mcp_security onyx promptguard xecguard prompt_security generic_guardrail_api qualifire
-		custom_code ovalix microsoft_purview semantic_guard mcp_end_user_permission akto
+		ovalix microsoft_purview semantic_guard mcp_end_user_permission akto
 		mcp_jwt_signer llm_as_a_judge deepkeep qostodian_nexus rubrik vigil_guard repelloai singulr headroom compresr
 		typesafe straiker alice reco agent_365 llm_shield_proxy conduct airia wingback decision_model collieai`) {
 		litellmOnlyGuardrails[n] = true
@@ -581,6 +599,37 @@ var litellmParamAliases = map[string]map[string]string{
 		"api_base": "openai_moderation.api_base",
 		"model":    "openai_moderation.model",
 	},
+	"bedrock": {
+		"guardrailIdentifier":          "bedrock.guardrail_identifier",
+		"guardrailVersion":             "bedrock.guardrail_version",
+		"aws_region_name":              "bedrock.aws_region_name",
+		"aws_access_key_id":            "bedrock.aws_access_key_id",
+		"aws_secret_access_key":        "bedrock.aws_secret_access_key",
+		"aws_session_token":            "bedrock.aws_session_token",
+		"aws_bedrock_runtime_endpoint": "bedrock.aws_bedrock_runtime_endpoint",
+	},
+}
+
+// customCodeTimeout translates LiteLLM's custom_code `timeout` (seconds, a number) into custom_code_timeout.
+func customCodeTimeout(def map[string]any, v any) error {
+	var secs float64
+	switch t := v.(type) {
+	case float64:
+		secs = t
+	case json.Number:
+		f, err := t.Float64()
+		if err != nil {
+			return paramErr("litellm_params.timeout", "timeout 必须是秒数")
+		}
+		secs = f
+	default:
+		return paramErr("litellm_params.timeout", "timeout 必须是秒数")
+	}
+	if !(secs > 0) || secs > 3600 {
+		return paramErr("litellm_params.timeout", "timeout 必须大于 0")
+	}
+	def["custom_code_timeout"] = time.Duration(secs * float64(time.Second)).String()
+	return nil
 }
 
 // setDefPath sets a dotted path in a definition, creating the maps on the way.
@@ -821,6 +870,12 @@ func parseGuardrailRequest(w http.ResponseWriter, r *http.Request, knownType str
 				if typ == "presidio" && k == "pii_entities_config" {
 					if perr := presidioEntities(req.def, val); perr != nil {
 						return nil, perr
+					}
+				} else if typ == "custom_code" && k == "timeout" {
+					if val != nil {
+						if terr := customCodeTimeout(req.def, val); terr != nil {
+							return nil, terr
+						}
 					}
 				} else if alias := litellmParamAliases[typ][k]; alias != "" {
 					setDefPath(req.def, alias, val)
@@ -1072,6 +1127,7 @@ func (a *App) registerGuardrails(rd, wr func(pattern string, h adminHandler)) {
 	wr("DELETE /guardrails/{id}", a.guardrailDelete)
 	rd("POST /guardrails/apply_guardrail", a.guardrailApply)
 	rd("POST /apply_guardrail", a.guardrailApply)
+	wr("POST /guardrails/custom_code/test", a.customCodeTest) // try a custom_code rule; see guardrail_customcode.go
 }
 
 func (a *App) guardrailList(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
@@ -1231,6 +1287,12 @@ func (a *App) guardrailUpdate(merge bool) adminHandler {
 		if req.hasInfo {
 			d.Info = req.info
 		}
+		if name != old.Name {
+			if refs := a.policyRefs(old.Name); len(refs) > 0 { // policies name guardrails: a rename would orphan them
+				return core.NewError(http.StatusConflict, core.CodeConflict, "护栏 "+truncate(old.Name, 64)+
+					" 被护栏策略引用, 不能改名 (guardrail is referenced by policies: "+truncate(strings.Join(refs, ", "), 300)+")")
+			}
+		}
 		if name != old.Name { // a rename: the new name is claimed first, then the old document removed
 			if err := a.putGuardrailDoc(r.Context(), d, true); err != nil {
 				var ce *core.Error
@@ -1282,6 +1344,10 @@ func (a *App) guardrailDelete(w http.ResponseWriter, r *http.Request, id *auth.I
 	d, err := a.writableGuardrail(r)
 	if err != nil {
 		return err
+	}
+	if refs := a.policyRefs(d.Name); len(refs) > 0 { // a policy would be left adding a guardrail that is gone
+		return core.NewError(http.StatusConflict, core.CodeConflict, "护栏 "+truncate(d.Name, 64)+
+			" 仍被护栏策略引用, 请先修改或删除这些策略 (guardrail is referenced by policies: "+truncate(strings.Join(refs, ", "), 300)+")")
 	}
 	bs, err := a.budgets()
 	if err != nil {

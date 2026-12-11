@@ -151,7 +151,7 @@ func googleMaskInputs(native map[string]any, fn func(string) string) map[string]
 func (a *App) googleGenerate(w http.ResponseWriter, r *http.Request, model, action string, stream bool) {
 	st := a.newState(w, r, core.EndpointGenerateContent, core.FormatGemini)
 	st.r = googleAuthed(r)
-	if !st.authenticate() || !st.readJSON() {
+	if !st.authenticate() || !st.readJSON() || !st.expandPrompt() { // expandPrompt: prompt_id is refused here
 		return
 	}
 	native := st.body
@@ -467,7 +467,7 @@ func (st *state) serveGeminiStream(src core.Stream, opt convert.GeminiResponseOp
 	}
 	out = st.gateToolStream(out) // tool_permission on streamed tool calls (a refusal ends the stream with an error)
 	var checker *guardrail.StreamChecker
-	if st.guards.HasOutput() {
+	if st.guards.HasOutput() && !st.gr.held { // held: already checked in full (guardrail_hold.go)
 		checker = st.guards.NewStreamChecker(st.r.Context())
 		out = &tapStream{src: out, fn: func(ev core.StreamEvent) bool {
 			if delta := convert.DeltaText(core.FormatOpenAI, ev); delta != "" {

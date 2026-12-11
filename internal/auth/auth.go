@@ -97,6 +97,7 @@ type Identity struct {
 	// TeamMetadata is the metadata of the bound team (nil without a team): read-only, shared with the
 	// cache. The data plane reads the guardrail controls from it (guardrails, disable_global_guardrails).
 	TeamMetadata map[string]any
+	TeamAlias    string    // alias of the bound team ("" without a team or alias): guardrail policies match on it
 	TeamRole     string    // the key owner's role in the key's team ("" when not a member); see identity.go
 	EndUser      string    // customer the request is attributed to, set by AttachEndUser
 	RegionOnly   string    // when set, only deployments of exactly this region may serve (customer region restriction)
@@ -331,6 +332,7 @@ func (s *Service) identityForKeyHash(ctx context.Context, hash, clientIP string)
 			}
 			id.TeamModels = te.rec.Models
 			id.TeamMetadata = te.rec.Metadata
+			id.TeamAlias = te.rec.Alias
 			id.TeamRPM, id.TeamTPM = te.rec.RPM, te.rec.TPM
 			id.CNOnly = id.CNOnly || te.rec.CNOnly
 			id.budgets = append(id.budgets, all(te.bud, te.wins)...)

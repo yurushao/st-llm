@@ -82,6 +82,8 @@ type App struct {
 	otelSink *observe.OTelSink        // the `otel:` exporter (nil = off)
 	sem      cache.SemanticIndex      // semantic cache index (nil = off); see semantic.go
 	guardReg guardrailRegistry        // guardrails registered at runtime (/guardrails); see guardrails_admin.go
+	prompts  promptState              // stored prompts (/prompts, prompt_id on a request); see prompts_admin.go
+	pol      policyState              // guardrail policies and attachments (/policies); see policies.go
 	rt       realtimeState            // live Realtime API sessions; see realtime.go
 
 	httpSrv  *http.Server
@@ -196,6 +198,12 @@ func New(ctx context.Context, cfgPath string) (*App, error) {
 	if err := a.syncGuardrails(ctx); err != nil {
 		a.log.Warn("加载数据库中的护栏失败, 仅使用配置文件中的护栏", "err", err)
 	}
+	if err := a.syncPrompts(ctx); err != nil {
+		a.log.Warn("加载数据库中的提示词失败", "err", err)
+	}
+	if err := a.syncPolicies(ctx); err != nil {
+		return nil, fmt.Errorf("加载护栏策略失败: %w", err) // fail closed: never serve without the policies in force
+	}
 	a.bg.Add(1)
 	go a.background()
 	a.bg.Add(1)
@@ -277,6 +285,12 @@ func (a *App) background() {
 			}
 			if err := a.syncGuardrails(ctx); err != nil {
 				a.log.Warn("同步数据库护栏失败", "err", err)
+			}
+			if err := a.syncPrompts(ctx); err != nil {
+				a.log.Warn("同步数据库提示词失败", "err", err)
+			}
+			if err := a.syncPolicies(ctx); err != nil {
+				a.log.Warn("同步护栏策略失败", "err", err)
 			}
 			cancel()
 		case <-purgeTick.C:
@@ -440,6 +454,9 @@ func (a *App) Reload(ctx context.Context) error {
 	}
 	a.cfg.Store(cfg)
 	a.setFileGuardrails(eng) // keeps the guardrails registered at runtime
+	if err := a.syncPolicies(ctx); err != nil {
+		a.log.Warn("重载时同步护栏策略失败", "err", err)
+	}
 	a.applyPolicy(cfg)
 	a.dbModelsMu.Lock()
 	a.dbModelSig = ""
@@ -571,6 +588,7 @@ func (a *App) Handler() http.Handler {
 	llm("/images/generations", a.handleGeneric(core.EndpointImages))
 	llm("/images/edits", a.handleImageEdit) // multipart; see images_edit.go
 	llm("/rerank", a.handleGeneric(core.EndpointRerank))
+	mux.HandleFunc("POST /v2/rerank", a.handleGeneric(core.EndpointRerank)) // Cohere's v2 path (LiteLLM serves it too)
 	llm("/audio/speech", a.handleGeneric(core.EndpointSpeech))
 	llm("/audio/transcriptions", a.handleGeneric(core.EndpointTranscription))
 	mux.HandleFunc("GET /v1/models", a.handleModels)

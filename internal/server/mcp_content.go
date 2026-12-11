@@ -312,7 +312,11 @@ func (op *mcpReadOp) admit(ctx context.Context) *mcpCallErr {
 		}
 		op.ticket = t
 	}
-	op.guards = a.guardsFor(op.c.id)
+	guards, gerr := a.guardsFor(op.c.id)
+	if gerr != nil { // a guardrail policy cannot be honoured: fail closed
+		return &mcpCallErr{kind: "blocked", err: gerr}
+	}
+	op.guards = guards
 	return nil
 }
 

@@ -290,6 +290,17 @@ func newHookServer(t *testing.T) *hookServer {
 	return hs
 }
 
+func (hs *hookServer) sawAuth(v string) bool {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	for _, a := range hs.auth {
+		if a == v {
+			return true
+		}
+	}
+	return false
+}
+
 func (hs *hookServer) lastAuth() string {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
@@ -395,7 +406,9 @@ func TestGuardrailRegistrySecretsAndSSRF(t *testing.T) {
 	}
 	noSecret("env create", r)
 	envKey, _ := h.genKey(map[string]any{"guardrails": []string{"env1"}})
-	if !blockedChat(h, envKey, "forbidden") || hook.lastAuth() != "Bearer from-env-s3cret" {
+	// A text every guardrail lets through reaches each of them, whatever their order (database guardrails run
+	// in creation order; the one created earlier in this test would otherwise block first).
+	if !blockedChat(h, envKey, "forbidden") || blockedChat(h, envKey, "fine with every hook") || !hook.sawAuth("Bearer from-env-s3cret") {
 		t.Fatalf("env reference not resolved: %q", hook.lastAuth())
 	}
 

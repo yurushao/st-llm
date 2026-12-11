@@ -40,8 +40,10 @@ type rtSession struct {
 	lease      *router.Lease
 	ticket     ratelimit.Ticket
 	guards     *guardrail.Set
-	row        core.SpendLog // the session's own spend row (template of the response rows)
-	callID     string        // WebRTC call under observation ("" for a proxied WebSocket)
+	tg         *rtToolGuard        // tool_permission enforcement; nil when no such guardrail governs the caller
+	tr         *rtTranslationMeter // duration metering of a translation session; nil for every other session
+	row        core.SpendLog       // the session's own spend row (template of the response rows)
+	callID     string              // WebRTC call under observation ("" for a proxied WebSocket)
 	storeText  bool
 	registered bool // guarded by realtimeState.mu
 
@@ -80,7 +82,11 @@ func (a *App) newRealtimeSession(st *state, client, up *ws.Conn, callID string) 
 		client: client, up: up, ended: make(chan struct{}), started: map[string]time.Time{},
 	}
 	s.storeText = st.cfg.General.StorePrompts && *st.cfg.Realtime.LogEvents
-	s.guards = a.guard.Load().Select(st.id.Guardrails)
+	s.guards = st.guards // the selection of the request that opened the session: key, team, policies (guardrail_request.go)
+	if !st.gr.selected {
+		s.guards = a.guard.Load().Select(st.id.Guardrails)
+	}
+	s.tg = newRTToolGuard(s, st.guards)
 	s.row.ModelGroup, s.row.DeploymentID, s.row.Provider = st.lease.Group, s.dep.ID, s.dep.Provider
 	s.row.UpstreamModel, s.row.Attempts, s.row.FallbackFrom = s.upModel, st.lease.Attempts, st.lease.FallbackFrom
 	s.row.Stream = true
@@ -189,10 +195,24 @@ func (s *rtSession) pump(src, dst *ws.Conn, fromClient bool) {
 			return
 		}
 		s.last.Store(time.Now().UnixNano())
+		if s.tg != nil { // tool_permission guardrails (realtime_toolguard.go); nil for every other caller
+			var drop bool
+			if fromClient {
+				data, drop = s.tg.client(op, data)
+			} else {
+				data, drop = s.tg.upstream(op, data)
+			}
+			if drop {
+				continue
+			}
+		}
 		if op == ws.OpText && fromClient {
 			var drop bool
 			if data, drop = s.inspectClient(data); drop {
 				continue
+			}
+			if s.tr != nil { // translation sessions are metered by the audio the client sends
+				s.tr.client(data)
 			}
 		}
 		var werr error
@@ -418,6 +438,9 @@ func (s *rtSession) inspectClient(data []byte) (out []byte, drop bool) {
 
 // observeUpstream meters the provider's events.
 func (s *rtSession) observeUpstream(data []byte) {
+	if s.tr != nil { // translation sessions carry no usage events: realtime_translation.go meters them
+		s.tr.upstream(data)
+	}
 	switch convert.RealtimeEventType(data) {
 	case "response.done":
 		resp, ok := convert.ParseRealtimeResponseDone(data, s.storeText, rtMaxLoggedText)
@@ -506,6 +529,9 @@ func (s *rtSession) bill(respID string, u core.Usage, hasUsage bool, text string
 // finish releases what the session held and writes its own row: no tokens and no cost (those are on the response
 // rows, which carry this row's request id as their session id), the duration, how it ended, and a summary.
 func (s *rtSession) finish() {
+	if s.tr != nil {
+		s.tr.flush() // bill what is left of a translation session before its own row is written
+	}
 	s.mu.Lock()
 	total, cost, responses := s.total, s.cost, s.responses
 	code, reason, cause := s.endCode, s.endReason, s.endErr

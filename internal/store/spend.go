@@ -447,14 +447,15 @@ func logArgs(l *core.SpendLog, requestID string) ([logColCount]any, error) {
 type spendExtra struct {
 	CostBreakdown *core.CostBreakdown `json:"cost_breakdown,omitempty"`
 	GuardrailInfo json.RawMessage     `json:"guardrail_information,omitempty"`
+	Prompt        *core.PromptUse     `json:"prompt_management_metadata,omitempty"`
 }
 
 // logExtra returns the value of the extra column: NULL when the row carries no optional detail.
 func logExtra(l *core.SpendLog) (any, error) {
-	if l.CostBreakdown == nil && len(l.GuardrailInfo) == 0 {
+	if l.CostBreakdown == nil && len(l.GuardrailInfo) == 0 && l.Prompt == nil {
 		return nil, nil
 	}
-	s, err := toJSON(spendExtra{CostBreakdown: l.CostBreakdown, GuardrailInfo: l.GuardrailInfo})
+	s, err := toJSON(spendExtra{CostBreakdown: l.CostBreakdown, GuardrailInfo: l.GuardrailInfo, Prompt: l.Prompt})
 	if err != nil {
 		return nil, err
 	}
@@ -481,6 +482,7 @@ func scanLog(r rowScanner) (*core.SpendLog, error) {
 		if err := fromJSON(extra.String, &x); err == nil { // an unreadable detail never hides the row
 			l.CostBreakdown = x.CostBreakdown
 			l.GuardrailInfo = x.GuardrailInfo
+			l.Prompt = x.Prompt
 		}
 	}
 	l.StartTime, l.EndTime = fromMs(start), fromMs(end)

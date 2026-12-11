@@ -67,7 +67,7 @@ func (a *App) handleGeneric(endpoint string) http.HandlerFunc {
 		} else if !st.readJSON() {
 			return
 		}
-		if !st.resolveModel() {
+		if !st.expandPrompt() || !st.resolveModel() { // expandPrompt: prompt_id is refused here; see prompt_request.go
 			return
 		}
 		var text bytes.Buffer
@@ -173,6 +173,9 @@ func (a *App) handleGeneric(endpoint string) http.HandlerFunc {
 		usage, ok := convert.UsageFromOpenAI(resp.Body)
 		if !ok {
 			usage = core.Usage{PromptTokens: st.est, Estimated: true}
+		}
+		if endpoint == core.EndpointRerank { // search units and token usage of the normalised answer (rerank_usage.go)
+			usage = st.rerankUsage(dep, resp.Body)
 		}
 		if endpoint == core.EndpointImages {
 			var img struct {

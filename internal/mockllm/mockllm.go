@@ -121,9 +121,11 @@ func (s *Server) Handler() http.Handler {
 	both("/rerank", s.rerank)
 	both("/audio/speech", s.speech)
 	both("/audio/transcriptions", s.transcribe)
+	both("/moderations", s.moderations) // keyword stand-in for OpenAI Moderations (guardrail_fakes.go)
 	s.registerResources(mux)
 	s.registerCloud(mux)    // Gemini / Vertex AI / Bedrock fakes (cloud_*.go)
 	s.registerRealtime(mux) // OpenAI Realtime API fake: WebSocket + client_secrets / calls (realtime.go)
+	s.registerVendors(mux)  // non-OpenAI-compatible provider APIs under their own prefixes (vendors.go)
 	// Azure-style path
 	mux.HandleFunc("POST /openai/deployments/{dep}/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Api-Key")

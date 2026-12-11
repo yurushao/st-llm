@@ -680,11 +680,17 @@ func (st *state) attributeUnrouted() {
 }
 
 // clientError maps a gateway error to what the client is told. An upstream timeout is 504 by default and
-// 408 (LiteLLM's status) when router.timeout_status says so; the router always sees the original.
+// 408 (LiteLLM's status) when router.timeout_status says so; an unreachable upstream is 502 by default and 500
+// (LiteLLM's status) when router.connect_error_status says so. The router always sees the original.
 func (st *state) clientError(e *core.Error) *core.Error {
 	if e.Code == core.CodeUpstreamTimeout && e.Status == http.StatusGatewayTimeout && st.cfg.Router.TimeoutStatus == http.StatusRequestTimeout {
 		c := *e
 		c.Status = http.StatusRequestTimeout
+		return &c
+	}
+	if e.Transport && e.Status == http.StatusBadGateway && st.cfg.Router.ConnectErrorStatus == http.StatusInternalServerError {
+		c := *e
+		c.Status = http.StatusInternalServerError
 		return &c
 	}
 	return e
@@ -905,7 +911,7 @@ func (a *App) handleChat(format string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		st := a.newState(w, r, endpoint, format)
 		// mcpToolsHook: gateway MCP servers attached as tools (type "mcp", server_url "litellm_proxy"); see mcp_chat.go
-		if !st.authenticate() || !st.readJSON() || a.mcpToolsHook(st, false) || !st.resolveModel() {
+		if !st.authenticate() || !st.readJSON() || !st.expandPrompt() || a.mcpToolsHook(st, false) || !st.resolveModel() {
 			return
 		}
 		ok := st.applyInputGuardrails(func(fn func(string) string) {
@@ -1196,7 +1202,7 @@ func (st *state) serveStream(src core.Stream, injectedUsage bool, cacheKey strin
 		st.log.ResponseID = streamEventID(first.Data)
 	}
 	var checker *guardrail.StreamChecker
-	if st.guards.HasOutput() {
+	if st.guards.HasOutput() && !st.gr.held { // held: already checked in full (guardrail_hold.go)
 		checker = st.guards.NewStreamChecker(st.r.Context()).Report(st.guards, st.gr.rec)
 		cacheKey = ""
 	}

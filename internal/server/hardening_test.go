@@ -245,8 +245,9 @@ func TestModelGuardAddressPolicy(t *testing.T) {
 	}
 }
 
-// Realtime traffic is not evaluated against tool-permission rules, so a caller governed by such a guardrail must
-// be refused a session instead of silently escaping the control.
+// The events of a WebRTC call do not pass through the gateway, so a caller governed by a tool_permission
+// guardrail must be refused a call instead of silently escaping the control. (WebSocket sessions are inspected:
+// see realtime_toolguard_test.go. A session token is minted: it only works at this gateway.)
 func TestRealtimeRefusedUnderToolPermissionGuardrail(t *testing.T) {
 	h := newRealtimeHarness(t, `
 guardrails:
@@ -258,13 +259,16 @@ guardrails:
       - { id: deny-shell, tool_name: "shell", decision: deny }
 `)
 	key, _ := h.genKey(map[string]any{"models": []string{"rt"}})
-	body := map[string]any{"model": "rt", "session": map[string]any{"type": "realtime", "model": "rt"}}
 	before := h.mock.Total()
-	r := h.do("POST", "/v1/realtime/client_secrets", key, body)
+	r := h.do("POST", "/v1/realtime/calls?model=rt", key, "v=0\r\n", "Content-Type", "application/sdp")
 	if r.Status != 403 || errCode(t, r) != "permission_denied" {
-		t.Fatalf("client_secrets under a tool_permission guardrail: %d %s", r.Status, r.Body)
+		t.Fatalf("WebRTC call under a tool_permission guardrail: %d %s", r.Status, r.Body)
 	}
 	if h.mock.Total() != before {
 		t.Fatal("the refused request reached the upstream")
+	}
+	body := map[string]any{"model": "rt", "session": map[string]any{"type": "realtime", "model": "rt"}}
+	if r := h.do("POST", "/v1/realtime/client_secrets", key, body); r.Status != 200 {
+		t.Fatalf("client_secrets under a tool_permission guardrail: %d %s", r.Status, r.Body)
 	}
 }

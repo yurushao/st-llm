@@ -170,7 +170,7 @@ type respCall struct {
 func (a *App) handleResponses(w http.ResponseWriter, r *http.Request) {
 	st := a.newState(w, r, core.EndpointResponses, core.FormatOpenAI)
 	// mcpToolsHook: gateway MCP servers attached as tools (type "mcp", server_url "litellm_proxy"); see mcp_chat.go
-	if !st.authenticate() || !st.readJSON() || a.mcpToolsHook(st, true) || !st.resolveModel() {
+	if !st.authenticate() || !st.readJSON() || !st.expandPrompt() || a.mcpToolsHook(st, true) || !st.resolveModel() {
 		return
 	}
 	if !applyAttributionHeaders(st) {
@@ -530,7 +530,7 @@ func (rs *respCall) serveStream(src core.Stream) {
 	}
 
 	var checker *guardrail.StreamChecker
-	if st.guards.HasOutput() {
+	if st.guards.HasOutput() && !st.gr.held { // held: already checked in full (guardrail_hold.go)
 		checker = st.guards.NewStreamChecker(st.r.Context()).Report(st.guards, st.gr.rec)
 	}
 	if st.outputGuarded() {

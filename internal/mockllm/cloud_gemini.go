@@ -222,6 +222,7 @@ func (s *Server) registerCloud(mux *http.ServeMux) {
 	}
 	s.registerVertex(mux)
 	s.registerBedrock(mux)
+	s.registerGuardrailFakes(mux) // Bedrock ApplyGuardrail (guardrail_fakes.go)
 }
 
 // splitModelAction splits "gemini-2.5-flash:generateContent" on the LAST colon.

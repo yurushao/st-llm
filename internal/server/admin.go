@@ -112,6 +112,8 @@ func (a *App) registerAdmin(mux *routeMux) {
 	rd("GET /health", a.healthProbe)
 	a.registerRuntime(mux, rd, wr) // sessions, request queue, runtime router settings, credentials; see runtime_routes.go
 	a.registerGuardrails(rd, wr)   // runtime guardrail registry; see guardrails_admin.go
+	a.registerPrompts(mux, rd, wr) // prompt management; see prompts_admin.go
+	a.registerPolicies(rd, wr)     // guardrail policies; see policies.go
 	metrics := a.admin(false, func(w http.ResponseWriter, r *http.Request, _ *auth.Identity) error {
 		a.metrics.Handler().ServeHTTP(w, r)
 		return nil
@@ -1737,7 +1739,7 @@ func (a *App) adminStatus(w http.ResponseWriter, r *http.Request, id *auth.Ident
 func (a *App) providers(w http.ResponseWriter, _ *http.Request, _ *auth.Identity) error {
 	data := []any{}
 	for _, p := range preset.All() {
-		data = append(data, map[string]any{"name": p.Name, "label": p.Label, "api_base": p.APIBase, "format": p.Format, "region": p.Region})
+		data = append(data, providerEntry(p)) // providers_matrix.go
 	}
 	writeJSON(w, 200, map[string]any{"data": data})
 	return nil

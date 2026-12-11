@@ -31,7 +31,9 @@ func (st *state) fromRole(fn func(string) string) func(role, text string) string
 // returns true after answering the request with an error; the upstream call is billed either way.
 // Nothing is masked: only a block is enforced.
 func (st *state) transcriptBlocked(resp *provider.Response, usage core.Usage, cost float64) bool {
-	st.guards = st.a.guard.Load().Select(st.id.Guardrails)
+	if !st.gr.selected { // normally selectGuards ran for the request (form fields); keep its full selection
+		st.guards = st.a.guard.Load().Select(st.id.Guardrails)
+	}
 	if !st.guards.HasToolResultChecks() {
 		return false
 	}

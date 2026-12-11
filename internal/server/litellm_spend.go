@@ -59,6 +59,9 @@ func spendLogView(l *core.SpendLog) map[string]any {
 		meta["guardrail_information"] = l.GuardrailInfo
 		meta["applied_guardrails"] = guardInfoNames(l.GuardrailInfo)
 	}
+	if l.Prompt != nil { // LiteLLM's metadata.prompt_management_metadata (without prompt_variables); see prompt_request.go
+		meta["prompt_management_metadata"] = l.Prompt
+	}
 	tags := l.Tags
 	if tags == nil {
 		tags = []string{}

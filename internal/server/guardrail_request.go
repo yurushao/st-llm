@@ -44,6 +44,7 @@ const (
 	guardMetaDisable    = "disable_global_guardrails"
 	guardMetaDisableOne = "disable_global_guardrail"
 	guardMetaOptOut     = "opted_out_global_guardrails"
+	guardMetaPolicies   = "policies" // policies bound to a key or team by name; see policy_request.go
 	guardInfoFlag       = "include_guardrail_response"
 	guardInfoField      = "guardrail_information"
 	maxRequestGuards    = 32
@@ -55,7 +56,7 @@ const (
 
 // guardControlKeys are the metadata keys that decide which guardrails run. Only a global administrator may
 // change them on a key or team (see guardControlsChanged).
-var guardControlKeys = [...]string{guardMetaList, guardMetaDisable, guardMetaDisableOne, guardMetaOptOut}
+var guardControlKeys = [...]string{guardMetaList, guardMetaDisable, guardMetaDisableOne, guardMetaOptOut, guardMetaPolicies, promptMetaList}
 
 // guardState is the guardrail bookkeeping of one request. The zero value means "nothing to report".
 type guardState struct {
@@ -65,6 +66,8 @@ type guardState struct {
 	selected bool
 	// passthrough: the body the upstream receives is not st.body, so a rewrite cannot be applied.
 	noRewrite bool
+	// held: the stream is held back and checked in full (guardrail_hold.go); no StreamChecker runs on it.
+	held bool
 }
 
 func metaStrings(v any) []string {
@@ -179,11 +182,6 @@ func teamForbidsRequestGuardrails(id *auth.Identity) bool {
 	return isBool && !b
 }
 
-// guardsFor selects the guardrails for a caller outside a model request (MCP calls, router helper calls).
-func (a *App) guardsFor(id *auth.Identity) *guardrail.Set {
-	return a.guard.Load().SelectWith(identitySelection(id))
-}
-
 // requestGuardrails reads what the request says about guardrails. It returns the names it asks for,
 // whether it asks for the report, and an error for a request that tries to switch guardrails off.
 func requestGuardrails(body map[string]any) (names []string, info bool, err *core.Error) {
@@ -278,9 +276,18 @@ func (st *state) selectGuards() bool {
 	if st.body != nil {
 		stripGuardMetadata(st.body)
 	}
+	// Guardrail policies (policy_request.go): nil unless a policy or attachment exists.
+	if pe := st.a.pol.eng.Load(); pe != nil || st.body[policyBodyField] != nil {
+		if !st.applyPolicies(pe, eng, &sel) {
+			return false
+		}
+	}
 	st.guards = eng.SelectWith(sel)
 	if !st.guards.Empty() {
 		st.gr.rec = &guardrail.Recorder{}
+		if st.guards.NeedsRequestInfo() { // custom_code rules read facts of the request; see guardrail_customcode.go
+			st.r = st.r.WithContext(guardrail.WithRequestInfo(st.r.Context(), st.requestInfo()))
+		}
 	}
 	return true
 }
@@ -437,6 +444,10 @@ func (st *state) noteToolBlock(v *guardrail.ToolVerdict) {
 // verdict (block_code_execution on a request, as LiteLLM does): status 200, finish reason content_filter,
 // zero usage, the model never called.
 func (st *state) replyBlocked(v guardrail.Verdict) {
+	if !replyCapable(st.endpoint) { // no completion to put the message in: an ordinary block
+		st.blocked(v)
+		return
+	}
 	st.a.metrics.GuardrailEvent(v.Guardrail, "block")
 	st.a.alerter.Notify(core.Alert{
 		Type: "guardrail", Level: "warn", Title: "内容护栏拦截了一次请求",
@@ -580,7 +591,7 @@ func (g *toolGatedStream) Close() error { return g.gate.Close() }
 func (st *state) gateToolStream(s core.Stream) core.Stream {
 	gate := guardrail.Gate(s, st.guards)
 	if gate == nil {
-		return s
+		return st.holdStream(s) // s itself unless an output guardrail needs the complete output
 	}
 	gate.OnVerdict = func(v *guardrail.ToolVerdict, started time.Time) {
 		st.gr.rec.Tools(st.guards, guardrail.ModePostCall, started, v)
@@ -590,7 +601,7 @@ func (st *state) gateToolStream(s core.Stream) core.Stream {
 			}
 		}
 	}
-	return &toolGatedStream{gate: gate, st: st}
+	return st.holdStream(&toolGatedStream{gate: gate, st: st})
 }
 
 // guardHeaders sets the response headers that report the guardrails of the request: the names of those that
@@ -782,6 +793,9 @@ func guardControlAudit(changed []string, next map[string]any) map[string]any {
 // LiteLLM lets only proxy admins set disable_global_guardrails on a key or team; a team admin cannot exempt
 // its own team. The same holds here, and extends to metadata.guardrails and opted_out_global_guardrails.
 func applyGuardControls(id *auth.Identity, entity string, p patch, old map[string]any, meta *map[string]any) ([]string, error) {
+	if err := foldPromptList(p, old, meta); err != nil { // LiteLLM's top-level `prompts` of a key / team; see prompt_request.go
+		return nil, err
+	}
 	if p.has(guardMetaDisable) && !p.isNull(guardMetaDisable) {
 		var on bool
 		if err := pget(p, guardMetaDisable, &on); err != nil {
