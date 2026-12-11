@@ -430,6 +430,7 @@ const ICONS = {
   orgs: ['M5.500 2h5v3.500h-5z', 'M1.500 10.500h4V14h-4zM10.500 10.500h4V14h-4z', 'M8 5.500V8M3.500 10.500V8h9v2.500'],
   tags: ['M2 2.500h5.500l6.500 6.500-5 5L2.500 7.500z', 'M5.250 5.250h.010'],
   sessions: ['M2 3h9v6H6l-2.500 2.500V9H2z', 'M11 6h3v5.500h-1.500V13.500L10 11.500H7.500'],
+  objects: ['M8 1.5l5.5 3v7L8 14.500 2.500 11.500v-7z', 'M2.500 4.500L8 7.500l5.500-3M8 7.500v7'],
   routing: ['M2 4h3.500l5 8H14M2 12h3.500l1.300-2.100M9.200 6.100L10.500 4H14', 'M12 2l2 2-2 2M12 10l2 2-2 2'],
   credentials: ['M3 7h10v7H3z', 'M5.500 7V4.750a2.500 2.500 0 0 1 5 0V7', 'M8 10v1.500'],
   projects: ['M2 4.500h4l1.500 1.500H14v7.500H2z', 'M2 4.500V3h4'],
@@ -535,6 +536,14 @@ const ACTIONS = {
   'settings.update': '修改系统设置', 'sso.login': '企业账号登录',
   'mcp_server.create': '添加 MCP 服务', 'mcp_server.update': '修改 MCP 服务', 'mcp_server.delete': '删除 MCP 服务', 'mcp_server.probe': '探测 MCP 服务',
   'mcp_toolset.create': '创建 MCP 工具集', 'mcp_toolset.update': '修改 MCP 工具集', 'mcp_toolset.delete': '删除 MCP 工具集',
+  'video.create': '提交视频任务', 'video.remix': '重混视频', 'video.edits': '编辑视频', 'video.extensions': '延长视频', 'video.delete': '删除视频',
+  'vector_store.create': '创建向量库', 'vector_store.update': '修改向量库', 'vector_store.delete': '删除向量库',
+  'vector_store.file.attach': '向量库添加文件', 'vector_store.file.update': '修改向量库文件属性', 'vector_store.file.detach': '向量库移除文件',
+  'vector_store.file_batch.create': '向量库批量添加文件', 'vector_store.file_batch.cancel': '取消向量库批量添加',
+  'fine_tuning.create': '创建微调任务', 'fine_tuning.cancel': '取消微调任务', 'fine_tuning.pause': '暂停微调任务', 'fine_tuning.resume': '恢复微调任务', 'fine_tuning.register': '将微调模型注册为模型',
+  'assistant.create': '创建助手', 'assistant.update': '修改助手', 'assistant.delete': '删除助手',
+  'thread.create': '创建线程', 'thread.update': '修改线程', 'thread.delete': '删除线程', 'thread.message.delete': '删除线程消息', 'thread.run.create': '发起助手 Run', 'thread.run.cancel': '取消助手 Run',
+  'container.create': '创建容器', 'container.delete': '删除容器', 'container.file.create': '容器添加文件', 'container.file.delete': '容器删除文件',
 };
 function shortHash(s) { s = String(s || ''); return s.length > 14 ? s.slice(0, 12) + '…' : s; }
 function badge(text, cls) { return h('span', { class: 'badge ' + (cls || '') }, text); }
@@ -1065,6 +1074,7 @@ const PAGES = [
   { id: 'prompts', title: '提示词', icon: 'prompts', render: pagePrompts },
   { id: 'logs', title: '调用日志', icon: 'logs', render: pageLogs, sec: '观测', ta: true },
   { id: 'sessions', title: '会话', icon: 'sessions', render: pageSessions, ta: true },
+  { id: 'objects', title: '任务与对象', icon: 'objects', render: pageObjects },
   { id: 'audit', title: '审计日志', icon: 'audit', render: pageAudit },
   { id: 'system', title: '系统', icon: 'system', render: pageSystem, sec: '系统' },
 ];
@@ -3094,7 +3104,9 @@ async function pageLogs(root, params, alive) {
   const key = sel(keyOpts, params.api_key || '');
   const team = sel([['', '全部团队']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), S.ta ? S.ta.team : (params.team_id || ''), { disabled: !!S.ta });
   const status = sel([['', '全部状态'], ['success', '成功'], ['failure', '失败'], ['blocked', '已拦截'], ['cancelled', '已取消']], params.status || '');
-  const KIND_OPTS = [['', '全部类型'], [MCP_ENDPOINTS, 'MCP（全部）'], ['mcp_tool_call', 'MCP 工具调用'], ['mcp_prompt_get', 'MCP 提示词'], ['mcp_resource_read', 'MCP 资源读取']];
+  const KIND_OPTS = [['', '全部类型'], [MCP_ENDPOINTS, 'MCP（全部）'], ['mcp_tool_call', 'MCP 工具调用'], ['mcp_prompt_get', 'MCP 提示词'], ['mcp_resource_read', 'MCP 资源读取'],
+    ['videos', '视频生成'], ['vector_stores', '向量库与检索'], ['fine_tuning', '微调'], ['assistants,threads', '助手 / 线程 / Run'], ['containers', '容器'],
+    ['files,batches', '文件与批任务'], ['moderations', '内容审核'], ['ocr', 'OCR'], ['search', '联网搜索'], ['image_variations', '图片变体'], ['translations', '语音翻译']];
   if (params.endpoint && !KIND_OPTS.some(o => o[0] === params.endpoint)) KIND_OPTS.push([params.endpoint, params.endpoint]);
   const kind = sel(KIND_OPTS, params.endpoint || '');
   const rid = inp({ type: 'search', placeholder: '请求 ID 或响应 ID', value: params.request_id || '' });
@@ -3196,6 +3208,128 @@ async function pageLogs(root, params, alive) {
       bodySec('请求内容', l.request_body), bodySec('响应内容', l.response_body),
       !l.request_body && !l.response_body ? h('p', { class: 'sub', style: 'margin-top:16px' }, '这条记录没有保存请求与响应内容。需要时可在配置文件中开启 store_prompts。') : null,
     ] });
+  }
+}
+
+// ---------- 任务与对象 ----------
+// The gateway's ownership index of upstream objects: who created what, on which deployment, in which state, at
+// what cost. Read-only apart from registering the model a fine-tuning job produced.
+const OBJ_KINDS = [['video', '视频任务'], ['vector_store', '向量库'], ['ft_job', '微调任务'], ['assistant', '助手'], ['thread', '线程'], ['run', '助手 Run'], ['container', '容器'], ['file', '文件'], ['batch', '批任务']];
+const OBJ_STATUS = { completed: ['已完成', 'ok'], succeeded: ['已成功', 'ok'], processed: ['已处理', 'ok'], queued: ['排队中', ''], in_progress: ['进行中', 'accent'], running: ['进行中', 'accent'],
+  validating_files: ['校验文件', 'accent'], validating: ['校验中', 'accent'], finalizing: ['收尾中', 'accent'], requires_action: ['等待工具结果', 'warn'], paused: ['已暂停', 'warn'], cancelling: ['取消中', 'warn'],
+  failed: ['失败', 'bad'], cancelled: ['已取消', ''], expired: ['已过期', ''], incomplete: ['未完成', 'warn'] };
+function objStatus(o) {
+  if (!o.status) return h('span', { class: 'muted' }, '—');
+  const s = OBJ_STATUS[o.status] || [o.status, ''];
+  return h('span', { class: 'badge plain ' + s[1] }, s[0]);
+}
+function objOwner(o, teams) {
+  const own = String(o.owner || '');
+  if (own === 'master') return '主密钥';
+  if (own.startsWith('team:')) return ['团队 ', teamName(teams, own.slice(5))];
+  if (own.startsWith('key:')) return ['密钥 ', o.key_alias || h('span', { class: 'mono' }, shortHash(own.slice(4)))];
+  if (own.startsWith('user:')) return ['用户 ', h('span', { class: 'mono' }, own.slice(5))];
+  return own;
+}
+function objUsage(o) {
+  if (o.kind === 'video') return o.seconds ? fmtInt(o.seconds) + ' 秒' + (o.size ? ' · ' + o.size : '') : (o.size || null);
+  if (o.tokens) return fmtInt(o.tokens) + ' tokens';
+  return null;
+}
+async function pageObjects(root, params, alive) {
+  const teams = await allTeams();
+  if (!alive()) return;
+  const kind = sel(OBJ_KINDS, OBJ_KINDS.some(k => k[0] === params.kind) ? params.kind : 'video');
+  const q = inp({ type: 'search', placeholder: '对象 ID、名称、所有者或模型', value: params.q || '' });
+  const billed = k => k === 'video' || k === 'ft_job' || k === 'run' || k === 'batch';
+  const list = listView({
+    pageSize: 50,
+    columns: [
+      { title: '创建时间', cell: o => o.created_at ? h('span', { class: 'num nowrap' }, fmtTime(new Date(o.created_at * 1000).toISOString())) : null },
+      { title: '对象', cell: o => [h('div', { class: 'cell-main mono', title: o.id }, shortHash(o.id)), o.name ? h('div', { class: 'cell-sub' }, o.name) : (o.purpose ? h('div', { class: 'cell-sub' }, '用途 ' + o.purpose) : null)] },
+      { title: '所有者', cell: o => [h('div', null, objOwner(o, teams)), o.key_alias && !String(o.owner).startsWith('key:') ? h('div', { class: 'cell-sub' }, '创建者 ' + o.key_alias) : null] },
+      { title: '模型 / 部署', cell: o => [h('div', { class: 'cell-main mono' }, o.model_group || '—'), h('div', { class: 'cell-sub mono' }, (o.provider || '') + (o.upstream_model ? '/' + o.upstream_model : '') + (o.deployment_id ? ' · ' + o.deployment_id : ''))] },
+      { title: '状态', cell: o => objStatus(o) },
+      { title: '用量', cls: 'r num', cell: o => objUsage(o) },
+      { title: '费用', cls: 'r num', cell: o => billed(o.kind) ? (o.settled && o.billed_at ? h('span', { class: 'nowrap' }, fmtCNY(o.cost, true)) : h('span', { class: 'muted nowrap', title: o.settled ? '该对象未产生费用' : '完成后计费' }, o.settled ? '未计费' : '待结算')) : null },
+    ],
+    fetch: (limit, offset) => GET('/objects', { kind: kind.value, q: q.value.trim(), owner: params.owner || '', limit, offset }),
+    onRow: objDetail,
+    emptyTitle: '没有符合条件的对象', emptyDesc: '应用通过网关创建视频任务、向量库、微调任务、助手等对象后会显示在这里。',
+  });
+  const apply = () => list.reset();
+  kind.addEventListener('change', apply);
+  q.addEventListener('input', debounce(apply, 350));
+  root.appendChild(h('div', { class: 'toolbar' },
+    h('label', { class: 'f' }, h('span', null, '类型'), kind), h('label', { class: 'f w' }, h('span', null, '搜索'), q),
+    h('button', { class: 'btn', type: 'button', onclick: () => { if (location.hash !== '#/objects') location.hash = '#/objects'; else route(); } }, '重置'),
+    h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: () => list.reload() }, icon('refresh'), '刷新')));
+  if (params.owner) root.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '仅显示所有者 ', h('span', { class: 'mono' }, params.owner), ' 的对象。点击“重置”查看全部。'));
+  root.appendChild(h('p', { class: 'sub', style: 'margin:0' }, '这里是网关的归属索引：对象保存在上游厂商账号中，网关记录每个对象的创建者与所在部署，并据此隔离租户。视频、微调与助手 Run 在任务结束后计费；状态为最近一次查询上游时的状态。'));
+  root.appendChild(list.el);
+  await list.reload();
+
+  async function objDetail(row) {
+    let o;
+    try { o = await GET('/objects/' + encodeURIComponent(row.kind) + '/' + encodeURIComponent(row.id)); }
+    catch (e) { if (!e.auth) toast(e.message, true); return; }
+    const kindName = (OBJ_KINDS.find(k => k[0] === o.kind) || [0, o.kind])[1];
+    const snap = o.object ? JSON.stringify(o.object, null, 2) : '';
+    const tag = o.kind + ':' + String(o.id).slice(0, 48);
+    const canRegister = o.kind === 'ft_job' && o.status === 'succeeded' && o.result && S.canWrite;
+    const ctl = openOverlay('drawer', { title: kindName + '详情', wide: true, body: [
+      kvList([
+        ['对象 ID', [h('span', { class: 'mono' }, o.id), ' ', copyBtn(() => o.id)]],
+        o.name ? ['名称', o.name] : null,
+        ['状态', [objStatus(o), o.settled ? h('span', { class: 'cell-sub' }, '  已结算') : null]],
+        ['创建时间', o.created_at ? fmtTime(new Date(o.created_at * 1000).toISOString()) : ''],
+        o.parent ? ['所属线程', h('span', { class: 'mono' }, o.parent)] : null,
+        o.source ? ['来源视频', h('span', { class: 'mono' }, o.source)] : null,
+        o.purpose ? ['用途', o.purpose] : null,
+        o.result ? ['微调产出模型', [h('span', { class: 'mono' }, o.result), ' ', copyBtn(() => o.result)]] : null,
+      ]),
+      h('div', { class: 'kv-sec' }, '归属'),
+      kvList([
+        ['所有者', objOwner(o, teams)],
+        ['创建密钥', [o.key_alias || h('span', { class: 'muted' }, '未命名'), o.key_hash ? h('div', { class: 'cell-sub mono' }, o.key_hash) : null]],
+        ['团队', o.team_id ? teamName(teams, o.team_id) + '（' + o.team_id + '）' : ''], ['用户', o.user_id ? h('span', { class: 'mono' }, o.user_id) : ''],
+      ]),
+      h('div', { class: 'kv-sec' }, '部署与计费'),
+      kvList([
+        ['模型', h('span', { class: 'mono' }, o.model_group)],
+        ['上游', h('span', { class: 'mono' }, (o.provider || '') + (o.upstream_model ? '/' + o.upstream_model : ''))],
+        ['部署 ID', h('span', { class: 'mono' }, o.deployment_id)],
+        objUsage(o) ? ['用量', objUsage(o)] : null,
+        billed(o.kind) ? ['费用', o.settled && o.billed_at ? fmtCNY(o.cost, true) + '（' + fmtTime(new Date(o.billed_at * 1000).toISOString()) + ' 计费）' : (o.settled ? '未计费（任务未成功，或上游未返回用量）' : '任务结束后计费')] : null,
+        ['相关调用', h('a', { href: '#/logs?tag=' + encodeURIComponent(tag) }, '查看该对象的调用日志')],
+      ]),
+      canRegister ? h('div', { class: 'callout info' }, '微调产出的模型不会自动对任何调用方开放。注册后它成为一个新的模型，访问范围由密钥 / 团队的模型列表或模型访问组控制。',
+        h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn primary', type: 'button', onclick: () => registerModel(o, ctl) }, '注册为模型…'))) : null,
+      snap ? [h('div', { class: 'kv-sec', style: 'display:flex;align-items:center;gap:10px' }, h('span', { style: 'flex:1' }, '上游对象（最近一次查询）'), copyBtn(() => snap)), h('pre', { class: 'code', tabindex: '0' }, snap)] : null,
+    ] });
+  }
+  function registerModel(o, parent) {
+    const name = inp({ placeholder: '例如 kefu-ft', maxlength: '128' });
+    const groups = inp({ placeholder: '可选，逗号分隔' });
+    const err = h('div', { class: 'callout bad', role: 'alert', style: 'margin:0', hidden: true });
+    const ok = h('button', { class: 'btn primary', type: 'button' }, '注册');
+    const ctl = openOverlay('modal', { title: '将微调模型注册为模型', body: [
+      h('p', { class: 'sub' }, '上游模型 ', h('span', { class: 'mono' }, o.result), ' 将使用执行该任务的部署的地址与凭据。'),
+      field('模型名称', name, '调用方请求时使用的名称，不能与现有模型重名。'),
+      field('模型访问组', groups, '填写后，只有模型列表包含这些访问组（或该模型名称）的密钥 / 团队可以调用；未限制模型列表的密钥始终可以调用全部模型。'),
+      err], footer: [h('button', { class: 'btn', type: 'button', onclick: () => ctl.close() }, '取消'), ok] });
+    ok.addEventListener('click', async () => {
+      const n = name.value.trim();
+      if (!n) { err.textContent = '请填写模型名称'; err.hidden = false; name.focus(); return; }
+      const ag = groups.value.split(',').map(x => x.trim()).filter(Boolean);
+      ok.disabled = true;
+      try {
+        await POST('/fine_tuning/jobs/' + encodeURIComponent(o.id) + '/register', { model_name: n, model_info: ag.length ? { access_groups: ag } : {} });
+        ctl.close(); parent.close();
+        toast('已注册模型 ' + n);
+      } catch (e) { if (!e.auth) { err.textContent = e.message; err.hidden = false; } }
+      finally { ok.disabled = false; }
+    });
   }
 }
 
