@@ -435,6 +435,8 @@ const ICONS = {
   projects: ['M2 4.500h4l1.500 1.500H14v7.500H2z', 'M2 4.500V3h4'],
   mcp: ['M5.500 1.500v3.500M10.500 1.500v3.500', 'M3.500 5h9v2.500a4.500 4.500 0 0 1-9 0z', 'M8 12v2.500'],
   guardrails: ['M8 1.500l5.500 2v4.200c0 3.200-2.300 5.600-5.500 6.800-3.200-1.200-5.500-3.600-5.500-6.800V3.500z', 'M8 5v3.500M8 10.750v.010'],
+  policies: ['M3 2h7l3 3v9H3z', 'M10 2v3h3', 'M5.500 8.250l1.500 1.500 3-3.250', 'M5.500 12h5'],
+  prompts: ['M2 3h12v8H7.500L4.500 13.500V11H2z', 'M5 6h6M5 8.500h3.500'],
 };
 function icon(name) {
   return sv('svg', { class: 'ico', viewBox: '0 0 16 16', 'aria-hidden': 'true' }, (ICONS[name] || []).map(d => sv('path', { d })));
@@ -1059,6 +1061,8 @@ const PAGES = [
   { id: 'routing', title: '路由与回退', icon: 'routing', render: pageRouting },
   { id: 'mcp', title: 'MCP 服务', icon: 'mcp', render: pageMCP },
   { id: 'guardrails', title: '安全护栏', icon: 'guardrails', render: pageGuardrails },
+  { id: 'policies', title: '护栏策略', icon: 'policies', render: pagePolicies },
+  { id: 'prompts', title: '提示词', icon: 'prompts', render: pagePrompts },
   { id: 'logs', title: '调用日志', icon: 'logs', render: pageLogs, sec: '观测', ta: true },
   { id: 'sessions', title: '会话', icon: 'sessions', render: pageSessions, ta: true },
   { id: 'audit', title: '审计日志', icon: 'audit', render: pageAudit },
@@ -3790,10 +3794,11 @@ function credentialForm(c, onDone) {
 const GUARD_TYPES = [
   ['keyword', '敏感词（keyword）'], ['pii', '敏感信息 PII（pii）'], ['regex', '正则规则（regex）'],
   ['tool_permission', '工具权限（tool_permission）'], ['block_code_execution', '代码执行拦截（block_code_execution）'],
-  ['', '其他类型（按 JSON 定义）'],
+  ['custom_code', '自定义规则（custom_code）'], ['', '其他类型（按 JSON 定义）'],
 ];
 const GUARD_TYPE_LABEL = { keyword: '敏感词', pii: '敏感信息 PII', regex: '正则规则', webhook: 'Webhook', tool_permission: '工具权限', block_code_execution: '代码执行拦截',
-  aliyun_text_moderation: '阿里云内容安全', tencent_text_moderation: '腾讯云内容安全', presidio: 'Presidio', openai_moderation: 'OpenAI Moderation' };
+  aliyun_text_moderation: '阿里云内容安全', tencent_text_moderation: '腾讯云内容安全', presidio: 'Presidio', openai_moderation: 'OpenAI Moderation',
+  custom_code: '自定义规则', bedrock: 'Bedrock Guardrails', prompt_injection: '提示词注入检测' };
 const GUARD_PII = [['phone', '手机号'], ['id_card', '身份证号'], ['bank_card', '银行卡号'], ['email', '邮箱'], ['ipv4', 'IPv4 地址'], ['passport', '护照号'],
   ['credit_code', '统一社会信用代码'], ['license_plate', '车牌号'], ['api_key', 'API 密钥']];
 const GUARD_LANGS = ['python', 'javascript', 'typescript', 'bash', 'ruby', 'go', 'java', 'csharp', 'php', 'c', 'cpp', 'rust', 'sql'];
@@ -3805,6 +3810,7 @@ function guardModeText(lp) {
 function guardActionText(lp) {
   if (lp.guardrail === 'tool_permission') return (lp.default_action === 'allow' ? '默认放行' : '默认拒绝') + ' · ' + (lp.on_disallowed_action === 'rewrite' ? '移除工具' : '拦截请求');
   const a = lp.action || (lp.guardrail === 'pii' ? 'mask' : 'block');
+  if (lp.guardrail === 'custom_code' && a !== 'log') return '按规则决定';
   return a === 'mask' ? '脱敏' : a === 'log' ? '仅记录' : '拦截';
 }
 async function pageGuardrails(root) {
@@ -3894,6 +3900,53 @@ function toolRulesEditor(value) {
     });
   } };
 }
+const CC_SAMPLE = 'def apply_guardrail(inputs, request_data, input_type):\n    for text in inputs["texts"]:\n        if regex_match(text, r"(?i)internal[- ]only"):\n            return block("内部资料不得发送给模型")\n    return allow()\n';
+// A plain code textarea: Tab inserts four spaces (Escape, then Tab, leaves the field).
+function codeArea(value) {
+  const ta = h('textarea', { class: 'in mono', rows: '16', spellcheck: 'false', wrap: 'off', autocapitalize: 'off', style: 'white-space:pre;overflow:auto;tab-size:4;line-height:1.5' });
+  ta.value = value || '';
+  let esc = false;
+  ta.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { esc = true; return; }
+    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !esc) {
+      e.preventDefault();
+      const a = ta.selectionStart, b = ta.selectionEnd;
+      ta.value = ta.value.slice(0, a) + '    ' + ta.value.slice(b);
+      ta.selectionStart = ta.selectionEnd = a + 4;
+    }
+    esc = false;
+  });
+  return ta;
+}
+// Test box of the custom_code editor: compiles and runs the code in the editor once (POST /guardrails/custom_code/test).
+function customCodeTester(getCode) {
+  const text = h('textarea', { class: 'in', rows: '3', spellcheck: 'false', placeholder: '样例文本', 'aria-label': '样例文本', name: 'cc-sample' });
+  const kind = sel([['request', '作为请求内容'], ['response', '作为模型输出']], 'request', { 'aria-label': '检查方式', name: 'cc-kind' });
+  const model = inp({ class: 'in mono', placeholder: '模型名（可选）', 'aria-label': '模型名', name: 'cc-model' });
+  const meta = inp({ class: 'in mono', placeholder: '请求 metadata（可选，JSON 对象）', 'aria-label': '请求 metadata', name: 'cc-metadata' });
+  const out = h('div', { role: 'status', 'aria-live': 'polite' });
+  const run = h('button', { class: 'btn', type: 'button', onclick: async () => {
+    run.disabled = true;
+    try {
+      const b = { custom_code: getCode(), text: text.value, input_type: kind.value };
+      if (model.value.trim()) b.model = model.value.trim();
+      if (meta.value.trim()) { const m = jsonVal(meta, 'metadata'); if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('metadata 必须是 JSON 对象'); b.metadata = m; }
+      if (!b.custom_code.trim()) throw new Error('请先填写规则代码');
+      const r = await api('POST', '/guardrails/custom_code/test', b);
+      if (!r.compiled) { mount(out, h('div', { class: 'callout bad' }, '无法编译：', r.line ? '第 ' + r.line + ' 行第 ' + r.column + ' 列：' : '', r.message || r.error || '')); return; }
+      const x = r.result || {};
+      const stats = h('div', { class: 'sub', style: 'margin-top:4px' }, '执行 ' + fmtInt(x.steps) + ' 步，' + (Number(x.duration_ms) || 0).toFixed(2) + ' 毫秒');
+      const info = x.detection_info ? h('pre', { class: 'mono', style: 'white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0' }, JSON.stringify(x.detection_info, null, 2)) : null;
+      if (x.action === 'error') mount(out, h('div', { class: 'callout bad' }, '运行失败：' + (x.error || ''), h('div', { class: 'sub' }, '实际请求中这会被当作拦截处理（“仅记录”除外）。'), stats));
+      else if (x.action === 'block') mount(out, h('div', { class: 'callout' }, '拦截：' + (x.reason || ''), info, stats));
+      else if (x.action === 'flag') mount(out, h('div', { class: 'callout info' }, '标记（不拦截）：' + (x.reason || ''), info, stats));
+      else if (x.action === 'modify') mount(out, h('div', { class: 'callout info' }, '改写为：', h('pre', { class: 'mono', style: 'white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0' }, (x.texts || [])[0] == null ? '（未改写）' : x.texts[0]), stats));
+      else mount(out, h('div', { class: 'callout info' }, '放行。', stats));
+    } catch (err) { if (!(err && err.auth)) mount(out, h('div', { class: 'callout bad' }, (err && err.message) || '试运行失败')); }
+    finally { run.disabled = false; }
+  } }, '试运行');
+  return { el: h('div', { style: 'display:grid;gap:6px' }, text, h('div', { style: 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px' }, kind, model, meta), h('div', null, run), out) };
+}
 function guardForm(g, onDone) {
   const edit = !!g;
   const lp = (g && g.litellm_params) || {};
@@ -3924,6 +3977,12 @@ function guardForm(g, onDone) {
   const langBox = h('div', { class: 'pick' }, GUARD_LANGS.map(l => checkbox(l, langSet.has(l), { onchange: e => { e.target.checked ? langSet.add(l) : langSet.delete(l); } })));
   const conf = num({ value: lp.confidence_threshold == null ? '' : lp.confidence_threshold, step: '0.1', max: '1', placeholder: '0.5' });
   const intent = checkbox('识别执行意图：仅在请求要求“运行 / 执行”时处理，要求“解释 / 不要运行”时放行', lp.detect_execution_intent !== false);
+  // custom_code
+  const code = codeArea(lp.custom_code != null ? lp.custom_code : CC_SAMPLE);
+  const ccAction = sel([['block', '按规则决定：block() 拦截，modify() 改写'], ['log', '仅记录：不拦截也不改写']], lp.action === 'log' ? 'log' : 'block');
+  const ccMs = /^(\d+(?:\.\d+)?)(ms|s)$/.exec(lp.custom_code_timeout || '');
+  const ccTimeout = num({ value: ccMs ? String(Math.round(Number(ccMs[1]) * (ccMs[2] === 's' ? 1000 : 1))) : '', min: '1', max: '2000', step: '1', placeholder: '100' });
+  const ccTry = customCodeTester(() => code.value);
   // other types: the definition as JSON
   const raw = h('textarea', { class: 'in mono', rows: '10', spellcheck: 'false', placeholder: '{"guardrail": "webhook", "mode": "pre_call", "default_on": false, "webhook": {"url": "https://…"}}' });
   if (edit && !known) raw.value = JSON.stringify(lp, null, 2);
@@ -3943,6 +4002,13 @@ function guardForm(g, onDone) {
       field('命中后', action, '拦截：请求阶段返回一条“Content blocked”的正常回复且不调用模型，响应阶段返回 400；脱敏：把代码块替换为 [CODE_BLOCK_REDACTED]', true),
       field('只处理这些语言', langBox, '不勾选表示处理所有围栏代码块', true),
       field('置信度阈值', conf, '0 – 1，默认 0.5；标注为 text / markdown / output 的代码块置信度为 0.5'), field('执行意图', intent, null, true),
+    ],
+    custom_code: [
+      h('div', { class: 'callout info field wide', style: 'margin:0' }, '规则用 Python 语法的一个受限子集编写，由网关自带的沙箱解释器执行：没有网络与文件访问、没有 import / while / class / try，只能调用内置函数（regex_match、contains、lower、word_count、json_parse 等，正则为 RE2 语法）。',
+        h('br'), '入口固定为 ', h('code', null, 'apply_guardrail(inputs, request_data, input_type)'), '，返回 ', h('code', null, 'allow()'), '、', h('code', null, 'block("原因")'), '、', h('code', null, 'flag("原因")'), ' 或 ', h('code', null, 'modify(texts=[...])'), '。每段被检查的文本调用一次：', h('code', null, 'inputs["texts"]'), ' 只含这一段文本。不支持的写法在保存时报错并指出行列。'),
+      field('规则代码', code, '请求阶段的 block() 以一条正常回复返回原因且不调用模型；响应阶段返回 400。运行出错、超时或超出步数 / 内存上限时按拦截处理（“仅记录”除外）', true),
+      field('执行结果', ccAction), field('单次运行时限（毫秒）', ccTimeout, '默认 100，最大 2000'),
+      field('试运行', ccTry.el, '用当前编辑框中的代码运行一次，不保存', true),
     ],
     '': [field('定义（JSON）', raw, '与配置文件 guardrails 条目或 LiteLLM 的 litellm_params 相同的字段；密钥字段保存后不再显示，编辑时留空表示保持不变', true)],
   };
@@ -3978,6 +4044,12 @@ function guardForm(g, onDone) {
           params.rules = rules.get(); params.default_action = defAct.value; params.on_disallowed_action = onDis.value;
           if (tmpl.value.trim()) params.violation_message_template = tmpl.value.trim();
           if (!params.rules.length && params.default_action === 'deny' && !(await confirmDlg({ title: '没有任何规则', message: '默认拒绝且没有允许规则：带工具的请求都会被拒绝。', confirmText: '仍然保存' }))) throw new Error('已取消');
+        }
+        if (t === 'custom_code') {
+          if (!code.value.trim()) throw new Error('请填写规则代码');
+          params.custom_code = code.value; params.action = ccAction.value;
+          const ms = numVal(ccTimeout);
+          if (ms != null) { if (!(ms >= 1 && ms <= 2000)) throw new Error('单次运行时限必须在 1 到 2000 毫秒之间'); params.custom_code_timeout = Math.round(ms) + 'ms'; }
         }
         if (t === 'block_code_execution') {
           params.action = action.value; params.detect_execution_intent = intent.box.checked;
@@ -4029,6 +4101,518 @@ function guardTest(g) {
   } }, isTool ? [field('工具名', tool, null, true), field('工具类型', ttype, '留空为 function；托管工具填写其类型，如 web_search、code_interpreter', true), field('调用参数', args, null, true)]
     : [field('文本', text, null, true), field('检查方式', kind, null, true)], h('div', { class: 'field wide' }, run), h('div', { class: 'field wide' }, out));
   openOverlay('drawer', { title: '试一试：' + g.guardrail_name, body: form });
+}
+
+// ---------- 护栏策略 ----------
+// Guardrail policies (/policies): named bundles of guardrails with inheritance, versions (草稿 → 已发布 → 生效) and
+// attachments that bind them to requests, plus the resolver view that explains which policy contributed which guardrail.
+const POL_STATUS = { production: ['生效中', 'ok'], published: ['已发布', 'accent'], draft: ['草稿', 'line'] };
+function polStatus(p) { const s = POL_STATUS[p.version_status] || [p.version_status || '未知', '']; return badge(s[0], s[1]); }
+function polChips(list, cls) { return (list || []).length ? h('span', null, list.map(n => [h('span', { class: 'chip wide mono' + (cls || ''), title: n }, n), ' '])) : null; }
+function polCondition(p) {
+  const m = p.condition && p.condition.model;
+  if (m == null) return null;
+  return h('span', { class: 'mono' }, Array.isArray(m) ? m.join(' | ') : String(m));
+}
+function polScope(a) {
+  if (a.scope === '*') return badge('全部请求', 'plain accent');
+  const parts = [['团队', a.teams], ['密钥', a.keys], ['模型', a.models], ['标签', a.tags]].filter(x => (x[1] || []).length);
+  if (!parts.length) return null;
+  return h('div', { style: 'display:grid;gap:3px' }, parts.map(x => h('div', null, h('span', { class: 'sub' }, x[0] + '：'), polChips(x[1]))));
+}
+async function polAll() { return (await GET('/policies/list')) || { policies: [] }; }
+async function pagePolicies(root, params, alive) {
+  const TABS = [['policies', '策略'], ['attachments', '附件'], ['resolve', '生效解析']];
+  let tab = TABS.some(t => t[0] === params.tab) ? params.tab : 'policies';
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': '护栏策略页面分区' });
+  const actions = h('div', { class: 'inline' });
+  const intro = h('span', { class: 'sub' });
+  const body = h('div', { class: 'grid' });
+  let seq = 0;
+  const INTRO = {
+    policies: '策略把若干护栏打包，可继承另一条策略、可限定模型。策略只会给请求增加护栏，不会关闭默认开启的护栏或密钥 / 团队上附加的护栏。',
+    attachments: '附件决定策略作用于哪些请求：全部请求，或指定的团队、密钥、模型、标签。没有附件的策略不会生效（除非密钥、团队或请求按名称引用它）。',
+    resolve: '输入团队、密钥、模型与标签，查看会应用哪些策略、每条护栏来自哪里。',
+  };
+  async function paint() {
+    const my = ++seq;
+    mount(seg, TABS.map(t => h('button', { type: 'button', 'aria-pressed': String(t[0] === tab), onclick: () => {
+      if (tab === t[0]) return;
+      tab = t[0];
+      history.replaceState(null, '', '#/policies' + (tab === 'policies' ? '' : '?tab=' + tab));
+      paint();
+    } }, t[1])));
+    intro.textContent = INTRO[tab];
+    clear(actions); clear(body);
+    const ctx = { body, actions, alive: () => alive() && my === seq };
+    try { await ({ policies: polPoliciesTab, attachments: polAttachmentsTab, resolve: polResolveTab })[tab](ctx); }
+    catch (e) { if (!e.auth && ctx.alive()) mount(body, h('div', { class: 'panel' }, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: paint }, '重试')))); }
+  }
+  root.appendChild(h('div', { class: 'toolbar' }, seg, h('span', { class: 'grow' }), actions));
+  root.appendChild(intro);
+  root.appendChild(body);
+  await paint();
+}
+async function polPoliciesTab(ctx) {
+  let all = null;
+  // One row per policy: the version in force, else the newest version.
+  const rowsOf = list => {
+    const by = new Map();
+    list.forEach(p => { const cur = by.get(p.policy_name) || { versions: [] }; cur.versions.push(p); by.set(p.policy_name, cur); });
+    return [...by.values()].map(g => {
+      g.versions.sort((a, b) => b.version_number - a.version_number);
+      g.head = g.versions.find(v => v.version_status === 'production') || g.versions[0];
+      return g;
+    }).sort((a, b) => a.head.policy_name < b.head.policy_name ? -1 : 1);
+  };
+  const warn = h('div');
+  const list = listView({
+    columns: [
+      { title: '策略', cell: g => h('span', { class: 'cell-main mono' }, g.head.policy_name) },
+      { title: '状态', cell: g => g.head.version_status === 'production' ? [badge('生效中', 'ok'), ' ', h('span', { class: 'num sub' }, 'v' + g.head.version_number)] : badge('无生效版本', 'warn') },
+      { title: '继承', cell: g => g.head.inherit ? h('span', { class: 'mono' }, g.head.inherit) : null },
+      { title: '添加的护栏', cell: g => [polChips(g.head.guardrails_add), (g.head.missing_guardrails || []).length ? badge('护栏缺失', 'bad') : null] },
+      { title: '移除（继承来的）', cell: g => polChips(g.head.guardrails_remove) },
+      { title: '限定模型', cell: g => polCondition(g.head) },
+      { title: '版本数', cls: 'num', cell: g => String(g.versions.length) },
+      { title: '来源', cell: g => g.head.definition_location === 'config' ? badge('配置文件', 'plain line') : badge('控制台 / API', 'accent') },
+    ],
+    onRow: g => polDetail(g.head.policy_name, reload),
+    fetch: async (limit, offset) => {
+      if (!all) {
+        const r = await polAll();
+        all = rowsOf(r.policies || []);
+        mount(warn, (r.warnings || []).length ? h('div', { class: 'callout', role: 'alert', style: 'margin:0' }, h('b', null, '需要处理：'), h('ul', { style: 'margin:4px 0 0;padding-left:18px' }, r.warnings.map(w => h('li', null, w)))) : null);
+      }
+      return { data: all.slice(offset, offset + limit), total: all.length };
+    },
+    emptyTitle: '还没有策略',
+    emptyDesc: '策略是一组护栏：创建后通过“附件”绑定到团队、密钥、模型或全部请求。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => polForm(null, reload) }, '创建策略') : null,
+  });
+  const reload = () => { all = null; return list.reload(); };
+  if (S.canWrite) ctx.actions.appendChild(h('button', { class: 'btn primary', type: 'button', onclick: () => polForm(null, reload) }, icon('plus'), '创建策略'));
+  ctx.body.appendChild(warn);
+  ctx.body.appendChild(list.el);
+  ctx.body.appendChild(h('div', { class: 'panel', style: 'padding:14px 16px' }, h('h3', { style: 'margin:0 0 8px' }, '策略如何生效'), h('ul', { class: 'sub', style: 'margin:0;padding-left:18px;display:grid;gap:6px' },
+    h('li', null, '每条策略有若干版本，只有状态为', h('b', null, '生效中'), '的版本起作用。新建的策略立即生效；之后的修改走“新建草稿 → 发布 → 上线”，上线时原生效版本自动降为“已发布”，可随时再次上线以回滚。'),
+    h('li', null, h('b', null, '继承'), '：子策略在父策略的护栏之上添加或移除。子策略限定了模型而请求的模型不匹配时，子策略自己的添加 / 移除不生效，但无条件的父策略仍然生效。'),
+    h('li', null, h('b', null, '移除'), '只能去掉同一条继承链上父策略添加的护栏，不能去掉其他策略、默认开启的护栏或密钥 / 团队上附加的护栏。'),
+    h('li', null, '请求可以用 ', h('code', null, '"policies": ["策略名"]'), ' 追加策略，或用 ', h('code', null, '"policies": ["policy_<版本 ID>"]'), ' 在自己的流量上试用草稿 / 已发布版本；请求不能去掉任何策略。'),
+    h('li', null, '策略引用的护栏在本实例未加载、或密钥 / 团队绑定的策略已不存在时，相关请求会被', h('b', null, '拒绝（503）'), '，而不是在缺少保护的情况下放行。'))));
+  await list.reload();
+}
+// Detail drawer of one policy: resolved guardrails, versions and their lifecycle.
+function polDetail(name, onChange) {
+  const body = h('div', { class: 'grid' });
+  const ctl = openOverlay('drawer', { title: '策略：' + name, body, wide: true });
+  const changedNow = () => { load(); if (onChange) onChange(); };
+  async function act(fn, okMsg) { try { await fn(); toast(okMsg); changedNow(); } catch (e) { fail(e); } }
+  async function load() {
+    mount(body, stateBox('loading', '正在加载…'));
+    let versions, resolved = null, atts = [];
+    try {
+      versions = ((await GET('/policies/name/' + encodeURIComponent(name) + '/versions')) || {}).versions || [];
+      const live = versions.find(v => v.version_status === 'production');
+      if (live) resolved = await GET('/policies/' + encodeURIComponent(live.policy_id) + '/resolved-guardrails');
+      atts = (((await GET('/policies/attachments/list')) || {}).attachments || []).filter(a => a.policy_name === name);
+    } catch (e) {
+      if (e.auth) return;
+      if (e.status === 404) { ctl.close(); if (onChange) onChange(); return; }
+      mount(body, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: load }, '重试')));
+      return;
+    }
+    const live = versions.find(v => v.version_status === 'production');
+    const fromFile = versions.some(v => v.definition_location === 'config');
+    const canEdit = S.canWrite && !fromFile;
+    const chain = resolved ? (resolved.inheritance_chain || []) : [];
+    const cols = [
+      { title: '版本', cell: v => h('span', { class: 'num' }, 'v' + v.version_number) },
+      { title: '状态', cell: polStatus },
+      { title: '继承', cell: v => v.inherit ? h('span', { class: 'mono' }, v.inherit) : null },
+      { title: '添加', cell: v => polChips(v.guardrails_add) },
+      { title: '移除', cell: v => polChips(v.guardrails_remove) },
+      { title: '限定模型', cell: polCondition },
+      { title: '更新', cell: v => validTime(v.updated_at) ? h('span', { class: 'num nowrap' }, fmtTime(v.updated_at)) : null },
+      { title: '版本 ID', cell: v => h('span', { class: 'mono', title: v.policy_id }, shortHash(v.policy_id)) },
+    ];
+    if (canEdit) cols.push({ title: '操作', cls: 'actions', cell: v => [
+      v.version_status === 'draft' ? h('button', { class: 'link', type: 'button', onclick: () => polForm(v, changedNow) }, '编辑') : null,
+      v.version_status === 'draft' ? h('button', { class: 'link', type: 'button', onclick: () => act(() => api('PUT', '/policies/' + encodeURIComponent(v.policy_id) + '/status', { version_status: 'published' }), '已发布，尚未生效') }, '发布') : null,
+      v.version_status === 'published' ? h('button', { class: 'link', type: 'button', onclick: async () => {
+        if (!(await confirmDlg({ title: '上线版本', message: '让 v' + v.version_number + ' 成为策略“' + name + '”的生效版本吗？', detail: live ? '当前生效的 v' + live.version_number + ' 将降为“已发布”，可随时再次上线以回滚。变更立即在本实例生效，其他实例在 10 秒内同步。' : '变更立即在本实例生效，其他实例在 10 秒内同步。', confirmText: '上线' }))) return;
+        act(() => api('PUT', '/policies/' + encodeURIComponent(v.policy_id) + '/status', { version_status: 'production' }), '已上线');
+      } }, '上线') : null,
+      live && v.policy_id !== live.policy_id ? h('button', { class: 'link', type: 'button', onclick: () => polCompare(live, v) }, '与生效版本对比') : null,
+      copyBtn(() => 'policy_' + v.policy_id, '复制请求引用'),
+      h('button', { class: 'link danger', type: 'button', onclick: async () => {
+        if (!(await confirmDlg({ title: '删除版本', message: '确定删除策略“' + name + '”的 v' + v.version_number + ' 吗？', detail: v.version_status === 'production' ? '这是生效版本：删除后该策略不再向任何请求添加护栏。' : '删除后无法恢复。', confirmText: '删除', danger: true }))) return;
+        act(() => api('DELETE', '/policies/' + encodeURIComponent(v.policy_id)), '已删除版本');
+      } }, '删除')] });
+    mount(body,
+      fromFile ? h('div', { class: 'callout info', style: 'margin:0' }, '这条策略由配置文件定义，只能通过修改配置文件并重载来变更。') : null,
+      h('div', { class: 'panel', style: 'padding:14px 16px' }, h('h3', { style: 'margin:0 0 10px' }, '生效内容'),
+        live ? kvList([
+          ['生效版本', [h('span', { class: 'num' }, 'v' + live.version_number), live.description ? h('span', { class: 'sub' }, '　' + live.description) : null]],
+          ['解析后的护栏', polChips(resolved && resolved.resolved_guardrails) || h('span', { class: 'muted' }, '无')],
+          ['继承链', chain.length ? h('div', { style: 'display:grid;gap:4px' }, chain.map(polChainStep)) : null],
+          ['附件', atts.length ? h('div', { style: 'display:grid;gap:6px' }, atts.map(a => h('div', null, polScope(a), a['default'] ? [' ', badge('默认', 'plain line')] : null))) : h('span', { class: 'muted' }, '没有附件：只有按名称引用它的密钥、团队或请求会用到这条策略')],
+        ]) : h('div', { class: 'callout', style: 'margin:0' }, '这条策略没有生效版本，不会向任何请求添加护栏。把一个“已发布”的版本上线即可恢复。')),
+      h('div', { class: 'panel' }, h('div', { style: 'display:flex;gap:8px;align-items:center;padding:12px 16px' }, h('h3', { style: 'margin:0' }, '版本'), h('span', { class: 'grow' }),
+        canEdit && live ? h('button', { class: 'btn sm', type: 'button', onclick: () => act(() => POST('/policies/name/' + encodeURIComponent(name) + '/versions', {}), '已基于生效版本创建草稿') }, icon('plus'), '新建草稿版本') : null,
+        canEdit ? h('button', { class: 'btn sm danger', type: 'button', onclick: async () => {
+          if (!(await confirmDlg({ title: '删除策略', message: '确定删除策略“' + name + '”及其全部版本吗？', detail: '仍被附件引用或被其他策略继承的策略无法删除，需先解除这些引用。删除后无法恢复。', confirmText: '删除策略', danger: true }))) return;
+          try { await api('DELETE', '/policies/name/' + encodeURIComponent(name) + '/all-versions'); toast('已删除策略'); ctl.close(); if (onChange) onChange(); } catch (e) { fail(e); }
+        } }, '删除策略') : null),
+        buildTable(cols, versions)));
+  }
+  load();
+}
+function polChainStep(s) {
+  return h('div', null, h('span', { class: 'mono' }, s.policy_name), ' ',
+    s.applied ? badge('生效', 'plain ok') : badge(s.reason === 'condition' ? '模型不匹配，跳过' : '跳过', 'plain line'),
+    (s.guardrails_added || []).length ? [h('span', { class: 'sub' }, ' 添加 '), polChips(s.guardrails_added)] : null,
+    (s.guardrails_removed || []).length ? [h('span', { class: 'sub' }, ' 移除 '), polChips(s.guardrails_removed)] : null);
+}
+async function polCompare(a, b) {
+  let r;
+  try { r = await GET('/policies/compare', { version_a: a.policy_id, version_b: b.policy_id }); } catch (e) { fail(e); return; }
+  const LABEL = { inherit: '继承', description: '说明', guardrails_add: '添加的护栏', guardrails_remove: '移除的护栏', condition: '限定模型', version_status: '状态' };
+  const show = v => v == null || (Array.isArray(v) && !v.length) ? h('span', { class: 'muted' }, '—') : h('span', { class: 'mono', style: 'overflow-wrap:anywhere' }, typeof v === 'string' ? v : JSON.stringify(v));
+  const keys = Object.keys(r.field_diffs || {});
+  openOverlay('modal', { title: 'v' + a.version_number + ' 与 v' + b.version_number + ' 的差异', body: keys.length
+    ? buildTable([{ title: '字段', cell: k => LABEL[k] || k }, { title: 'v' + a.version_number + '（生效）', cell: k => show(r.field_diffs[k].version_a) }, { title: 'v' + b.version_number, cell: k => show(r.field_diffs[k].version_b) }], keys)
+    : h('p', null, '两个版本的内容相同。') });
+}
+// Create a policy, or edit a draft version.
+async function polForm(v, onDone) {
+  const edit = !!v;
+  let guards = [], pols = [];
+  try {
+    guards = (((await GET('/guardrails/list')) || {}).guardrails || []).filter(g => g.active !== false).map(g => g.guardrail_name);
+    pols = [...new Set(((await polAll()).policies || []).filter(p => p.version_status === 'production').map(p => p.policy_name))].sort();
+  } catch (e) { fail(e); return; }
+  const name = inp({ value: edit ? v.policy_name : '', maxlength: '128', placeholder: '例如 finance-baseline', disabled: edit });
+  const desc = inp({ value: (edit && v.description) || '', maxlength: '500', placeholder: '这条策略的用途' });
+  const inherit = sel([['', '不继承']].concat(pols.filter(p => !edit || p !== v.policy_name).map(p => [p, p])), (edit && v.inherit) || '');
+  const addSet = new Set((edit && v.guardrails_add) || []);
+  [...addSet].forEach(g => { if (!guards.includes(g)) guards.push(g); });
+  const addBox = guards.length ? h('div', { class: 'pick' }, guards.map(g => checkbox(g, addSet.has(g), { onchange: e => { e.target.checked ? addSet.add(g) : addSet.delete(g); } })))
+    : h('div', { class: 'hint' }, '还没有护栏：请先在“安全护栏”页创建。');
+  const remove = inp({ class: 'in mono', value: ((edit && v.guardrails_remove) || []).join(', '), placeholder: '可选：从父策略继承来、但这条策略不需要的护栏' });
+  const cm = edit && v.condition && v.condition.model;
+  const cond = inp({ class: 'in mono', value: cm == null ? '' : Array.isArray(cm) ? cm.join(', ') : cm, placeholder: '可选，如 gpt-4o 或 gpt-4.*；多个用逗号分隔' });
+  formDrawer({
+    title: edit ? '编辑草稿 v' + v.version_number : '创建策略', saveText: edit ? '保存草稿' : '创建并生效', wide: true,
+    fields: [
+      field('名称', name, edit ? '策略不能改名：附件与继承按名称引用' : '创建后不可修改'), field('说明', desc),
+      field('继承', inherit, '在父策略解析出的护栏之上添加 / 移除'), field('限定模型', cond, '留空表示不限定。可写模型名或 RE2 正则（需匹配完整名称）；不匹配时这条策略自己的添加 / 移除不生效'),
+      field('添加的护栏', addBox, null, true), field('移除的护栏', remove, '只能移除同一继承链上父策略添加的护栏', true),
+      edit ? null : h('div', { class: 'callout info field wide', style: 'margin:0' }, '新策略创建后即为生效版本，但没有附件时不会作用于任何请求：创建后到“附件”分区绑定范围。'),
+    ],
+    onSubmit: async () => {
+      const models = listVal(cond);
+      const b = { description: desc.value.trim() || null, inherit: inherit.value || null, guardrails_add: [...addSet], guardrails_remove: listVal(remove),
+        condition: models.length ? { model: models.length === 1 ? models[0] : models } : null };
+      if (edit) { await api('PUT', '/policies/' + encodeURIComponent(v.policy_id), b); toast('已保存草稿'); }
+      else {
+        if (!name.value.trim()) throw new Error('请填写策略名称');
+        b.policy_name = name.value.trim();
+        await POST('/policies', b);
+        toast('已创建策略');
+      }
+      if (onDone) onDone();
+    },
+  });
+}
+async function polAttachmentsTab(ctx) {
+  let cache = null;
+  const list = listView({
+    columns: [
+      { title: '策略', cell: a => h('span', { class: 'cell-main mono' }, a.policy_name) },
+      { title: '作用范围', cell: polScope },
+      { title: '优先级', cls: 'num', cell: a => a.priority == null ? null : String(a.priority) },
+      { title: '默认', cell: a => a['default'] ? badge('仅在无其他附件匹配时', 'plain line') : null },
+      { title: '来源', cell: a => a.definition_location === 'config' ? badge('配置文件', 'plain line') : badge('控制台 / API', 'accent') },
+      { title: '创建', cell: a => validTime(a.created_at) ? [h('span', { class: 'num nowrap' }, fmtTime(a.created_at)), a.created_by ? h('span', { class: 'sub' }, ' · ' + a.created_by) : null] : null },
+    ].concat(S.canWrite ? [{ title: '操作', cls: 'actions', cell: a => a.definition_location === 'db' ? h('button', { class: 'link danger', type: 'button', onclick: () => del(a) }, '删除') : null }] : []),
+    fetch: async (limit, offset) => {
+      if (!cache) cache = ((await GET('/policies/attachments/list')) || {}).attachments || [];
+      return { data: cache.slice(offset, offset + limit), total: cache.length };
+    },
+    emptyTitle: '还没有附件',
+    emptyDesc: '附件把一条策略绑定到全部请求，或指定的团队、密钥、模型、标签。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => polAttachForm(reload) }, '创建附件') : null,
+  });
+  const reload = () => { cache = null; return list.reload(); };
+  async function del(a) {
+    if (!(await confirmDlg({ title: '删除附件', message: '确定解除策略“' + a.policy_name + '”与这个范围的绑定吗？', detail: '该范围内的请求将不再获得这条策略的护栏（其他附件、默认开启的护栏不受影响）。立即生效。', confirmText: '删除', danger: true }))) return;
+    try { await api('DELETE', '/policies/attachments/' + encodeURIComponent(a.attachment_id)); toast('已删除附件'); reload(); } catch (e) { fail(e); }
+  }
+  if (S.canWrite) ctx.actions.appendChild(h('button', { class: 'btn primary', type: 'button', onclick: () => polAttachForm(reload) }, icon('plus'), '创建附件'));
+  ctx.body.appendChild(list.el);
+  ctx.body.appendChild(h('div', { class: 'panel', style: 'padding:14px 16px' }, h('h3', { style: 'margin:0 0 8px' }, '范围如何匹配'), h('ul', { class: 'sub', style: 'margin:0;padding-left:18px;display:grid;gap:6px' },
+    h('li', null, '附件里写了的维度必须', h('b', null, '全部'), '匹配：团队（别名或 ID）、密钥（别名）、模型（请求的模型名或解析到的模型组）、标签（任一请求标签或密钥 / 团队元数据中的标签）。没写的维度不限制。'),
+    h('li', null, '模式是字面名称，', h('code', null, '*'), ' 匹配任意字符，如 ', h('code', null, 'finance-*'), '。没有团队 / 没有别名的请求只匹配 ', h('code', null, '*'), '。'),
+    h('li', null, h('b', null, '标签'), '由调用方在请求中自行填写：只按标签限定的附件相当于调用方自愿启用。需要强制执行的控制请使用团队、密钥或模型范围。'),
+    h('li', null, '标记为“默认”的附件只在没有任何其他附件匹配该请求时生效。'))));
+  await list.reload();
+}
+async function polAttachForm(onDone) {
+  let pols = [], teams = [], groups = [];
+  try {
+    pols = [...new Set(((await polAll()).policies || []).filter(p => p.version_status === 'production').map(p => p.policy_name))].sort();
+    teams = await allTeams(); groups = await modelGroups();
+  } catch (e) { fail(e); return; }
+  if (!pols.length) { toast('还没有生效的策略，请先创建策略', true); return; }
+  const pol = sel(pols.map(p => [p, p]), pols[0]);
+  const kind = sel([['scoped', '指定范围'], ['*', '全部请求']], 'scoped');
+  const teamsIn = inp({ class: 'in mono', placeholder: '团队别名或 ID，支持 *，如 finance-*', list: 'pol-teams' });
+  const keysIn = inp({ class: 'in mono', placeholder: '密钥别名，支持 *，如 prod-*' });
+  const modelsIn = inp({ class: 'in mono', placeholder: '模型名，支持 *，如 gpt-4*', list: 'pol-models' });
+  const tagsIn = inp({ class: 'in mono', placeholder: '标签，支持 *，如 pci-*' });
+  const prio = num({ min: null, step: '1', placeholder: '可选，数字小的排在前面' });
+  const def = checkbox('默认附件：仅在没有其他附件匹配请求时生效', false);
+  const scoped = h('div', { class: 'form field wide', style: 'padding:0;margin:0' },
+    field('团队', teamsIn, '多个用逗号分隔'), field('密钥', keysIn, '多个用逗号分隔'), field('模型', modelsIn, '多个用逗号分隔'), field('标签', tagsIn, '调用方自填，见下方说明'));
+  kind.addEventListener('change', () => { scoped.hidden = kind.value === '*'; });
+  formDrawer({
+    title: '创建附件', saveText: '创建附件', wide: true,
+    fields: [field('策略', pol), field('作用于', kind), scoped, field('优先级', prio, '只影响策略在响应头与解析结果中的排列顺序；护栏的执行顺序由护栏引擎固定'), field('默认', def, null, true),
+      h('datalist', { id: 'pol-teams' }, teams.map(t => h('option', { value: t.team_alias || t.team_id }))), h('datalist', { id: 'pol-models' }, (groups || []).map(g => h('option', { value: g })))],
+    onSubmit: async () => {
+      const b = { policy_name: pol.value, 'default': def.box.checked };
+      const p = numVal(prio);
+      if (p != null) { if (!Number.isInteger(p)) throw new Error('优先级必须是整数'); b.priority = p; }
+      if (kind.value === '*') b.scope = '*';
+      else {
+        [['teams', teamsIn], ['keys', keysIn], ['models', modelsIn], ['tags', tagsIn]].forEach(x => { const v = x[1].value.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean); if (v.length) b[x[0]] = v; });
+        if (!b.teams && !b.keys && !b.models && !b.tags) throw new Error('请至少填写一个范围，或选择“全部请求”');
+      }
+      if (b.scope === '*' && !(await confirmDlg({ title: '作用于全部请求', message: '策略“' + pol.value + '”的护栏将应用到每一个请求。', confirmText: '创建' }))) throw new Error('已取消');
+      await POST('/policies/attachments', b);
+      toast('已创建附件，已在本实例生效');
+      if (onDone) onDone();
+    },
+  });
+}
+// The "why" view: which policies and guardrails apply to a caller, and where each guardrail comes from.
+async function polResolveTab(ctx) {
+  let teams = [], groups = [];
+  try { teams = await allTeams(); groups = await modelGroups(); } catch (e) { if (e.auth) throw e; }
+  const team = sel([['', '（无团队）']].concat(teams.map(t => [t.team_id, (t.team_alias || t.team_id) + (t.team_alias ? '（' + t.team_id + '）' : '')])), '');
+  const key = inp({ class: 'in mono', placeholder: '密钥别名（可选）' });
+  const model = inp({ class: 'in mono', placeholder: '模型名（可选）', list: 'pol-r-models' });
+  const tags = inp({ class: 'in mono', placeholder: '请求标签，逗号分隔（可选）' });
+  const extra = inp({ class: 'in mono', placeholder: '请求中追加的策略，逗号分隔（可选）' });
+  const out = h('div', { class: 'grid', role: 'status', 'aria-live': 'polite' });
+  const run = h('button', { class: 'btn primary', type: 'submit' }, '解析');
+  const form = h('form', { class: 'panel', style: 'padding:14px 16px', novalidate: null, onsubmit: async e => {
+    e.preventDefault();
+    run.disabled = true;
+    try {
+      const b = {};
+      if (team.value) b.team_id = team.value;
+      if (key.value.trim()) b.key_alias = key.value.trim();
+      if (model.value.trim()) b.model = model.value.trim();
+      const tg = listVal(tags), ex = listVal(extra);
+      if (tg.length) b.tags = tg;
+      if (ex.length) b.policies = ex;
+      const r = await api('POST', '/policies/resolve', b);
+      if (!ctx.alive()) return;
+      const SRC = s => s === 'default_on' ? '默认开启' : s === 'team:metadata.guardrails' ? '团队元数据 guardrails' : s.replace(/^policy:/, '策略 ').replace(' (inherited from ', '（继承自 ').replace(/\) via /, '）· 经由 ').replace(' via ', ' · 经由 ');
+      mount(out,
+        r.would_fail_closed ? h('div', { class: 'callout bad', role: 'alert', style: 'margin:0' }, '这样的请求会被拒绝（503）：',
+          (r.missing_guardrails || []).length ? '策略要求的护栏未加载：' + r.missing_guardrails.join('、') + '。' : '', (r.unknown_policies || []).length ? '引用的策略不存在：' + r.unknown_policies.join('、') + '。' : '') : null,
+        h('div', { class: 'panel' }, h('h3', { style: 'margin:0;padding:12px 16px' }, '将应用的护栏'),
+          (r.guardrails || []).length ? buildTable([
+            { title: '护栏', cell: g => h('span', { class: 'cell-main mono' }, g.guardrail_name) },
+            { title: '来自', cell: g => h('div', { style: 'display:grid;gap:2px' }, g.sources.map(s => h('div', null, SRC(s)))) },
+            { title: '状态', cell: g => g.loaded ? badge('已加载', 'ok') : badge('未加载', 'bad') },
+          ], r.guardrails) : stateBox('empty', '没有护栏', '这个调用方没有默认开启的护栏，也没有策略为它添加护栏。')),
+        h('div', { class: 'panel', style: 'padding:14px 16px' }, h('h3', { style: 'margin:0 0 10px' }, '匹配的策略'),
+          (r.matched_policies || []).length ? h('div', { style: 'display:grid;gap:12px' }, r.matched_policies.map(p => h('div', { style: 'border:1px solid var(--line-strong);border-radius:5px;padding:10px 12px;display:grid;gap:6px' },
+            h('div', null, h('b', { class: 'mono' }, p.policy_name), ' ', badge('经由 ' + p.matched_via, 'plain accent'), p.chain_truncated ? [' ', badge('继承链不完整', 'warn')] : null),
+            h('div', { style: 'display:grid;gap:4px' }, (p.inheritance_chain || []).map(polChainStep)),
+            h('div', null, h('span', { class: 'sub' }, '这条策略贡献：'), polChips(p.guardrails_added) || h('span', { class: 'muted' }, '无')))))
+            : h('div', { class: 'sub' }, '没有策略匹配。只有默认开启的护栏与团队元数据中的护栏适用。')),
+        h('div', { class: 'sub' }, '说明：密钥自身附加的护栏（密钥的 guardrails / 元数据）与请求体中点名的护栏不在此列——它们在这些策略护栏之外叠加。按团队 ID 查询时会计入团队元数据中的 guardrails、policies 与 tags。'));
+    } catch (err) { if (!(err && err.auth)) mount(out, h('div', { class: 'callout bad', style: 'margin:0' }, (err && err.message) || '解析失败')); }
+    finally { run.disabled = false; }
+  } }, h('div', { class: 'form' }, field('团队', team), field('密钥别名', key), field('模型', model, '按请求的模型名与其解析到的模型组匹配'), field('请求标签', tags),
+    field('请求追加的策略', extra, '对应请求体的 "policies"；policy_<版本 ID> 表示试用某个版本', true), h('div', { class: 'field wide' }, run)),
+    h('datalist', { id: 'pol-r-models' }, (groups || []).map(g => h('option', { value: g }))));
+  ctx.body.appendChild(form);
+  ctx.body.appendChild(out);
+}
+
+// ---------- 提示词 ----------
+// The prompt registry (/prompts): versioned prompt templates a request references with prompt_id + prompt_variables.
+// A definition is immutable: saving always writes the next version of the prompt in its environment.
+const PROMPT_KIND = { dotprompt: 'dotprompt 模板', messages: '消息模板', generic_prompt_management: '外部提示词服务' };
+const PROMPT_SAMPLE = '---\nmodel: chat-ok\ntemperature: 0.2\ninput:\n  schema:\n    name: string\n---\nSystem: 你是一名简洁的助手。\nUser: 你好，{{name}}！';
+function promptBase(id) { return String(id || '').replace(/\.v\d+$/, ''); }
+function promptEnv(p) { return (p.prompt_info && p.prompt_info.environment) || p.environment || 'development'; }
+async function pagePrompts(root) {
+  let cache = null;
+  const list = listView({
+    columns: [
+      { title: '提示词', cell: p => h('span', { class: 'cell-main mono' }, promptBase(p.prompt_id)) },
+      { title: '环境', cell: p => badge(promptEnv(p), 'plain line') },
+      { title: '最新版本', cls: 'num', cell: p => p.version == null ? null : 'v' + p.version },
+      { title: '类型', cell: p => PROMPT_KIND[(p.litellm_params || {}).prompt_integration] || h('span', { class: 'mono' }, (p.litellm_params || {}).prompt_integration) },
+      { title: '使用范围', cell: p => (p.prompt_info || {}).restricted ? badge('仅限授权的密钥', 'warn') : badge('未限制', 'plain line') },
+      { title: '状态', cell: p => p.load_error ? badge('无法加载', 'bad') : null },
+      { title: '更新时间', cell: p => validTime(p.updated_at) ? h('span', { class: 'num nowrap' }, fmtTime(p.updated_at)) : null },
+    ].concat([{ title: '操作', cls: 'actions', cell: p => [
+      h('button', { class: 'link', type: 'button', onclick: () => promptDetail(p, reload) }, '详情与试渲染'),
+      S.canWrite ? h('button', { class: 'link', type: 'button', onclick: () => promptForm(p, reload) }, '新版本') : null,
+      S.canWrite ? h('button', { class: 'link danger', type: 'button', onclick: () => del(p) }, '删除') : null] }]),
+    onRow: p => promptDetail(p, reload),
+    fetch: async (limit, offset) => {
+      if (!cache) cache = ((await GET('/prompts/list')) || {}).prompts || [];
+      return { data: cache.slice(offset, offset + limit), total: cache.length };
+    },
+    emptyTitle: '还没有提示词',
+    emptyDesc: '把提示词模板保存在网关：调用方只传 prompt_id 与变量，模板、模型与参数由网关展开，并可按版本与环境管理。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => promptForm(null, reload) }, '创建提示词') : null,
+  });
+  const reload = () => { cache = null; return list.reload(); };
+  async function del(p) {
+    const id = promptBase(p.prompt_id), env = promptEnv(p);
+    if (!(await confirmDlg({ title: '删除提示词', message: '确定删除提示词“' + id + '”在环境 ' + env + ' 中的全部版本吗？', detail: '仍在请求中引用它的调用方会收到 404。删除后无法恢复；之后以同名重建时版本号从 1 重新开始。', confirmText: '删除', danger: true }))) return;
+    try { await api('DELETE', '/prompts/' + encodeURIComponent(id) + qs({ environment: env })); toast('已删除提示词'); reload(); } catch (e) { fail(e); }
+  }
+  root.appendChild(h('div', { class: 'toolbar' }, h('span', { class: 'sub' }, '每次保存都会生成该环境下的下一个版本，已有版本不可修改。保存后立即在本实例生效，其他实例在 10 秒内同步。'), h('span', { class: 'grow' }),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => promptForm(null, reload) }, icon('plus'), '创建提示词') : null));
+  root.appendChild(list.el);
+  root.appendChild(h('div', { class: 'panel', style: 'padding:14px 16px' }, h('h3', { style: 'margin:0 0 8px' }, '如何使用'), h('ul', { class: 'sub', style: 'margin:0;padding-left:18px;display:grid;gap:6px' },
+    h('li', null, '在 ', h('code', null, '/v1/chat/completions'), '、', h('code', null, '/v1/messages'), '、', h('code', null, '/v1/responses'), ' 的请求体中加入 ', h('code', null, '"prompt_id": "名称"'), ' 与 ', h('code', null, '"prompt_variables": {…}'), '；用 ', h('code', null, '"名称.v2"'), ' 或 ', h('code', null, 'prompt_version'), ' 固定版本，用 ', h('code', null, 'prompt_environment'), ' 指定环境（缺省依次取 production、staging、development）。'),
+    h('li', null, '网关先展开模板、再走完整流程：模板指定的模型同样要通过调用方的模型权限、预算与限流，', h('b', null, '护栏检查的是展开后的内容'), '。变量只是数据：变量值里的 ', h('code', null, '{{…}}'), ' 或 ', h('code', null, 'System:'), ' 不会被再次解释。'),
+    h('li', null, '缺少必需的变量时请求返回 400；引用不存在的提示词返回 404，不会在没有模板的情况下继续。'),
+    h('li', null, '“仅限授权的密钥”的提示词只有在密钥或团队的 ', h('code', null, 'metadata.prompts'), ' 中列出时才能使用；带有该列表的密钥只能使用列表内的提示词。列表只能由全局管理员修改。'),
+    h('li', null, '调用日志记录所用提示词的名称、版本与环境（不记录变量值）。'))));
+  await list.reload();
+}
+function promptMessagesView(msgs) {
+  return h('div', { style: 'display:grid;gap:6px' }, (msgs || []).map(m => h('div', { style: 'border:1px solid var(--line-strong);border-radius:5px;padding:8px 10px' },
+    badge(m.role, 'plain accent'), h('pre', { class: 'mono', style: 'white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0' }, typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))));
+}
+function promptDetail(p, onChange) {
+  const id = promptBase(p.prompt_id), env = promptEnv(p);
+  const body = h('div', { class: 'grid' });
+  openOverlay('drawer', { title: '提示词：' + id, body, wide: true });
+  async function load() {
+    mount(body, stateBox('loading', '正在加载…'));
+    let info, versions;
+    try {
+      info = await GET('/prompts/' + encodeURIComponent(id) + '/info', { environment: env });
+      versions = ((await GET('/prompts/' + encodeURIComponent(id) + '/versions', { environment: env })) || {}).prompts || [];
+    } catch (e) { if (!e.auth) mount(body, stateBox('err', '加载失败', e.message, h('button', { class: 'btn', type: 'button', onclick: load }, '重试'))); return; }
+    const spec = info.prompt_spec || {}, lp = spec.litellm_params || {}, raw = info.raw_prompt_template;
+    const tmpl = raw ? raw.content : lp.prompt_template ? (typeof lp.prompt_template === 'string' ? lp.prompt_template : JSON.stringify(lp.prompt_template, null, 2)) : null;
+    // render test
+    const vars = h('textarea', { class: 'in mono', rows: '4', spellcheck: 'false', 'aria-label': '变量（JSON 对象）', name: 'prompt-vars' });
+    vars.value = JSON.stringify(Object.fromEntries((info.variables || []).map(v => [v, ''])), null, 2);
+    const ver = sel([['', '最新版本']].concat(versions.map(v => [String(v.version), 'v' + v.version])), '', { 'aria-label': '版本', name: 'prompt-version' });
+    const out = h('div', { role: 'status', 'aria-live': 'polite' });
+    const run = h('button', { class: 'btn', type: 'button', onclick: async () => {
+      run.disabled = true;
+      try {
+        const b = { prompt_id: id, prompt_environment: env };
+        if (ver.value) b.prompt_version = Number(ver.value);
+        if (vars.value.trim()) { const v = jsonVal(vars, '变量'); if (v) b.prompt_variables = v; }
+        const r = await api('POST', '/prompts/render', b);
+        mount(out, h('div', { class: 'callout info' }, '渲染结果（v' + r.version + '）', r.model ? [' · 模型 ', h('span', { class: 'mono' }, r.model)] : null,
+          Object.keys(r.optional_params || {}).length ? h('div', { class: 'mono', style: 'overflow-wrap:anywhere;margin-top:4px' }, JSON.stringify(r.optional_params)) : null), promptMessagesView(r.messages));
+      } catch (err) { if (!(err && err.auth)) mount(out, h('div', { class: 'callout bad' }, (err && err.message) || '渲染失败')); }
+      finally { run.disabled = false; }
+    } }, '试渲染');
+    mount(body,
+      spec.load_error ? h('div', { class: 'callout bad', role: 'alert', style: 'margin:0' }, '这个版本无法加载，引用它的请求会失败：' + spec.load_error) : null,
+      h('div', { class: 'panel', style: 'padding:14px 16px' }, kvList([
+        ['名称', h('span', { class: 'mono' }, id)], ['环境', [badge(env, 'plain line'), (info.environments || []).length > 1 ? h('span', { class: 'sub' }, '　另有：' + info.environments.filter(x => x !== env).join('、')) : null]],
+        ['最新版本', spec.version == null ? null : 'v' + spec.version], ['类型', PROMPT_KIND[lp.prompt_integration] || lp.prompt_integration],
+        lp.api_base ? ['服务地址', h('span', { class: 'mono' }, lp.api_base)] : null,
+        ['使用范围', (spec.prompt_info || {}).restricted ? '仅限 metadata.prompts 中列出它的密钥 / 团队' : '未限制'],
+        ['变量', (info.variables || []).length ? polChips(info.variables) : h('span', { class: 'muted' }, '无')],
+        raw && raw.metadata && Object.keys(raw.metadata).length ? ['模型与参数', h('span', { class: 'mono', style: 'overflow-wrap:anywhere' }, JSON.stringify(raw.metadata))] : null,
+        tmpl != null ? ['模板', h('pre', { class: 'mono', style: 'white-space:pre-wrap;overflow-wrap:anywhere;margin:0;max-height:260px;overflow:auto' }, tmpl)] : null,
+      ])),
+      h('div', { class: 'panel', style: 'padding:14px 16px;display:grid;gap:8px' }, h('h3', { style: 'margin:0' }, '试渲染'), h('div', { class: 'sub' }, '只展开模板，不调用模型。变量值只在本次请求中使用，不会被保存。'),
+        vars, h('div', { class: 'inline' }, ver, run), out),
+      h('div', { class: 'panel' }, h('h3', { style: 'margin:0;padding:12px 16px' }, '版本（' + env + '）'), buildTable([
+        { title: '版本', cell: v => h('span', { class: 'num' }, 'v' + v.version) },
+        { title: '创建时间', cell: v => validTime(v.created_at) ? h('span', { class: 'num nowrap' }, fmtTime(v.created_at)) : null },
+        { title: '创建者', cell: v => v.created_by },
+        { title: '请求中的写法', cell: v => h('span', { class: 'mono' }, id + '.v' + v.version) },
+        { title: '状态', cell: v => v.load_error ? badge('无法加载', 'bad') : badge('可用', 'ok') },
+      ], versions)));
+  }
+  load();
+}
+// Create a prompt, or write the next version of one.
+async function promptForm(p, onDone) {
+  const edit = !!p;
+  let cur = null;
+  if (edit) { try { cur = await GET('/prompts/' + encodeURIComponent(promptBase(p.prompt_id)) + '/info', { environment: promptEnv(p) }); } catch (e) { fail(e); return; } }
+  const lp = (cur && cur.prompt_spec && cur.prompt_spec.litellm_params) || {};
+  const pinfo = (cur && cur.prompt_spec && cur.prompt_spec.prompt_info) || {};
+  const id = inp({ class: 'in mono', value: edit ? promptBase(p.prompt_id) : '', maxlength: '128', placeholder: '例如 support-greeting', disabled: edit });
+  const env = inp({ class: 'in mono', value: edit ? promptEnv(p) : 'development', maxlength: '64', placeholder: 'development / staging / production', disabled: edit });
+  const kind = sel([['dotprompt', 'dotprompt 模板（推荐）'], ['messages', '消息模板（JSON）'], ['generic_prompt_management', '外部提示词服务（HTTP）']], lp.prompt_integration || 'dotprompt');
+  const dot = codeArea(edit ? ((cur.raw_prompt_template && (cur.raw_prompt_template.metadata && Object.keys(cur.raw_prompt_template.metadata).length ? lp.dotprompt_content : cur.raw_prompt_template.content)) || lp.dotprompt_content || '') : PROMPT_SAMPLE);
+  if (edit && lp.dotprompt_content) dot.value = lp.dotprompt_content;
+  const msgs = codeArea(lp.prompt_template ? (typeof lp.prompt_template === 'string' ? JSON.stringify([{ role: 'user', content: lp.prompt_template }], null, 2) : JSON.stringify(lp.prompt_template, null, 2))
+    : '[\n  {"role": "system", "content": "你是一名简洁的助手。"},\n  {"role": "user", "content": "你好，{{name}}！"}\n]');
+  msgs.rows = 10;
+  const mModel = inp({ class: 'in mono', value: lp.prompt_template_model || '', placeholder: '可选：模板指定的模型' });
+  const mParams = inp({ class: 'in mono', value: lp.prompt_template_optional_params ? JSON.stringify(lp.prompt_template_optional_params) : '', placeholder: '可选，如 {"temperature": 0.2}' });
+  const gBase = inp({ class: 'in mono', value: lp.api_base || '', placeholder: 'https://prompts.example.com' });
+  const gKey = inp({ type: 'password', autocomplete: 'new-password', placeholder: edit && lp.prompt_integration === 'generic_prompt_management' ? '留空表示保持不变（地址未变时）' : '可选：Bearer 令牌' });
+  const gRemote = inp({ class: 'in mono', value: lp.prompt_integration === 'generic_prompt_management' && lp.prompt_id && lp.prompt_id !== promptBase(p && p.prompt_id) ? lp.prompt_id : '', placeholder: '可选：对方服务中的提示词 ID（缺省与名称相同）' });
+  const restricted = checkbox('仅限授权的密钥：只有 metadata.prompts 中列出它的密钥 / 团队可以使用', !!pinfo.restricted);
+  const ignModel = checkbox('忽略模板指定的模型（使用请求中的 model）', !!lp.ignore_prompt_manager_model);
+  const ignParams = checkbox('忽略模板指定的参数（使用请求中的参数）', !!lp.ignore_prompt_manager_optional_params);
+  const sec = {
+    dotprompt: [field('模板（.prompt）', dot, '开头的 --- 之间是 YAML：model、temperature 等参数与 input.schema（变量声明，name? 表示可选）；正文用 System: / User: / Assistant: 开头的行划分消息，{{变量}} 引用变量，支持 {% if %} / {% for %} 与 default 过滤器', true)],
+    messages: [field('消息模板', msgs, 'JSON 数组，每项 {"role", "content"}；content 中用 {{变量}} 引用变量', true), field('模型', mModel), field('参数', mParams)],
+    generic_prompt_management: [h('div', { class: 'callout info field wide', style: 'margin:0' }, '网关按 LiteLLM 的通用约定向该服务请求模板：GET {地址}/beta/litellm_prompt_management?prompt_id=…。地址适用与模型地址相同的出站策略（不跟随重定向）；服务不可用时引用该提示词的请求失败，不会在没有模板的情况下继续。'),
+      field('服务地址', gBase), field('访问令牌', gKey, '加密保存，任何接口都不返回'), field('远端提示词 ID', gRemote, null, true)],
+  };
+  const boxes = {};
+  Object.keys(sec).forEach(k => { boxes[k] = h('div', { class: 'form field wide', style: 'padding:0;margin:0', hidden: true }, sec[k]); });
+  const show = () => Object.keys(boxes).forEach(k => { boxes[k].hidden = k !== kind.value; });
+  kind.addEventListener('change', show);
+  show();
+  formDrawer({
+    title: edit ? '新版本：' + promptBase(p.prompt_id) : '创建提示词', saveText: edit ? '保存为新版本' : '创建提示词', wide: true,
+    fields: [field('名称', id, edit ? '名称与环境不可修改' : '字母、数字与 . _ -；请求用它引用提示词'), field('环境', env, edit ? null : '每个环境有各自的版本序列'), field('类型', kind, null, true)]
+      .concat(Object.keys(boxes).map(k => boxes[k]), [field('模板优先级', h('div', { style: 'display:grid;gap:6px' }, ignModel, ignParams), '默认模板指定的模型与参数覆盖请求中的同名字段；模板指定的模型同样受调用方的模型权限约束', true), field('使用范围', restricted, null, true)]),
+    onSubmit: async () => {
+      const name = id.value.trim();
+      if (!name) throw new Error('请填写提示词名称');
+      const params = { prompt_id: name, prompt_integration: kind.value, ignore_prompt_manager_model: ignModel.box.checked, ignore_prompt_manager_optional_params: ignParams.box.checked };
+      if (kind.value === 'dotprompt') { if (!dot.value.trim()) throw new Error('请填写模板'); params.dotprompt_content = dot.value; }
+      if (kind.value === 'messages') {
+        let t; try { t = JSON.parse(msgs.value); } catch (e) { throw new Error('消息模板不是合法的 JSON'); }
+        if (!Array.isArray(t) || !t.length) throw new Error('消息模板必须是非空的 JSON 数组');
+        params.prompt_template = t;
+        if (mModel.value.trim()) params.prompt_template_model = mModel.value.trim();
+        if (mParams.value.trim()) params.prompt_template_optional_params = jsonVal(mParams, '参数');
+      }
+      if (kind.value === 'generic_prompt_management') {
+        if (!gBase.value.trim()) throw new Error('请填写服务地址');
+        params.api_base = gBase.value.trim();
+        if (gKey.value) params.api_key = gKey.value;
+        if (gRemote.value.trim()) params.prompt_id = gRemote.value.trim();
+      }
+      const b = { prompt_id: name, litellm_params: params, prompt_info: { prompt_type: 'db', environment: env.value.trim() || 'development', restricted: restricted.box.checked } };
+      const r = edit ? await api('PUT', '/prompts/' + encodeURIComponent(name), b) : await POST('/prompts', b);
+      toast('已保存为 v' + (r && r.version != null ? r.version : '?') + '，已在本实例生效');
+      if (onDone) onDone();
+    },
+  });
 }
 
 // ---------- MCP 网关 ----------
