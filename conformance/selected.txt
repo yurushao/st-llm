@@ -14,8 +14,12 @@ batches/test_batches_e2e.py::TestGeminiFiles::test_gemini_file_upload
 # needs a real provider / the LiteLLM cost map is removed through deselected.txt, and upstream's own skips stay.
 # Whole-suite paths cannot be used: logging and llm_translation hold modules that import the litellm package (or
 # reportlab) and would abort collection. codex and mcp have no case that can run on the mock and are not selected.
-# guardrails: every module except the Vertex video case (test_key_guardrail_video_e2e.py: /v1/videos on a Vertex
-# deployment, needs a real provider). The Bedrock guardrail and OpenAI moderation cases run against the fakes of
+# guardrails: every module except the Vertex video case (test_key_guardrail_video_e2e.py). /v1/videos exists now,
+# but the case's fixture registers a Vertex AI deployment whose project / location / credentials are
+# os.environ references: the run has no Vertex credential and stllm does not resolve environment references in
+# vertex_project / vertex_location, so the fixture fails before the behaviour under test. That behaviour (a
+# key-attached guardrail blocks a /v1/videos prompt before any provider is called) is covered by stllm's own
+# TestVideoAccessBudgetResidencyGuardrails. The Bedrock guardrail and OpenAI moderation cases run against the fakes of
 # those two APIs in mockllm (run.sh points the gateway at them); what they prove is listed in README.md under
 # "Guardrails: policies, custom_code, Bedrock, OpenAI moderation".
 guardrails/test_apply_guardrail_e2e.py
@@ -59,3 +63,8 @@ llm_translation/test_responses_retrieve_e2e.py
 # registers every deployment of claude_code/test_config.yaml through /model/new and keeps them until the session ends.
 claude_code/count_tokens/test_anthropic.py
 claude_code/tool_search/test_anthropic.py
+# object APIs and auxiliary endpoints (vector stores, moderations, containers): they run against mockllm's fakes
+# (internal/mockllm/objects.go, guardrail_fakes.go); see README "Object APIs and auxiliary endpoints".
+llm_translation/test_vector_stores_e2e.py
+llm_translation/test_moderations_e2e.py
+llm_translation/test_containers_e2e.py

@@ -380,7 +380,8 @@ Reading these passes honestly:
 Still not passing / not run:
 
 - `test_key_guardrail_video_e2e` (1, not selected): `/v1/videos` on a Vertex deployment — no such route, needs a real
-  provider.
+  provider. (Update 2026-12-10 18:45 PST: the route exists now; the case is still not run, see "Object APIs and
+  auxiliary endpoints" at the end of this document.)
 - `test_request_naming_an_unknown_guardrail_fails_closed` (1): skipped upstream ("stage red"). stllm answers 400
   "Guardrail not found"; covered by its own tests.
 - `quota_management/.../test_bedrock_guardrail_cost_reaches_persisted_spend_row` stays deselected, now as
@@ -511,3 +512,49 @@ Not covered by any case of these suites (covered by stllm's own tests only): dur
 sessions, the rerank dialects and the native provider adapters (Cohere, DashScope native, watsonx, Replicate,
 SageMaker), the Kafka log sink. The `llm_translation` cases that register Cohere / Azure AI Foundry deployments remain
 `needs-real-provider`.
+
+## Object APIs and auxiliary endpoints (2026-12-10, 18:45 PST / 2026-12-11 02:45 UTC)
+
+stllm gained `/v1/videos`, `/v1/vector_stores`, `/v1/fine_tuning/jobs`, the Assistants API, `/v1/containers`,
+`/v1/moderations`, `/v1/ocr`, `/v1/search`, `/v1/responses/compact`, `/utils/token_counter` and
+`/utils/transform_request`. The `tests/e2e` modules that exercise these routes were re-evaluated. The run below is a
+subset run on private ports (`CONF_PORT=14400 CONF_MOCK_PORT=14410 CONF_PHASES=main`, the four modules named in the
+table); the global numbers earlier in this document were **not** re-measured and do not include it.
+
+| Module | Cases | Before | Now | Fake behind it |
+|---|---:|---|---|---|
+| `llm_translation/test_vector_stores_e2e.py` | 5 | not selected | 3 passed, 2 skipped upstream ("stage red") | `mockllm` `/vector_stores` (create / list / retrieve / delete, attach a Files API file, keyword search over the attached file's real content, OpenAI's static-chunking validation) |
+| `llm_translation/test_moderations_e2e.py` | 3 | not selected | 2 passed, 1 skipped upstream | `mockllm` `/moderations`: a keyword stand-in for the classifier (the same fake the moderation guardrail cases use) |
+| `llm_translation/test_containers_e2e.py` | 3 | not selected | 1 passed (`TestOpenAIContainerFiles`), 2 deselected (`needs-real-provider`: Azure credentials and a container created by Azure's hosted code interpreter) | `mockllm` `/containers` and container files (upload, list, read back byte-exact, delete) |
+| `llm_translation/test_responses_e2e.py` (regression check: the Responses path now checks referenced objects) | 6 run | selection unchanged (not re-measured before the change) | 5 passed, 1 skipped upstream | — |
+
+Subset result: **11 passed, 0 failed, 4 skipped upstream** (6 of the passes and 3 of the skips are new).
+
+What the new passes prove and what they do not:
+
+- They prove the gateway's side: routing of model-less calls to the default `openai` provider, the ownership index
+  (the list case reads back only what the key created), file attachment with ownership check, pass-through of
+  search and of container file content.
+- They do not prove anything about a real vector index, a real moderation classifier or a real container runtime:
+  the fakes are keyword / storage stand-ins written from the API reference.
+
+Still not run, with the reason for each:
+
+- `guardrails/test_key_guardrail_video_e2e.py` (1): the fixture registers a Vertex AI deployment whose
+  `vertex_project` / `vertex_location` / `vertex_credentials` are `os.environ/...` references. The run has no
+  Vertex credential, and stllm does not resolve environment references in `vertex_project` / `vertex_location`
+  (tried with a throwaway service-account key: registration answers 400 `vertex_location 无效`). The behaviour the
+  case is about — a key-attached guardrail blocks a `/v1/videos` prompt before any provider is called — is covered
+  by stllm's own `TestVideoAccessBudgetResidencyGuardrails`, on an OpenAI-format deployment.
+- `test_responses_compact_returns_compacted_conversation` (1, stays `needs-real-provider`): tried against the mock
+  — the route answers, but the case then asks the model to recall a fact from the compacted conversation, which an
+  echo mock cannot do.
+- `llm_translation/test_ocr_rust_e2e.py` (not selected): registers Mistral / Azure AI / Vertex / Cohere OCR
+  deployments and asserts the text recognised from a real PDF; stllm's `/v1/ocr` only speaks the Mistral OCR shape
+  and a mock cannot read a document.
+- `llm_translation/test_token_counter_gemini_contents_e2e.py`, `test_count_tokens_source_e2e.py` (not selected):
+  assert provider-side counting (`count_source == "provider"`, `original_response.totalTokens`);
+  stllm's `/utils/token_counter` and `/v1/responses/input_tokens` return the gateway's own estimate.
+- No `tests/e2e` case calls the assistants / threads, fine-tuning, search, evals or `/utils/transform_request`
+  routes, and none drives a video job beyond the guardrail block; these are covered by stllm's own e2e tests only
+  (`internal/server/*_e2e_test.go`) and, for videos, by one real job on TokenJet (see README.md).
