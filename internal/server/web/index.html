@@ -438,6 +438,7 @@ const ICONS = {
   guardrails: ['M8 1.500l5.500 2v4.200c0 3.200-2.300 5.600-5.500 6.800-3.200-1.200-5.500-3.600-5.500-6.800V3.500z', 'M8 5v3.500M8 10.750v.010'],
   policies: ['M3 2h7l3 3v9H3z', 'M10 2v3h3', 'M5.500 8.250l1.500 1.500 3-3.250', 'M5.500 12h5'],
   prompts: ['M2 3h12v8H7.500L4.500 13.500V11H2z', 'M5 6h6M5 8.500h3.500'],
+  vectorstores: ['M3 4c0-1.100 2.200-2 5-2s5 .900 5 2v8c0 1.100-2.200 2-5 2s-5-.900-5-2z', 'M3 4c0 1.100 2.200 2 5 2s5-.900 5-2', 'M3 8c0 1.100 2.200 2 5 2s5-.900 5-2'],
 };
 function icon(name) {
   return sv('svg', { class: 'ico', viewBox: '0 0 16 16', 'aria-hidden': 'true' }, (ICONS[name] || []).map(d => sv('path', { d })));
@@ -1067,6 +1068,7 @@ const PAGES = [
   { id: 'models', title: '模型', icon: 'models', render: pageModels, sec: '模型与工具' },
   { id: 'groups', title: '模型访问组', icon: 'groups', render: pageGroups },
   { id: 'credentials', title: '凭据', icon: 'credentials', render: pageCredentials },
+  { id: 'vectorstores', title: '向量库', icon: 'vectorstores', render: pageVectorStores },
   { id: 'routing', title: '路由与回退', icon: 'routing', render: pageRouting },
   { id: 'mcp', title: 'MCP 服务', icon: 'mcp', render: pageMCP },
   { id: 'guardrails', title: '安全护栏', icon: 'guardrails', render: pageGuardrails },
@@ -3214,10 +3216,11 @@ async function pageLogs(root, params, alive) {
 // ---------- 任务与对象 ----------
 // The gateway's ownership index of upstream objects: who created what, on which deployment, in which state, at
 // what cost. Read-only apart from registering the model a fine-tuning job produced.
-const OBJ_KINDS = [['video', '视频任务'], ['vector_store', '向量库'], ['ft_job', '微调任务'], ['assistant', '助手'], ['thread', '线程'], ['run', '助手 Run'], ['container', '容器'], ['file', '文件'], ['batch', '批任务']];
+const OBJ_KINDS = [['video', '视频任务'], ['vector_store', '向量库（厂商托管）'], ['ft_job', '微调任务'], ['assistant', '助手'], ['thread', '线程'], ['run', '助手 Run'], ['container', '容器'], ['file', '文件'], ['batch', '批任务'],
+  ['eval', '评测'], ['eval_run', '评测 Run'], ['skill', '技能（Anthropic Skills）']];
 const OBJ_STATUS = { completed: ['已完成', 'ok'], succeeded: ['已成功', 'ok'], processed: ['已处理', 'ok'], queued: ['排队中', ''], in_progress: ['进行中', 'accent'], running: ['进行中', 'accent'],
   validating_files: ['校验文件', 'accent'], validating: ['校验中', 'accent'], finalizing: ['收尾中', 'accent'], requires_action: ['等待工具结果', 'warn'], paused: ['已暂停', 'warn'], cancelling: ['取消中', 'warn'],
-  failed: ['失败', 'bad'], cancelled: ['已取消', ''], expired: ['已过期', ''], incomplete: ['未完成', 'warn'] };
+  failed: ['失败', 'bad'], cancelled: ['已取消', ''], canceled: ['已取消', ''], expired: ['已过期', ''], incomplete: ['未完成', 'warn'] };
 function objStatus(o) {
   if (!o.status) return h('span', { class: 'muted' }, '—');
   const s = OBJ_STATUS[o.status] || [o.status, ''];
@@ -3241,7 +3244,7 @@ async function pageObjects(root, params, alive) {
   if (!alive()) return;
   const kind = sel(OBJ_KINDS, OBJ_KINDS.some(k => k[0] === params.kind) ? params.kind : 'video');
   const q = inp({ type: 'search', placeholder: '对象 ID、名称、所有者或模型', value: params.q || '' });
-  const billed = k => k === 'video' || k === 'ft_job' || k === 'run' || k === 'batch';
+  const billed = k => k === 'video' || k === 'ft_job' || k === 'run' || k === 'batch' || k === 'eval_run';
   const list = listView({
     pageSize: 50,
     columns: [
@@ -3255,7 +3258,7 @@ async function pageObjects(root, params, alive) {
     ],
     fetch: (limit, offset) => GET('/objects', { kind: kind.value, q: q.value.trim(), owner: params.owner || '', limit, offset }),
     onRow: objDetail,
-    emptyTitle: '没有符合条件的对象', emptyDesc: '应用通过网关创建视频任务、向量库、微调任务、助手等对象后会显示在这里。',
+    emptyTitle: '没有符合条件的对象', emptyDesc: '应用通过网关创建视频任务、向量库、微调任务、助手、评测、技能等对象后会显示在这里。',
   });
   const apply = () => list.reset();
   kind.addEventListener('change', apply);
@@ -3265,7 +3268,7 @@ async function pageObjects(root, params, alive) {
     h('button', { class: 'btn', type: 'button', onclick: () => { if (location.hash !== '#/objects') location.hash = '#/objects'; else route(); } }, '重置'),
     h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: () => list.reload() }, icon('refresh'), '刷新')));
   if (params.owner) root.appendChild(h('div', { class: 'callout info', style: 'margin:0' }, '仅显示所有者 ', h('span', { class: 'mono' }, params.owner), ' 的对象。点击“重置”查看全部。'));
-  root.appendChild(h('p', { class: 'sub', style: 'margin:0' }, '这里是网关的归属索引：对象保存在上游厂商账号中，网关记录每个对象的创建者与所在部署，并据此隔离租户。视频、微调与助手 Run 在任务结束后计费；状态为最近一次查询上游时的状态。'));
+  root.appendChild(h('p', { class: 'sub', style: 'margin:0' }, '这里是网关的归属索引：对象保存在上游厂商账号中，网关记录每个对象的创建者与所在部署，并据此隔离租户。视频、微调、助手 Run 与评测 Run 在任务结束后计费；状态为最近一次查询上游时的状态。网关托管的向量库见“向量库”页。'));
   root.appendChild(list.el);
   await list.reload();
 
@@ -3283,7 +3286,7 @@ async function pageObjects(root, params, alive) {
         o.name ? ['名称', o.name] : null,
         ['状态', [objStatus(o), o.settled ? h('span', { class: 'cell-sub' }, '  已结算') : null]],
         ['创建时间', o.created_at ? fmtTime(new Date(o.created_at * 1000).toISOString()) : ''],
-        o.parent ? ['所属线程', h('span', { class: 'mono' }, o.parent)] : null,
+        o.parent ? [o.kind === 'eval_run' ? '所属评测' : '所属线程', h('span', { class: 'mono' }, o.parent)] : null,
         o.source ? ['来源视频', h('span', { class: 'mono' }, o.source)] : null,
         o.purpose ? ['用途', o.purpose] : null,
         o.result ? ['微调产出模型', [h('span', { class: 'mono' }, o.result), ' ', copyBtn(() => o.result)]] : null,
@@ -3920,6 +3923,200 @@ function credentialForm(c, onDone) {
       if (onDone) onDone();
     },
   });
+}
+
+// ---------- 向量库 ----------
+// Vector database backends (/vector_store/backends) and the gateway-managed vector stores on them
+// (/vector_store/list, /v1/vector_stores/{id}): ingestion status per file and a search tester.
+const VS_TYPES = [['opensearch', 'OpenSearch'], ['elasticsearch', 'Elasticsearch'], ['milvus', 'Milvus'], ['pgvector', 'pgvector（PostgreSQL）']];
+const VS_FILE_STATUS = { completed: ['已完成', 'ok'], in_progress: ['处理中', 'accent'], failed: ['失败', 'bad'], cancelled: ['已取消', ''] };
+async function pageVectorStores(root) {
+  const teams = await allTeams();
+  let backends = null;
+  const loadBackends = async () => { if (!backends) { const l = await GET('/vector_store/backends'); backends = (l && l.data) || []; } return backends; };
+  const blist = listView({
+    columns: [
+      { title: '后端', cell: b => [h('div', { class: 'cell-main mono' }, b.name), b.description ? h('div', { class: 'cell-sub' }, b.description) : null] },
+      { title: '类型', cell: b => (VS_TYPES.find(t => t[0] === b.type) || [0, b.type])[1] },
+      { title: '地址 / 索引', cls: 'clip', cell: b => [h('div', { class: 'mono', title: b.api_base }, b.api_base), h('div', { class: 'cell-sub mono' }, b.index + (b.database ? ' · ' + b.database : ''))] },
+      { title: '维度', cls: 'r num', cell: b => fmtInt(b.dimensions) },
+      { title: '默认向量模型', cell: b => h('span', { class: 'mono' }, b.embedding_model) },
+      { title: '凭据', cell: b => (b.secret_fields || []).length ? badge('已设置（不可查看）', 'plain') : h('span', { class: 'muted' }, '无') },
+      { title: '来源', cell: b => b.location === 'config' ? badge('配置文件', 'plain line') : badge('控制台 / API', 'accent') },
+      { title: '向量库', cls: 'r num', cell: b => fmtInt(b.stores || 0) },
+      { title: '操作', cls: 'actions', cell: b => S.canWrite ? [
+        h('button', { class: 'link', type: 'button', onclick: () => testBackend(b) }, '测试连接'),
+        b.location === 'db' ? h('button', { class: 'link', type: 'button', onclick: () => backendForm(b) }, '修改') : null,
+        b.location === 'db' ? h('button', { class: 'link danger', type: 'button', onclick: () => delBackend(b) }, '删除') : null] : null },
+    ],
+    fetch: async (limit, offset) => { const l = await loadBackends(); return { data: l.slice(offset, offset + limit), total: l.length }; },
+    emptyTitle: '还没有向量库后端',
+    emptyDesc: '注册一个自建的 OpenSearch / Elasticsearch、Milvus 或 pgvector 后，调用方即可在其上创建网关托管的向量库，在对话中用 file_search 检索。',
+    emptyAction: () => S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => backendForm(null) }, '注册后端') : null,
+  });
+  const slist = listView({
+    pageSize: 50,
+    columns: [
+      { title: '向量库', cell: v => [h('div', { class: 'cell-main mono', title: v.vector_store_id }, shortHash(v.vector_store_id)), v.vector_store_name ? h('div', { class: 'cell-sub' }, v.vector_store_name) : null] },
+      { title: '后端', cell: v => v.custom_llm_provider === 'openai' || !(v.litellm_params || {}).backend ? badge('厂商托管', 'plain line') : h('span', { class: 'mono' }, v.custom_llm_provider) },
+      { title: '向量模型', cell: v => h('span', { class: 'mono' }, (v.litellm_params || {}).embedding_model || (v.litellm_params || {}).model || '—') },
+      { title: '所有者', cell: v => v.team_id ? ['团队 ', teamName(teams, v.team_id)] : (v.user_id ? ['用户 ', h('span', { class: 'mono' }, v.user_id)] : h('span', { class: 'muted' }, '密钥 / 主密钥')) },
+      { title: '创建时间', cell: v => h('span', { class: 'num nowrap' }, fmtTime(v.created_at)) },
+    ],
+    fetch: async (limit, offset) => {
+      const l = await GET('/vector_store/list', { page: Math.floor(offset / limit) + 1, page_size: limit });
+      return { data: (l && l.data) || [], total: (l && l.total_count) || 0 };
+    },
+    onRow: v => (v.litellm_params || {}).backend ? storeDetail(v) : (location.hash = '#/objects?kind=vector_store'),
+    emptyTitle: '还没有向量库', emptyDesc: '调用方通过 POST /v1/vector_stores（指定 backend）或 /v1/rag/ingest 创建；管理员也可以在这里为团队创建。',
+  });
+  const reloadBackends = () => { backends = null; return blist.reload(); };
+  root.appendChild(h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0;font-size:15px' }, '向量库后端'), h('span', { class: 'grow' }),
+    h('button', { class: 'btn', type: 'button', onclick: reloadBackends }, icon('refresh'), '刷新'),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => backendForm(null) }, icon('plus'), '注册后端') : null));
+  root.appendChild(h('p', { class: 'sub', style: 'margin:0' }, '后端是一个向量数据库连接及其上的索引 / 集合 / 表；同一后端上的多个向量库按租户与向量库 ID 隔离，每次写入与查询都带这两个条件。密码与 API Key 加密保存，任何接口都不返回。通过控制台注册的地址遵守与模型 api_base 相同的 SSRF 策略。'));
+  root.appendChild(blist.el);
+  root.appendChild(h('div', { class: 'toolbar', style: 'margin-top:18px' }, h('h2', { style: 'margin:0;font-size:15px' }, '向量库'), h('span', { class: 'grow' }),
+    h('button', { class: 'btn', type: 'button', onclick: () => slist.reload() }, icon('refresh'), '刷新'),
+    S.canWrite ? h('button', { class: 'btn primary', type: 'button', onclick: () => storeForm() }, icon('plus'), '创建向量库') : null));
+  root.appendChild(slist.el);
+  await blist.reload();
+  await slist.reload();
+
+  async function testBackend(b) {
+    try {
+      const r = await POST('/vector_store/backends/' + encodeURIComponent(b.name) + '/test');
+      if (r.ok) toast('连接正常，索引已就绪（' + r.latency_ms + ' ms）');
+      else toast('连接失败（' + (r.stage === 'connect' ? '连接 / 认证' : '创建索引') + '）：' + r.error, true);
+    } catch (e) { fail(e); }
+  }
+  async function delBackend(b) {
+    if (b.stores) { toast('该后端上还有 ' + b.stores + ' 个向量库，请先删除它们', true); return; }
+    if (!(await confirmDlg({ title: '删除后端', message: '确定删除向量库后端“' + b.name + '”吗？', detail: '只删除网关中的连接定义，不会删除数据库中的索引。', confirmText: '删除', danger: true }))) return;
+    try { await api('DELETE', '/vector_store/backends/' + encodeURIComponent(b.name)); toast('已删除后端'); reloadBackends(); } catch (e) { fail(e); }
+  }
+  function backendForm(b) {
+    const edit = !!b;
+    b = b || {};
+    const name = inp({ value: b.name || '', disabled: edit, maxlength: '64', placeholder: '如 kb-opensearch' });
+    const type = sel(VS_TYPES, b.type || 'opensearch', { disabled: edit && b.stores > 0 });
+    const base = inp({ value: b.api_base || '', placeholder: 'http://10.0.0.5:9200 或 postgres://user@10.0.0.6:5432/kb?sslmode=require' });
+    const index = inp({ value: b.index || '', disabled: edit && b.stores > 0, placeholder: '索引 / 集合 / 表名，如 stllm_kb' });
+    const dims = num({ value: b.dimensions || '', disabled: edit && b.stores > 0, placeholder: '如 1024' });
+    const emb = inp({ value: b.embedding_model || '', placeholder: '网关中 mode: embedding 的模型名' });
+    const user = inp({ value: b.username || '', placeholder: '可留空' });
+    const pw = inp({ type: 'password', autocomplete: 'new-password', placeholder: edit ? '留空表示不修改' : '可留空' });
+    const key = inp({ type: 'password', autocomplete: 'new-password', placeholder: edit ? '留空表示不修改' : 'Elasticsearch API Key / Milvus token，可留空' });
+    const db = inp({ value: b.database || '', placeholder: '仅 Milvus，可留空' });
+    const desc = inp({ value: b.description || '', maxlength: '200', placeholder: '可留空' });
+    formDrawer({
+      title: edit ? '修改向量库后端' : '注册向量库后端', saveText: edit ? '保存修改' : '注册', wide: true,
+      fields: [
+        field('名称', name, edit ? '创建后不可修改' : '字母、数字和 _ . -', true), field('类型', type, null, true),
+        field('地址（api_base）', base, 'pgvector 的地址里不要写密码；只接受 sslmode 参数', true),
+        field('索引 / 集合 / 表', index, '不存在时由网关创建（含向量索引）'), field('向量维度', dims, '须与向量模型的输出一致'),
+        field('默认向量模型', emb, '调用方须有该模型的权限；向量调用计入调用方的消费', true),
+        field('用户名', user), field('密码', pw), field('API Key / Token', key, null, true), field('数据库（Milvus）', db), field('说明', desc),
+      ],
+      onSubmit: async () => {
+        const body = { type: type.value, api_base: base.value.trim(), index: index.value.trim(), dimensions: Number(dims.value), embedding_model: emb.value.trim(),
+          username: user.value.trim(), database: db.value.trim(), description: desc.value.trim() };
+        if (pw.value) body.password = pw.value;
+        if (key.value) body.api_key = key.value;
+        if (edit) {
+          for (const k of ['type', 'index', 'dimensions']) if (String(body[k]) === String(b[k])) delete body[k];
+          await api('PATCH', '/vector_store/backends/' + encodeURIComponent(b.name), body);
+          toast('已保存后端');
+        } else {
+          body.name = name.value.trim();
+          if (!body.name || !body.api_base || !body.index || !body.dimensions || !body.embedding_model) throw new Error('请填写名称、地址、索引、维度与默认向量模型');
+          await POST('/vector_store/backends', body);
+          toast('已注册后端');
+        }
+        reloadBackends();
+      },
+    });
+  }
+  async function storeForm() {
+    const l = await loadBackends().catch(e => { fail(e); return []; });
+    if (!l.length) { toast('请先注册一个向量库后端', true); return; }
+    const backend = sel(l.map(b => [b.name, b.name + '（' + b.type + '）']), l[0].name);
+    const name = inp({ maxlength: '256', placeholder: '如 客服知识库' });
+    const desc = inp({ maxlength: '512', placeholder: '可留空' });
+    const team = sel([['', '不分配（仅主密钥可见）']].concat(teams.map(t => [t.team_id, t.team_alias || t.team_id])), '');
+    const emb = inp({ placeholder: '留空使用后端的默认向量模型' });
+    const chunk = num({ value: '800' }), overlap = num({ value: '400' });
+    formDrawer({
+      title: '创建向量库', saveText: '创建',
+      fields: [field('后端', backend, null, true), field('名称', name, null, true), field('说明', desc, null, true),
+        field('所属团队', team, '团队内的密钥可以使用该向量库；其他调用方看不到它', true), field('向量模型', emb, null, true),
+        field('切块大小（tokens）', chunk, '100–4096，按网关的 token 估算'), field('切块重叠（tokens）', overlap, '不超过切块大小的一半')],
+      onSubmit: async () => {
+        const body = { custom_llm_provider: backend.value, vector_store_name: name.value.trim(), vector_store_description: desc.value.trim(),
+          litellm_params: { backend: backend.value, chunking_strategy: { type: 'static', static: { max_chunk_size_tokens: Number(chunk.value), chunk_overlap_tokens: Number(overlap.value) } } } };
+        if (emb.value.trim()) body.litellm_params.embedding_model = emb.value.trim();
+        if (team.value) body.team_id = team.value;
+        const r = await POST('/vector_store/new', body);
+        toast('已创建向量库 ' + r.vector_store.vector_store_id);
+        backends = null; slist.reload(); blist.reload();
+      },
+    });
+  }
+  async function storeDetail(v) {
+    let vs, files;
+    try {
+      vs = await GET('/v1/vector_stores/' + encodeURIComponent(v.vector_store_id));
+      files = ((await GET('/v1/vector_stores/' + encodeURIComponent(v.vector_store_id) + '/files', { limit: 100 })) || {}).data || [];
+    } catch (e) { fail(e); return; }
+    const fc = vs.file_counts || {};
+    const cs = (vs.chunking_strategy || {}).static || {};
+    const q = inp({ type: 'search', placeholder: '输入要检索的问题' });
+    const k = num({ value: '5', min: '1', max: '50' });
+    const thr = num({ value: '', min: '0', max: '1', step: '0.05', placeholder: '0–1，可留空' });
+    const out = h('div', { class: 'vs-results' });
+    const go = h('button', { class: 'btn primary', type: 'button' }, '检索');
+    const run = async () => {
+      if (!q.value.trim()) { q.focus(); return; }
+      go.disabled = true;
+      mount(out, stateBox('loading', '正在检索…'));
+      try {
+        const body = { query: q.value.trim(), max_num_results: Number(k.value) || 5 };
+        if (thr.value !== '') body.ranking_options = { score_threshold: Number(thr.value) };
+        const r = await POST('/v1/vector_stores/' + encodeURIComponent(v.vector_store_id) + '/search', body);
+        const data = (r && r.data) || [];
+        mount(out, data.length ? data.map((d, i) => h('div', { class: 'panel', style: 'padding:10px 12px;margin-top:8px' },
+          h('div', { class: 'cell-sub' }, '#' + (i + 1) + ' · 相似度 ' + Number(d.score).toFixed(3) + ' · ', h('span', { class: 'mono' }, d.filename || d.file_id)),
+          h('pre', { class: 'code', style: 'white-space:pre-wrap;margin:6px 0 0' }, ((d.content || [])[0] || {}).text || ''))) : stateBox('empty', '没有命中的内容', '可以降低相似度阈值，或换一种问法。'));
+      } catch (e) { mount(out, stateBox('err', '检索失败', e.message)); }
+      finally { go.disabled = false; }
+    };
+    go.addEventListener('click', run);
+    q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+    openOverlay('drawer', { title: '向量库详情', wide: true, body: [
+      kvList([
+        ['向量库 ID', [h('span', { class: 'mono' }, vs.id), ' ', copyBtn(() => vs.id)]],
+        vs.name ? ['名称', vs.name] : null,
+        ['后端', h('span', { class: 'mono' }, vs.backend)], ['向量模型', h('span', { class: 'mono' }, vs.embedding_model)],
+        ['切块', (cs.max_chunk_size_tokens || '—') + ' tokens，重叠 ' + (cs.chunk_overlap_tokens || 0)],
+        ['文件', fmtInt(fc.total || 0) + ' 个：完成 ' + fmtInt(fc.completed || 0) + '，处理中 ' + fmtInt(fc.in_progress || 0) + '，失败 ' + fmtInt(fc.failed || 0)],
+        ['文本量', fmtInt(vs.usage_bytes || 0) + ' 字节'],
+        ['相关调用', h('a', { href: '#/logs?tag=' + encodeURIComponent('vector_store:' + vs.id) }, '查看该向量库的调用日志')],
+      ]),
+      h('div', { class: 'kv-sec' }, '文件与导入状态'),
+      files.length ? buildTable([
+        { title: '文件', cell: f => [h('div', { class: 'cell-main mono' }, f.filename || f.id), h('div', { class: 'cell-sub mono' }, f.id)] },
+        { title: '状态', cell: f => { const s = VS_FILE_STATUS[f.status] || [f.status, '']; return [h('span', { class: 'badge plain ' + s[1] }, s[0]), f.last_error ? h('div', { class: 'cell-sub', title: f.last_error.message }, f.last_error.code + '：' + f.last_error.message) : null]; } },
+        { title: '切块', cls: 'r num', cell: f => fmtInt(f.chunks || 0) },
+        { title: '大小', cls: 'r num', cell: f => fmtInt(f.usage_bytes || 0) },
+        { title: '导入时间', cell: f => h('span', { class: 'num nowrap' }, fmtTime(new Date(f.created_at * 1000).toISOString())) },
+      ], files) : h('p', { class: 'sub' }, '还没有导入文件。调用方通过 POST /v1/vector_stores/{id}/files（file_id 为经网关上传的文件）或 /v1/rag/ingest 导入。'),
+      h('div', { class: 'kv-sec' }, '检索测试'),
+      h('p', { class: 'sub' }, '以当前登录身份检索：查询经输入护栏，向量调用计入当前身份的消费，结果经输出护栏。'),
+      h('div', { class: 'toolbar' }, h('label', { class: 'f w' }, h('span', null, '问题'), q), h('label', { class: 'f' }, h('span', null, '返回条数'), k),
+        h('label', { class: 'f' }, h('span', null, '相似度阈值'), thr), go),
+      out,
+    ] });
+  }
 }
 
 // ---------- 安全护栏 ----------
