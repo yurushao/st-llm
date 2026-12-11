@@ -363,6 +363,13 @@ var migrations = []migration{
 	{version: 7, stmts: []string{
 		`ALTER TABLE stllm_spend_logs ADD COLUMN extra {{text}}`,
 	}},
+	// Version 8: gateway-side metadata of an owned upstream object (videos, vector stores, fine-tuning jobs,
+	// assistants, threads, runs ...): what the gateway itself knows about it and the upstream representation
+	// does not carry — the parent object, the billed quantity and cost. JSON, never filtered on; NULL for
+	// the files and batches written before this version.
+	{version: 8, stmts: []string{
+		`ALTER TABLE stllm_objects ADD COLUMN meta {{text}}`,
+	}},
 }
 
 const (

@@ -539,21 +539,41 @@ var _ core.ObjectStore = (*Store)(nil)
 const objectCols = `obj_kind, obj_id, owner, key_hash, key_alias, team_id, user_id, deployment_id, model_group, model,
 	provider, api_base, purpose, checked, created_at, inserted_ms, object, billed`
 
-// PutObject inserts the record, or overwrites an existing one except for its billed flag and its position
-// in the listing order.
+// objectSelect adds the gateway-side metadata column (migration 8; NULL for rows written before it).
+const objectSelect = objectCols + `, COALESCE(meta, '')`
+
+// PutObject inserts the record, or overwrites an existing one except for its billed flag, its gateway-side
+// metadata (that only changes through SetObjectMeta) and its position in the listing order.
 func (s *Store) PutObject(ctx context.Context, o *core.ObjectRecord) error {
 	if o == nil || o.ID == "" || o.Kind == "" || o.Owner == "" {
 		return core.ErrBadRequest("object store: incomplete object")
 	}
-	_, err := s.exec(ctx, `INSERT INTO stllm_objects (`+objectCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`+
+	var meta any // NULL when the object carries none
+	if len(o.Meta) > 0 {
+		meta = string(o.Meta)
+	}
+	_, err := s.exec(ctx, `INSERT INTO stllm_objects (`+objectCols+`, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`+
 		s.d.upsert("obj_kind, obj_id", "owner", "key_hash", "key_alias", "team_id", "user_id", "deployment_id", "model_group",
 			"model", "provider", "api_base", "purpose", "checked", "created_at", "object"),
 		clean(o.Kind, 16), clean(o.ID, maxStr), clean(o.Owner, maxStr), clean(o.KeyHash, maxStr), clean(o.KeyAlias, maxStr),
 		clean(o.TeamID, maxStr), clean(o.UserID, maxStr), clean(o.DeploymentID, maxStr), clean(o.ModelGroup, maxStr),
 		clean(o.Model, maxStr), clean(o.Provider, maxStr), clean(o.APIBase, 0), clean(o.Purpose, maxStr), b2i(o.Checked),
-		o.CreatedAt, nowMs().UnixMilli(), string(o.Object), b2i(o.Billed))
+		o.CreatedAt, nowMs().UnixMilli(), string(o.Object), b2i(o.Billed), meta)
 	if err != nil {
 		return wrap("put object", err)
+	}
+	return nil
+}
+
+// SetObjectMeta replaces the gateway-side metadata of an existing object (a missing object is not an error:
+// it was deleted meanwhile).
+func (s *Store) SetObjectMeta(ctx context.Context, kind, id string, meta []byte) error {
+	var v any
+	if len(meta) > 0 {
+		v = string(meta)
+	}
+	if _, err := s.exec(ctx, `UPDATE stllm_objects SET meta = ? WHERE obj_kind = ? AND obj_id = ?`, v, kind, id); err != nil {
+		return wrap("set object meta", err)
 	}
 	return nil
 }
@@ -563,22 +583,25 @@ func scanObject(r rowScanner) (*core.ObjectRecord, error) {
 		o               core.ObjectRecord
 		checked, billed int64
 		inserted        int64
-		object          string
+		object, meta    string
 	)
 	if err := r.Scan(&o.Kind, &o.ID, &o.Owner, &o.KeyHash, &o.KeyAlias, &o.TeamID, &o.UserID, &o.DeploymentID, &o.ModelGroup,
-		&o.Model, &o.Provider, &o.APIBase, &o.Purpose, &checked, &o.CreatedAt, &inserted, &object, &billed); err != nil {
+		&o.Model, &o.Provider, &o.APIBase, &o.Purpose, &checked, &o.CreatedAt, &inserted, &object, &billed, &meta); err != nil {
 		return nil, err
 	}
 	o.Checked, o.Billed = checked != 0, billed != 0
 	if object != "" {
 		o.Object = []byte(object)
 	}
+	if meta != "" {
+		o.Meta = []byte(meta)
+	}
 	return &o, nil
 }
 
 // GetObject returns the record or core.ErrStoreNotFound.
 func (s *Store) GetObject(ctx context.Context, kind, id string) (*core.ObjectRecord, error) {
-	o, err := scanObject(s.queryRow(ctx, `SELECT `+objectCols+` FROM stllm_objects WHERE obj_kind = ? AND obj_id = ?`, kind, id))
+	o, err := scanObject(s.queryRow(ctx, `SELECT `+objectSelect+` FROM stllm_objects WHERE obj_kind = ? AND obj_id = ?`, kind, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrStoreNotFound
 	}
@@ -603,7 +626,7 @@ func (s *Store) ListObjects(ctx context.Context, kind, owner string) ([]core.Obj
 	if owner != "" {
 		w.add("owner = ?", owner)
 	}
-	rows, err := s.query(ctx, `SELECT `+objectCols+` FROM stllm_objects`+w.sql()+` ORDER BY inserted_ms ASC, obj_id ASC`, w.args...)
+	rows, err := s.query(ctx, `SELECT `+objectSelect+` FROM stllm_objects`+w.sql()+` ORDER BY inserted_ms ASC, obj_id ASC`, w.args...)
 	if err != nil {
 		return nil, wrap("list objects", err)
 	}

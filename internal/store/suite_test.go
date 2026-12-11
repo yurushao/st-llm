@@ -994,6 +994,7 @@ func runSuite(t *testing.T, st core.Store) {
 	runBudgetSuite(t, s)
 	runSessionSuite(t, s)
 	runProjectSuite(t, s)
+	runObjectMetaSuite(t, s)
 }
 
 func hashes(keys []core.KeyRecord) []string {

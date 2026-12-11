@@ -30,6 +30,7 @@ func dropV6Schema(t *testing.T, s *Store) {
 		}
 	}
 	exec("ALTER TABLE stllm_spend_logs DROP COLUMN extra") // migration version 7, which builds on version 6
+	exec("ALTER TABLE stllm_objects DROP COLUMN meta")     // migration version 8
 	for _, idx := range v6Indexes {
 		if s.d == dialectMySQL {
 			exec("DROP INDEX " + idx[1] + " ON " + idx[0])
