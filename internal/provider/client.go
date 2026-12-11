@@ -205,6 +205,11 @@ func (c *Client) Do(ctx context.Context, dep *core.Deployment, call Call) (*Resp
 	if call.native == nil && isNative(dep) { // Gemini / Vertex AI / Bedrock: translated and sent by native.go
 		return c.doNative(ctx, dep, call, model)
 	}
+	if call.native == nil { // provider presets with a native adapter, and rerank normalisation (adapter.go)
+		if resp, err, handled := c.doAdapter(ctx, dep, call, model); handled {
+			return resp, err
+		}
+	}
 	var target string
 	var err error
 	if call.native != nil {

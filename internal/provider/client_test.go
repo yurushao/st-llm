@@ -286,7 +286,7 @@ func TestNon2xx(t *testing.T) {
 		t.Errorf("big error body: %d %d", ce.Status, len(ce.Message))
 	}
 	// redirects are not followed (credentials must not travel to another host)
-	_, err = c.Do(context.Background(), dep(srv.URL), Call{Endpoint: core.EndpointRerank})
+	_, err = c.Do(context.Background(), dep(srv.URL), Call{Endpoint: core.EndpointRerank, Body: []byte(`{"query":"q","documents":["d"]}`)})
 	if ce := asCore(t, err); ce.Status != 307 || ce.Code != core.CodeUpstreamError {
 		t.Errorf("redirect: %+v", ce)
 	}

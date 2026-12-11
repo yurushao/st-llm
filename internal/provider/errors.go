@@ -500,6 +500,7 @@ func classifyTransport(ctx context.Context, provider, secret string, timedOut bo
 	e := core.NewError(http.StatusBadGateway, core.CodeUpstreamError, prefix(provider)+msg)
 	e.Provider = provider
 	e.Upstream = true
+	e.Transport = phase == phaseConnect
 	e.Cause = cause
 	return e
 }

@@ -25,7 +25,7 @@ import (
 
 // RealtimeSupported reports whether a deployment's format can serve the Realtime API at all.
 func RealtimeSupported(dep *core.Deployment) bool {
-	if dep.Cloud != nil {
+	if dep.Cloud != nil || hasAdapter(dep) {
 		return false
 	}
 	switch dep.Format {
@@ -72,6 +72,9 @@ func realtimeAuth(h http.Header, dep *core.Deployment, bearer string) {
 
 // RealtimeDialOptions describes one upstream realtime WebSocket.
 type RealtimeDialOptions struct {
+	// Sub is the path below /realtime: "" for a conversation / transcription session, "/translations" for a
+	// translation session (and for the event channel of a translation call).
+	Sub string
 	// Query is the session query, already encoded: "model=<upstream model>", "call_id=<id>", "intent=transcription".
 	Query string
 	// Bearer replaces the deployment's key with an upstream ephemeral secret.
@@ -92,7 +95,10 @@ type RealtimeDialOptions struct {
 // address check, skip_tls_verify applies, and a deployment that requires an outbound proxy is refused — the
 // WebSocket would otherwise leave the gateway around the proxy the operator mandated.
 func (c *Client) RealtimeDial(ctx context.Context, dep *core.Deployment, opt RealtimeDialOptions) (*ws.Conn, error) {
-	target, uerr := realtimeURL(dep, "", opt.Query)
+	if opt.Sub != "" && opt.Sub != "/translations" {
+		return nil, unsupportedEndpoint(dep, core.EndpointRealtime)
+	}
+	target, uerr := realtimeURL(dep, opt.Sub, opt.Query)
 	if uerr != nil {
 		return nil, uerr
 	}

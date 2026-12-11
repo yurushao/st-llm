@@ -42,6 +42,9 @@ func VendorOf(dep *core.Deployment) string {
 	case core.FormatAzure:
 		return VendorAzure
 	case core.FormatOpenAI, "":
+		if hasAdapter(dep) { // not an OpenAI-compatible host: /openai/… pass-through must not reach it
+			return ""
+		}
 		return VendorOpenAI
 	}
 	return ""

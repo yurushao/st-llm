@@ -40,7 +40,11 @@ type nativeCall struct {
 
 func isVertex(dep *core.Deployment) bool { return dep.Cloud != nil && dep.Cloud.VertexProject != "" }
 
-func isBedrock(dep *core.Deployment) bool { return dep.Cloud != nil && dep.Cloud.AWSRegion != "" }
+// isBedrock: AWS credentials on a deployment mean Bedrock, except for a SageMaker deployment (adapter_more.go),
+// which carries them too and must never be treated as a Bedrock one (native calls, /bedrock pass-through).
+func isBedrock(dep *core.Deployment) bool {
+	return dep.Cloud != nil && dep.Cloud.AWSRegion != "" && dep.Provider != "sagemaker"
+}
 
 // isNative reports whether a deployment is served by a native adapter.
 func isNative(dep *core.Deployment) bool {
