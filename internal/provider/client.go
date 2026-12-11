@@ -526,13 +526,18 @@ func URL(dep *core.Deployment, endpoint, model string) (string, error) {
 	var u string
 	switch dep.Format {
 	case core.FormatAnthropic:
-		if endpoint != core.EndpointMessages {
+		p := "/messages"
+		switch endpoint {
+		case core.EndpointMessages:
+		case core.EndpointSkills: // Anthropic Skills API (server/skills.go)
+			p = "/skills"
+		default:
 			return unsupported()
 		}
 		if strings.HasSuffix(lower, "/v1") {
-			u = base + "/messages"
+			u = base + p
 		} else {
-			u = base + "/v1/messages"
+			u = base + "/v1" + p
 		}
 	case core.FormatAzure:
 		p, ok := openAIPaths[endpoint]

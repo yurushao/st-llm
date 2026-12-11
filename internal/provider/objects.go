@@ -17,6 +17,7 @@ func init() {
 		core.EndpointSearch:          "/search",
 		core.EndpointImageVariations: "/images/variations",
 		core.EndpointTranslation:     "/audio/translations",
+		core.EndpointEvals:           "/evals",
 	} {
 		openAIPaths[endpoint] = path
 	}
