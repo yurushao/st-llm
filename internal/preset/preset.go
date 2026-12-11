@@ -29,14 +29,23 @@ type Preset struct {
 	// Rerank is the provider's rerank request dialect (convert.RerankDialects); "" = generic (Cohere / Jina style
 	// body forwarded as sent). Responses of every dialect are normalised to the Cohere shape.
 	Rerank string
-	// Docs is the official documentation page on which the base URL and the authentication scheme were read
-	// (2026-12-10); "" for presets that take an operator-supplied api_base.
+	// Docs is the official documentation page on which the base URL and the authentication scheme were read;
+	// "" for presets that take an operator-supplied api_base and for the one preset whose page could not be opened.
 	Docs string
-	// Evidence says how far that reading went: "service" (requests against the real service succeeded), "docs"
-	// (the URL is printed on the Docs page, fetched directly), "docs-rendered" (read from a JavaScript-rendered
-	// page through a fetch tool, not reproduced with a plain HTTP fetch), "unverified" (no official page could
-	// be opened; the URL is the one this preset has always shipped with) or "" (nothing to verify: no default URL).
+	// DocsRendered marks a Docs page that is rendered by JavaScript: it was read through a fetch tool and the
+	// URL could not be found with a plain HTTP fetch of the page.
+	DocsRendered bool
+	// Evidence says how far the default URL is supported (evidence.go): "probed", "docs", "unverified" or ""
+	// (no default URL). It is derived at start-up from Docs and probe_results.json, never written by hand.
 	Evidence string
+	// Probe is the preset's row of probe_results.json when one exists for the current APIBase.
+	Probe ProbeResult
+	// ProbeEndpoint is the endpoint tools/provider-probe requests for a provider without a chat endpoint
+	// ("embeddings"); "" = chat.
+	ProbeEndpoint string
+	// ProbeModel is a model id taken from the Docs page, sent by tools/provider-probe to providers that look
+	// the model up before they check the key (an unknown model would be answered 404 / 400); "" = "probe".
+	ProbeModel string
 	// Note is a short operator-facing remark (regional variants, model naming, caveats).
 	Note string
 }
@@ -53,10 +62,12 @@ var presets = map[string]Preset{
 	"minimax":     {Label: "MiniMax", APIBase: "https://api.minimax.cn/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"siliconflow": {Label: "硅基流动", APIBase: "https://api.siliconflow.cn/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
 	"stepfun":     {Label: "阶跃星辰", APIBase: "https://api.stepfun.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
-	"lingyi":      {Label: "零一万物", APIBase: "https://api.lingyiwanwu.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
-	"baichuan":    {Label: "百川智能", APIBase: "https://api.baichuan-ai.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
-	"spark":       {Label: "讯飞星火", APIBase: "https://spark-api-open.xf-yun.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
-	"sensenova":   {Label: "商汤日日新", APIBase: "https://api.sensenova.cn/compatible-mode/v2", Format: core.FormatOpenAI, Region: core.RegionCN},
+	// 零一万物: the open platform stopped serving API calls on 2026-09-03 (more.go, builtinEvidence), so the preset
+	// keeps its name for existing configs but no longer has a default URL.
+	"lingyi":    {Label: "零一万物 (开放平台已停止服务)", APIBase: "", Format: core.FormatOpenAI, Region: core.RegionCN},
+	"baichuan":  {Label: "百川智能", APIBase: "https://api.baichuan-ai.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
+	"spark":     {Label: "讯飞星火", APIBase: "https://spark-api-open.xf-yun.com/v1", Format: core.FormatOpenAI, Region: core.RegionCN},
+	"sensenova": {Label: "商汤日日新", APIBase: "https://api.sensenova.cn/compatible-mode/v2", Format: core.FormatOpenAI, Region: core.RegionCN},
 	// ---- 境外 ----
 	"openai":    {Label: "OpenAI", APIBase: "https://api.openai.com/v1", Format: core.FormatOpenAI, Region: core.RegionGlobal, ResponsesAPI: true},
 	"anthropic": {Label: "Anthropic Claude", APIBase: "https://api.anthropic.com", Format: core.FormatAnthropic, Region: core.RegionGlobal},
@@ -124,6 +135,8 @@ func init() {
 		p.Name = name
 		presets[name] = p
 	}
+	applyEvidence()       // evidence.go
+	applyLiteLLMAliases() // litellm.go
 }
 
 // Lookup resolves a provider name or alias.

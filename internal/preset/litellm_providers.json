@@ -1,0 +1,2644 @@
+{
+ "source": {
+  "repository": "https://github.com/BerriAI/litellm",
+  "commit": "7c04b09b05919fdc2400657a71b6482da7862482",
+  "commit_date": "2026-12-10",
+  "files": [
+   "litellm/types/utils.py (LlmProviders)",
+   "litellm/constants.py (openai_compatible_providers)",
+   "litellm/llms/openai_like/providers.json",
+   "model_prices_and_context_window.json (litellm_provider)",
+   "provider_endpoints_support.json (providers)"
+  ],
+  "excluded": [
+   "one of https://docs.litellm.ai/docs/providers — the litellm_provider value of the sample_spec entry of the price table, not a provider"
+  ]
+ },
+ "providers": [
+  {
+   "name": "a2a",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "a2a_agent",
+   "sources": [
+    "enum"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "abliteration",
+   "sources": [
+    "enum",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.abliteration.ai/v1",
+   "status": "preset",
+   "preset": "abliteration"
+  },
+  {
+   "name": "agentcore",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "ai21",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.ai21.com/studio/v1",
+   "status": "preset",
+   "preset": "ai21"
+  },
+  {
+   "name": "ai21_chat",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.ai21.com/studio/v1",
+   "status": "preset",
+   "preset": "ai21"
+  },
+  {
+   "name": "aiand",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.aiand.com/v1",
+   "status": "preset",
+   "preset": "aiand"
+  },
+  {
+   "name": "aihubmix",
+   "sources": [
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://aihubmix.com/v1",
+   "status": "preset",
+   "preset": "aihubmix"
+  },
+  {
+   "name": "aiml",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.aimlapi.com/v1",
+   "status": "preset",
+   "preset": "aiml"
+  },
+  {
+   "name": "aiohttp_openai",
+   "sources": [
+    "enum"
+   ],
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "LiteLLM 的通用 OpenAI 兼容入口, 本来就需要 api_base"
+  },
+  {
+   "name": "amazon_nova",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.nova.amazon.com/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "官方文档页为 JavaScript 应用, 未能读到地址; 探测 api.nova.amazon.com/v1 返回空的 403"
+  },
+  {
+   "name": "anthropic",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.anthropic.com",
+   "status": "native_adapter",
+   "preset": "anthropic"
+  },
+  {
+   "name": "anthropic_text",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "Anthropic 旧版 Text Completions (/v1/complete), 未做; 请用 anthropic/ (Messages)"
+  },
+  {
+   "name": "anyscale",
+   "sources": [
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.endpoints.anyscale.com/v1",
+   "status": "unsupported",
+   "reason": "服务已下线",
+   "note": "api.endpoints.anyscale.com 返回 404 与告别页面"
+  },
+  {
+   "name": "apertis",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.stima.tech/v1",
+   "status": "preset",
+   "preset": "apertis",
+   "note": "LiteLLM 记录旧域名 api.stima.tech; stllm 按 Apertis 现行文档使用 api.apertis.ai (同一厂商; 旧域名探测仍返回鉴权错误)"
+  },
+  {
+   "name": "apiserpent",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "assemblyai",
+   "sources": [
+    "enum",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://llm-gateway.assemblyai.com/v1",
+   "status": "preset",
+   "preset": "assemblyai",
+   "note": "stllm 的 assemblyai 预置只是其 LLM Gateway (OpenAI 兼容); LiteLLM 同名下的语音转写原生接口未做"
+  },
+  {
+   "name": "auto_router",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "gateway_feature",
+   "reason": "不是厂商: stllm 自带同名的虚拟模型 model: auto_router/… (internal/autoroute), 不经过厂商预置"
+  },
+  {
+   "name": "aws_polly",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  },
+  {
+   "name": "aws_textract",
+   "sources": [
+    "enum"
+   ],
+   "status": "unsupported",
+   "reason": "OCR / 文档解析专用接口, 未做适配"
+  },
+  {
+   "name": "azure",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "azure"
+  },
+  {
+   "name": "azure_ai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "azure_ai"
+  },
+  {
+   "name": "azure_ai/agents",
+   "sources": [
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "azure_ai/doc-intelligence",
+   "sources": [
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "OCR / 文档解析专用接口, 未做适配"
+  },
+  {
+   "name": "azure_speech",
+   "sources": [
+    "enum"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  },
+  {
+   "name": "azure_text",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "azure"
+  },
+  {
+   "name": "baseten",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://inference.baseten.co/v1",
+   "status": "preset",
+   "preset": "baseten"
+  },
+  {
+   "name": "bedrock",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "bedrock"
+  },
+  {
+   "name": "bedrock_converse",
+   "sources": [
+    "prices"
+   ],
+   "status": "native_adapter",
+   "preset": "bedrock"
+  },
+  {
+   "name": "bedrock_mantle",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://bedrock-mantle.{region}.api.aws",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "Bedrock 的 OpenAI 兼容端点 https://bedrock-mantle.{region}.api.aws/v1, 地址含区域; 未核实"
+  },
+  {
+   "name": "bespoke",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "LiteLLM 的 decisions (System One) 类厂商, 不是对话接口"
+  },
+  {
+   "name": "bigmodel",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://open.bigmodel.cn/api/paas/v4",
+   "status": "preset",
+   "preset": "zhipu"
+  },
+  {
+   "name": "bing_grounding",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "black_forest_labs",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "图像 / 视频专用的原生接口, 未做适配"
+  },
+  {
+   "name": "brave",
+   "sources": [
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "bytez",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.bytez.com/models/v2",
+   "status": "unsupported",
+   "reason": "厂商自有协议 (非 OpenAI 兼容), 未做适配"
+  },
+  {
+   "name": "cerebras",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.cerebras.ai/v1",
+   "status": "preset",
+   "preset": "cerebras"
+  },
+  {
+   "name": "charity_engine",
+   "sources": [
+    "enum",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.charityengine.services/remotejobs/v2/inference",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "未找到官方 API 文档"
+  },
+  {
+   "name": "chatgpt",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "订阅 / OAuth 账号类接入 (需要设备登录或会话头), 不是 API Key 服务"
+  },
+  {
+   "name": "chutes",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://llm.chutes.ai/v1",
+   "status": "preset",
+   "preset": "chutes"
+  },
+  {
+   "name": "clarifai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.clarifai.com/v2/ext/openai/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "官方文档站与 API 主机从本机均无法建立 TLS 连接, 未能核实 LiteLLM 的地址"
+  },
+  {
+   "name": "clf_ai_gateway",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.clfaigateway.dev/v1",
+   "status": "preset",
+   "preset": "clf_ai_gateway"
+  },
+  {
+   "name": "cloudflare",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "cloudflare",
+   "note": "LiteLLM 走 Workers AI 原生 run 接口; stllm 的 cloudflare 预置是同一账号的 OpenAI 兼容端点, 需填写 api_base (含 account_id)"
+  },
+  {
+   "name": "codestral",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://codestral.mistral.ai/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "Mistral 现行文档未写明 codestral.mistral.ai/v1 (只有 2024 年发布文章提到主机名); 探测返回鉴权错误, 但没有文档依据"
+  },
+  {
+   "name": "cognition",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.cognition.ai/v1",
+   "status": "unsupported",
+   "reason": "官方文档中没有 OpenAI 兼容的对话接口 (Devin API 是会话 / 智能体管理接口)",
+   "note": "LiteLLM 的 api.cognition.ai/v1 从本机 3 次握手均失败"
+  },
+  {
+   "name": "cohere",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "cohere"
+  },
+  {
+   "name": "cohere_chat",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "cohere"
+  },
+  {
+   "name": "cometapi",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.cometapi.com/v1",
+   "status": "preset",
+   "preset": "cometapi"
+  },
+  {
+   "name": "compactifai",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.compactif.ai/v1",
+   "status": "preset",
+   "preset": "compactifai"
+  },
+  {
+   "name": "coralbricks",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://inference.coralbricks.ai/v1",
+   "status": "preset",
+   "preset": "coralbricks"
+  },
+  {
+   "name": "cortecs",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.cortecs.ai/v1",
+   "status": "preset",
+   "preset": "cortecs"
+  },
+  {
+   "name": "crusoe",
+   "sources": [
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.inference.crusoecloud.com/v1",
+   "status": "preset",
+   "preset": "crusoe"
+  },
+  {
+   "name": "cursor",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "订阅 / OAuth 账号类接入 (需要设备登录或会话头), 不是 API Key 服务"
+  },
+  {
+   "name": "custom",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "LiteLLM 的 custom 指用户注册的 Python CustomLLM 处理器, 无法迁移",
+   "note": "同名的 stllm 预置 custom 含义不同: 任意 OpenAI 兼容服务 + api_base"
+  },
+  {
+   "name": "custom_openai",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "LiteLLM 的通用 OpenAI 兼容入口, 本来就需要 api_base"
+  },
+  {
+   "name": "darkbloom",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.darkbloom.dev/v1",
+   "status": "preset",
+   "preset": "darkbloom"
+  },
+  {
+   "name": "dashscope",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+   "status": "preset",
+   "preset": "dashscope"
+  },
+  {
+   "name": "databricks",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "databricks"
+  },
+  {
+   "name": "databricks_agent",
+   "sources": [
+    "enum"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "dataforseo",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "datarobot",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://app.datarobot.com",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "地址按账号 / 应用分配 (OpenAI 兼容), 没有可预置的默认值"
+  },
+  {
+   "name": "deepgram",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  },
+  {
+   "name": "deepinfra",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.deepinfra.com/v1/openai",
+   "status": "preset",
+   "preset": "deepinfra"
+  },
+  {
+   "name": "deepseek",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.deepseek.com/beta",
+   "status": "preset",
+   "preset": "deepseek"
+  },
+  {
+   "name": "docker_model_runner",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "docker_model_runner"
+  },
+  {
+   "name": "dotprompt",
+   "sources": [
+    "enum"
+   ],
+   "status": "gateway_feature",
+   "reason": "不是厂商: stllm 的提示词管理自带 dotprompt 集成, 不经过厂商预置"
+  },
+  {
+   "name": "duckduckgo",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "e2b",
+   "sources": [
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "代码沙箱服务, 不是模型推理接口"
+  },
+  {
+   "name": "edenai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.edenai.run/v3",
+   "status": "preset",
+   "preset": "edenai"
+  },
+  {
+   "name": "elevenlabs",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  },
+  {
+   "name": "empiriolabs",
+   "sources": [
+    "enum",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.empiriolabs.ai/v1",
+   "status": "preset",
+   "preset": "empiriolabs"
+  },
+  {
+   "name": "empower",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://app.empower.dev/api/v1",
+   "status": "unsupported",
+   "reason": "服务疑似下线 (无官方公告)",
+   "note": "app.empower.dev TLS 报 unrecognized name; empower.dev 域名挂牌出售"
+  },
+  {
+   "name": "eu_jev",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "LiteLLM 的 decisions (System One) 类厂商, 不是对话接口"
+  },
+  {
+   "name": "exa_ai",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "fal_ai",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "图像 / 视频专用的原生接口, 未做适配"
+  },
+  {
+   "name": "fastcrw",
+   "sources": [
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "featherless_ai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.featherless.ai/v1",
+   "status": "preset",
+   "preset": "featherless"
+  },
+  {
+   "name": "firecrawl",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "fireworks_ai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.fireworks.ai/inference/v1",
+   "status": "preset",
+   "preset": "fireworks"
+  },
+  {
+   "name": "fireworks_ai-embedding-models",
+   "sources": [
+    "prices"
+   ],
+   "status": "preset",
+   "preset": "fireworks"
+  },
+  {
+   "name": "friendliai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.friendli.ai/serverless/v1",
+   "status": "preset",
+   "preset": "friendliai"
+  },
+  {
+   "name": "galadriel",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.galadriel.com/v1",
+   "status": "unsupported",
+   "reason": "服务疑似下线 (无官方公告)",
+   "note": "api.galadriel.com 从本机 3 次握手均失败; 官网已改为游戏引擎, 不再提及推理 API"
+  },
+  {
+   "name": "gdc",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "Google Distributed Cloud 的私有化端点, 地址与凭据由部署决定 (OpenAI 兼容形态; 服务账号换取令牌未实现, 需自带 Bearer)"
+  },
+  {
+   "name": "gemini",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "gemini",
+   "note": "LiteLLM 走原生 generateContent; stllm 的 gemini 预置走同一服务的 OpenAI 兼容端点 (同一密钥), 原生接口为 gemini_native"
+  },
+  {
+   "name": "gigachat",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://gigachat.devices.sberbank.ru/api/v1",
+   "status": "unsupported",
+   "reason": "需要 OAuth 换取 30 分钟有效的访问令牌 (静态 Bearer 密钥不可用), 且证书由俄罗斯国家 CA 签发; 未做适配",
+   "note": "官方文档: 旧主机 gigachat.devices.sberbank.ru 于 2026-12-25 停止服务, 新地址 https://api.giga.chat"
+  },
+  {
+   "name": "github",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://models.inference.ai.azure.com",
+   "status": "unsupported",
+   "reason": "服务已下线",
+   "note": "GitHub 文档: GitHub Models 已于 2026-07-30 全部停用"
+  },
+  {
+   "name": "github_copilot",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "订阅 / OAuth 账号类接入 (需要设备登录或会话头), 不是 API Key 服务"
+  },
+  {
+   "name": "gmi",
+   "sources": [
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.gmi-serving.com/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "文档写明 api.gmi-serving.com/v1, 但探测 (含文档中的模型名) 均返回 404 \"No matching target server\", 未得到鉴权错误"
+  },
+  {
+   "name": "gnani",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  },
+  {
+   "name": "google_pse",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "gradient_ai",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://inference.do-ai.run",
+   "status": "preset",
+   "preset": "digitalocean"
+  },
+  {
+   "name": "gradium",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  },
+  {
+   "name": "groq",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.groq.com/openai/v1",
+   "status": "preset",
+   "preset": "groq"
+  },
+  {
+   "name": "helicone",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://ai-gateway.helicone.ai",
+   "status": "preset",
+   "preset": "helicone"
+  },
+  {
+   "name": "heroku",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "地址按账号 / 应用分配 (OpenAI 兼容), 没有可预置的默认值"
+  },
+  {
+   "name": "hosted_vllm",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "vllm"
+  },
+  {
+   "name": "hostinger_router",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://router.hostinger.com/v1",
+   "status": "preset",
+   "preset": "hostinger_router"
+  },
+  {
+   "name": "huawei_maas",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api-ap-southeast-1.modelarts-maas.com/openai/v1",
+   "status": "preset",
+   "preset": "huawei_maas",
+   "note": "LiteLLM 默认香港站 api-ap-southeast-1.modelarts-maas.com; stllm 的 huawei_maas 是境内 (贵阳一) 站。香港站请改用 huawei_maas_intl/ 或填写 api_base"
+  },
+  {
+   "name": "huggingface",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://router.huggingface.co/v1",
+   "status": "preset",
+   "preset": "huggingface"
+  },
+  {
+   "name": "humanloop",
+   "sources": [
+    "enum"
+   ],
+   "status": "unsupported",
+   "reason": "LiteLLM 内部的路由 / 提示词管理伪厂商, 没有上游可接"
+  },
+  {
+   "name": "hyperbolic",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.hyperbolic.ai/inference/v1",
+   "status": "preset",
+   "preset": "hyperbolic"
+  },
+  {
+   "name": "inception",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.inceptionlabs.ai/v1",
+   "status": "preset",
+   "preset": "inception"
+  },
+  {
+   "name": "inferenceapis",
+   "sources": [
+    "enum",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.inferenceapis.com/v1",
+   "status": "preset",
+   "preset": "inferenceapis"
+  },
+  {
+   "name": "infinity",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "infinity"
+  },
+  {
+   "name": "jina_ai",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.jina.ai/v1",
+   "status": "preset",
+   "preset": "jina_ai"
+  },
+  {
+   "name": "kyma",
+   "sources": [
+    "enum",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://kymaapi.com/v1",
+   "status": "preset",
+   "preset": "kyma"
+  },
+  {
+   "name": "lambda_ai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.lambda.ai/v1",
+   "status": "unsupported",
+   "reason": "服务已下线",
+   "note": "Lambda 论坛公告: Inference API 于 2025-09-25 停止; api.lambda.ai 从本机 3 次握手均失败"
+  },
+  {
+   "name": "langflow",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "langfuse",
+   "sources": [
+    "enum"
+   ],
+   "status": "unsupported",
+   "reason": "LiteLLM 内部的路由 / 提示词管理伪厂商, 没有上游可接"
+  },
+  {
+   "name": "langgraph",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "laya",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "LiteLLM 的 decisions (System One) 类厂商, 不是对话接口"
+  },
+  {
+   "name": "lemonade",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "http://localhost:8000/api/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "本地自托管的 OpenAI 兼容服务, 地址由部署决定"
+  },
+  {
+   "name": "libertai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.libertai.io/v1",
+   "status": "preset",
+   "preset": "libertai"
+  },
+  {
+   "name": "linkup",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "litellm_agent",
+   "sources": [
+    "enum"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "litellm_proxy",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "另一个 OpenAI 兼容网关 (LiteLLM Proxy), 地址由使用者提供"
+  },
+  {
+   "name": "llamafile",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "litellm_api_base": "http://127.0.0.1:8080/v1",
+   "status": "preset",
+   "preset": "llamafile"
+  },
+  {
+   "name": "llamagate",
+   "sources": [
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.llamagate.dev/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "官网、文档站与 API 主机从本机均无法连接"
+  },
+  {
+   "name": "lm_studio",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "lm_studio"
+  },
+  {
+   "name": "lyceum",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.lyceum.technology/openai/v1",
+   "status": "preset",
+   "preset": "lyceum"
+  },
+  {
+   "name": "manus",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "maritalk",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "未核实 (LiteLLM 按 OpenAI 兼容处理)"
+  },
+  {
+   "name": "meta",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.meta.ai/v1",
+   "status": "preset",
+   "preset": "meta"
+  },
+  {
+   "name": "meta_llama",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.llama.com/compat/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "LiteLLM 的地址 api.llama.com/compat/v1 在 Meta 现行文档中找不到 (现行文档为 api.meta.ai/v1, 见 meta 预置); 探测该旧地址返回鉴权错误, 但没有文档依据"
+  },
+  {
+   "name": "microsoft_365_copilot",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "milvus",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "向量数据库 / 向量存储后端, 不是模型推理接口"
+  },
+  {
+   "name": "minimax",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.minimax.io/v1",
+   "status": "preset",
+   "preset": "minimax",
+   "note": "LiteLLM 默认国际站 api.minimax.io; stllm 的 minimax 是境内站 api.minimax.cn。国际站密钥请改用 minimax_intl/ 或填写 api_base"
+  },
+  {
+   "name": "mistral",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.mistral.ai/v1",
+   "status": "preset",
+   "preset": "mistral"
+  },
+  {
+   "name": "modelscope",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api-inference.modelscope.cn/v1",
+   "status": "preset",
+   "preset": "modelscope"
+  },
+  {
+   "name": "mongodb",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "向量数据库 / 向量存储后端, 不是模型推理接口"
+  },
+  {
+   "name": "moonshot",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.moonshot.ai/v1",
+   "status": "preset",
+   "preset": "moonshot",
+   "note": "LiteLLM 默认国际站 api.moonshot.ai; stllm 的 moonshot 是境内站 api.moonshot.cn。国际站密钥请改用 moonshot_intl/ 或填写 api_base"
+  },
+  {
+   "name": "morph",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.morphllm.com/v1",
+   "status": "preset",
+   "preset": "morph"
+  },
+  {
+   "name": "nace",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "LiteLLM 的 decisions (System One) 类厂商, 不是对话接口"
+  },
+  {
+   "name": "nadir",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.getnadir.com/v1",
+   "status": "preset",
+   "preset": "nadir"
+  },
+  {
+   "name": "nano-gpt",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like"
+   ],
+   "litellm_api_base": "https://nano-gpt.com/api/v1",
+   "status": "preset",
+   "preset": "nanogpt",
+   "note": "LiteLLM 记录 nano-gpt.com/api/v1; stllm 按其文档使用 api.nano-gpt.com/api/v1 (文档称前者是仅 IPv6 客户端的备用主机, 同一服务)"
+  },
+  {
+   "name": "nanogpt",
+   "sources": [
+    "endpoints"
+   ],
+   "litellm_api_base": "https://nano-gpt.com/api/v1",
+   "status": "preset",
+   "preset": "nanogpt",
+   "note": "LiteLLM 记录 nano-gpt.com/api/v1; stllm 按其文档使用 api.nano-gpt.com/api/v1 (文档称前者是仅 IPv6 客户端的备用主机, 同一服务)"
+  },
+  {
+   "name": "nebius",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.studio.nebius.ai/v1",
+   "status": "preset",
+   "preset": "nebius",
+   "note": "LiteLLM 的默认地址是旧域名 api.studio.nebius.ai; stllm 按 Nebius 现行文档使用 api.tokenfactory.nebius.com (同一服务)"
+  },
+  {
+   "name": "neosantara",
+   "sources": [
+    "enum",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.neosantara.xyz/v1",
+   "status": "preset",
+   "preset": "neosantara"
+  },
+  {
+   "name": "nimble",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "nlp_cloud",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "厂商自有协议 (非 OpenAI 兼容), 未做适配"
+  },
+  {
+   "name": "novita",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.novita.ai/v3/openai",
+   "status": "preset",
+   "preset": "novita"
+  },
+  {
+   "name": "nscale",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://inference.api.nscale.com/v1",
+   "status": "preset",
+   "preset": "nscale"
+  },
+  {
+   "name": "nvidia_nim",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://integrate.api.nvidia.com/v1",
+   "status": "preset",
+   "preset": "nvidia_nim"
+  },
+  {
+   "name": "nvidia_riva",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  },
+  {
+   "name": "oci",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "需要 OCI 请求签名, 未做适配"
+  },
+  {
+   "name": "ollama",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "http://localhost:11434",
+   "status": "preset",
+   "preset": "ollama"
+  },
+  {
+   "name": "ollama_chat",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "litellm_api_base": "http://localhost:11434",
+   "status": "preset",
+   "preset": "ollama"
+  },
+  {
+   "name": "oobabooga",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "本地自托管的 OpenAI 兼容服务, 地址由部署决定"
+  },
+  {
+   "name": "openai",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.openai.com/v1",
+   "status": "preset",
+   "preset": "openai"
+  },
+  {
+   "name": "openai_like",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "LiteLLM 的通用 OpenAI 兼容入口, 本来就需要 api_base"
+  },
+  {
+   "name": "opencode_go",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://opencode.ai/inference/go",
+   "status": "unsupported",
+   "reason": "订阅 / OAuth 账号类接入 (需要设备登录或会话头), 不是 API Key 服务"
+  },
+  {
+   "name": "openinfer",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.openinfer.ai/v1",
+   "status": "preset",
+   "preset": "openinfer"
+  },
+  {
+   "name": "openrouter",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://openrouter.ai/api/v1",
+   "status": "preset",
+   "preset": "openrouter"
+  },
+  {
+   "name": "opensandbox",
+   "sources": [
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "代码沙箱服务, 不是模型推理接口"
+  },
+  {
+   "name": "opensearch",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "向量数据库 / 向量存储后端, 不是模型推理接口"
+  },
+  {
+   "name": "ovhcloud",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+   "status": "preset",
+   "preset": "ovhcloud"
+  },
+  {
+   "name": "parallel_ai",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "parasail",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.parasail.io/v1",
+   "status": "preset",
+   "preset": "parasail"
+  },
+  {
+   "name": "perplexity",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.perplexity.ai",
+   "status": "preset",
+   "preset": "perplexity"
+  },
+  {
+   "name": "perplexity_orchestrator",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.perplexity.ai/orchestrator/v1",
+   "status": "preset",
+   "preset": "perplexity_orchestrator"
+  },
+  {
+   "name": "petals",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "厂商自有协议 (非 OpenAI 兼容), 未做适配"
+  },
+  {
+   "name": "pg_vector",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "向量数据库 / 向量存储后端, 不是模型推理接口"
+  },
+  {
+   "name": "pinstripes",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://pinstripes.io/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "文档写明的地址是 api.pinstripes.io/v1 (LiteLLM 记录的 pinstripes.io/v1 是官网, 返回 405); 该主机的 TLS 证书已过期, 探测未通过"
+  },
+  {
+   "name": "poe",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.poe.com/v1",
+   "status": "preset",
+   "preset": "poe"
+  },
+  {
+   "name": "predibase",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "厂商自有协议 (非 OpenAI 兼容), 未做适配"
+  },
+  {
+   "name": "prism",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.prisminference.com/v1",
+   "status": "preset",
+   "preset": "prism"
+  },
+  {
+   "name": "publicai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.publicai.co/v1",
+   "status": "preset",
+   "preset": "publicai"
+  },
+  {
+   "name": "pydantic_ai_agents",
+   "sources": [
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "qwen_ai_platform",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+   "status": "preset",
+   "preset": "dashscope"
+  },
+  {
+   "name": "qwencloud",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+   "status": "preset",
+   "preset": "dashscope_intl"
+  },
+  {
+   "name": "ragflow",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "recraft",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "图像 / 视频专用的原生接口, 未做适配"
+  },
+  {
+   "name": "reducto",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "OCR / 文档解析专用接口, 未做适配"
+  },
+  {
+   "name": "refuseless",
+   "sources": [
+    "enum",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.refuseless.com/v1",
+   "status": "preset",
+   "preset": "refuseless"
+  },
+  {
+   "name": "reka",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.reka.ai/v1",
+   "status": "preset",
+   "preset": "reka"
+  },
+  {
+   "name": "replicate",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "replicate"
+  },
+  {
+   "name": "resetdata",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.resetdata.ai/api/v1",
+   "status": "preset",
+   "preset": "resetdata"
+  },
+  {
+   "name": "runwayml",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "图像 / 视频专用的原生接口, 未做适配"
+  },
+  {
+   "name": "s3_vectors",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "向量数据库 / 向量存储后端, 不是模型推理接口"
+  },
+  {
+   "name": "sagemaker",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "sagemaker"
+  },
+  {
+   "name": "sagemaker_chat",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "sagemaker"
+  },
+  {
+   "name": "sagemaker_nova",
+   "sources": [
+    "enum"
+   ],
+   "status": "unsupported",
+   "reason": "SageMaker 上 Nova 的专用载荷, sagemaker 适配未覆盖"
+  },
+  {
+   "name": "sail",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.sailresearch.com/v1",
+   "status": "preset",
+   "preset": "sail"
+  },
+  {
+   "name": "sambanova",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.sambanova.ai/v1",
+   "status": "preset",
+   "preset": "sambanova"
+  },
+  {
+   "name": "sap",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "厂商自有协议 (非 OpenAI 兼容), 未做适配"
+  },
+  {
+   "name": "sarvam",
+   "sources": [
+    "enum",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.sarvam.ai/v2",
+   "status": "preset",
+   "preset": "sarvam"
+  },
+  {
+   "name": "scaledown",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "提示词压缩 / 抽取专用接口, 不是对话接口"
+  },
+  {
+   "name": "scaleway",
+   "sources": [
+    "enum",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.scaleway.ai/v1",
+   "status": "preset",
+   "preset": "scaleway"
+  },
+  {
+   "name": "scx-ai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.scx.ai/v1",
+   "status": "preset",
+   "preset": "scx_ai"
+  },
+  {
+   "name": "searchapi",
+   "sources": [
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "searxng",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "seltz",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "serper",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "snowflake",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "snowflake"
+  },
+  {
+   "name": "soniox",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  },
+  {
+   "name": "stability",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "图像 / 视频专用的原生接口, 未做适配"
+  },
+  {
+   "name": "strands_decider",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "LiteLLM 内部的路由 / 提示词管理伪厂商, 没有上游可接"
+  },
+  {
+   "name": "streamlake",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://vanchin.streamlake.ai/api/gateway/v1/endpoints",
+   "status": "preset",
+   "preset": "streamlake"
+  },
+  {
+   "name": "synthetic",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.synthetic.new/openai/v1",
+   "status": "preset",
+   "preset": "synthetic"
+  },
+  {
+   "name": "tavily",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "tencent",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://tokenhub-intl.tencentcloudmaas.com/v1",
+   "status": "preset",
+   "preset": "hunyuan",
+   "note": "LiteLLM 的 tencent 指腾讯云 TokenHub 国际站 (tokenhub-intl.tencentcloudmaas.com); stllm 的 tencent 是混元预置 hunyuan 的既有别名, 保持不变。TokenHub 请改写为 tencent_tokenhub_intl/<模型>"
+  },
+  {
+   "name": "tensormesh",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://serverless.tensormesh.ai/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "官方页面只写了主机 serverless.tensormesh.ai, 没有写明 /v1 与鉴权方式"
+  },
+  {
+   "name": "text-completion-codestral",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://codestral.mistral.ai/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "Mistral 现行文档未写明 codestral.mistral.ai/v1 (只有 2024 年发布文章提到主机名); 探测返回鉴权错误, 但没有文档依据"
+  },
+  {
+   "name": "text-completion-inception",
+   "sources": [
+    "enum",
+    "prices"
+   ],
+   "litellm_api_base": "https://api.inceptionlabs.ai/v1",
+   "status": "preset",
+   "preset": "inception"
+  },
+  {
+   "name": "text-completion-openai",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.openai.com/v1",
+   "status": "preset",
+   "preset": "openai"
+  },
+  {
+   "name": "tinyfish",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "together_ai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.together.ai/v1",
+   "status": "preset",
+   "preset": "together"
+  },
+  {
+   "name": "topaz",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "图像 / 视频专用的原生接口, 未做适配"
+  },
+  {
+   "name": "transcribe",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  },
+  {
+   "name": "triton",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "厂商自有协议 (非 OpenAI 兼容), 未做适配"
+  },
+  {
+   "name": "typesafe",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "LiteLLM 的 decisions (System One) 类厂商, 不是对话接口"
+  },
+  {
+   "name": "v0",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.v0.dev/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "LiteLLM 的地址 api.v0.dev/v1 探测返回 404, 官方现行文档只有 Platform API, 找不到 OpenAI 兼容的 Model API"
+  },
+  {
+   "name": "valkey",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "向量数据库 / 向量存储后端, 不是模型推理接口"
+  },
+  {
+   "name": "venice",
+   "sources": [
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.venice.ai/api/v1",
+   "status": "preset",
+   "preset": "venice"
+  },
+  {
+   "name": "veniceai",
+   "sources": [
+    "openai_like"
+   ],
+   "litellm_api_base": "https://api.venice.ai/api/v1",
+   "status": "preset",
+   "preset": "venice"
+  },
+  {
+   "name": "vercel_ai_gateway",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://ai-gateway.vercel.sh/v1",
+   "status": "preset",
+   "preset": "vercel_ai_gateway"
+  },
+  {
+   "name": "vertex_ai",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "vertex_ai"
+  },
+  {
+   "name": "vertex_ai-ai21_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "Vertex AI 上 Gemini / Claude 之外的合作伙伴模型 (价格表分类名), vertex_ai 预置未覆盖"
+  },
+  {
+   "name": "vertex_ai-anthropic_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "native_adapter",
+   "preset": "vertex_ai",
+   "note": "价格表里的分类名 (不是 model 前缀): Vertex AI 上的 Gemini / Claude 由 vertex_ai 预置提供"
+  },
+  {
+   "name": "vertex_ai-deepseek_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "Vertex AI 上 Gemini / Claude 之外的合作伙伴模型 (价格表分类名), vertex_ai 预置未覆盖"
+  },
+  {
+   "name": "vertex_ai-embedding-models",
+   "sources": [
+    "prices"
+   ],
+   "status": "native_adapter",
+   "preset": "vertex_ai",
+   "note": "价格表里的分类名 (不是 model 前缀): Vertex AI 上的 Gemini / Claude 由 vertex_ai 预置提供"
+  },
+  {
+   "name": "vertex_ai-language-models",
+   "sources": [
+    "prices"
+   ],
+   "status": "native_adapter",
+   "preset": "vertex_ai",
+   "note": "价格表里的分类名 (不是 model 前缀): Vertex AI 上的 Gemini / Claude 由 vertex_ai 预置提供"
+  },
+  {
+   "name": "vertex_ai-llama_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "Vertex AI 上 Gemini / Claude 之外的合作伙伴模型 (价格表分类名), vertex_ai 预置未覆盖"
+  },
+  {
+   "name": "vertex_ai-minimax_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "Vertex AI 上 Gemini / Claude 之外的合作伙伴模型 (价格表分类名), vertex_ai 预置未覆盖"
+  },
+  {
+   "name": "vertex_ai-mistral_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "Vertex AI 上 Gemini / Claude 之外的合作伙伴模型 (价格表分类名), vertex_ai 预置未覆盖"
+  },
+  {
+   "name": "vertex_ai-moonshot_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "Vertex AI 上 Gemini / Claude 之外的合作伙伴模型 (价格表分类名), vertex_ai 预置未覆盖"
+  },
+  {
+   "name": "vertex_ai-openai_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "Vertex AI 上 Gemini / Claude 之外的合作伙伴模型 (价格表分类名), vertex_ai 预置未覆盖"
+  },
+  {
+   "name": "vertex_ai-qwen_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "Vertex AI 上 Gemini / Claude 之外的合作伙伴模型 (价格表分类名), vertex_ai 预置未覆盖"
+  },
+  {
+   "name": "vertex_ai-text-models",
+   "sources": [
+    "prices"
+   ],
+   "status": "native_adapter",
+   "preset": "vertex_ai",
+   "note": "价格表里的分类名 (不是 model 前缀): Vertex AI 上的 Gemini / Claude 由 vertex_ai 预置提供"
+  },
+  {
+   "name": "vertex_ai-video-models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "图像 / 视频专用的原生接口, 未做适配"
+  },
+  {
+   "name": "vertex_ai-zai_models",
+   "sources": [
+    "prices"
+   ],
+   "status": "unsupported",
+   "reason": "Vertex AI 上 Gemini / Claude 之外的合作伙伴模型 (价格表分类名), vertex_ai 预置未覆盖"
+  },
+  {
+   "name": "vertex_ai/agent_engine",
+   "sources": [
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "智能体平台 / 智能体协议, 不是模型推理接口"
+  },
+  {
+   "name": "vertex_ai_beta",
+   "sources": [
+    "enum"
+   ],
+   "status": "native_adapter",
+   "preset": "vertex_ai"
+  },
+  {
+   "name": "vispark",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.lab.vispark.in/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "官方页面写的地址是 https://api.lab.vispark.in (不带 /v1, 且只在前端脚本里), 与 LiteLLM 的不一致"
+  },
+  {
+   "name": "vllm",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "vllm"
+  },
+  {
+   "name": "volcengine",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://ark.cn-beijing.volces.com/api/v3",
+   "status": "preset",
+   "preset": "volcengine"
+  },
+  {
+   "name": "voyage",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.voyageai.com/v1",
+   "status": "preset",
+   "preset": "voyage"
+  },
+  {
+   "name": "wally",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://inference.runanywhere.ai/v1",
+   "status": "preset",
+   "preset": "wally"
+  },
+  {
+   "name": "wandb",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.inference.wandb.ai/v1",
+   "status": "preset",
+   "preset": "wandb"
+  },
+  {
+   "name": "watsonx",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "native_adapter",
+   "preset": "watsonx"
+  },
+  {
+   "name": "watsonx_text",
+   "sources": [
+    "enum",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "watsonx 旧版文本生成接口 (/ml/v1/text/generation), watsonx 适配只做对话与向量"
+  },
+  {
+   "name": "webiq",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "xai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.x.ai/v1",
+   "status": "preset",
+   "preset": "xai"
+  },
+  {
+   "name": "xiaomi_mimo",
+   "sources": [
+    "enum",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.xiaomimimo.com/v1",
+   "status": "preset",
+   "preset": "xiaomi_mimo"
+  },
+  {
+   "name": "xinference",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "endpoints"
+   ],
+   "status": "preset",
+   "preset": "xinference"
+  },
+  {
+   "name": "you_com",
+   "sources": [
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "搜索 / 抓取类 API, 不是模型推理接口"
+  },
+  {
+   "name": "zai",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.z.ai/api/paas/v4",
+   "status": "preset",
+   "preset": "zai"
+  },
+  {
+   "name": "zerogpu",
+   "sources": [
+    "enum",
+    "openai_compatible",
+    "openai_like",
+    "prices",
+    "endpoints"
+   ],
+   "litellm_api_base": "https://api.zerogpu.ai/v1",
+   "status": "passthrough",
+   "preset": "custom",
+   "reason": "官方文档现指向 api.herogpu.com/v1 (未见改名说明, 也未见 chat/completions 文档); LiteLLM 的 api.zerogpu.ai/v1 不在文档中"
+  },
+  {
+   "name": "zoom_ai",
+   "sources": [
+    "enum",
+    "prices",
+    "endpoints"
+   ],
+   "status": "unsupported",
+   "reason": "语音专用的原生接口 (TTS / STT), 未做适配"
+  }
+ ]
+}
