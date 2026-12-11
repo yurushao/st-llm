@@ -42,6 +42,17 @@ type remoteResult struct {
 	truncated  bool     // part of the text was not examined (longer than the provider accepts)
 }
 
+// remoteMessenger is implemented by providers whose block message is part of a contract clients match on.
+type remoteMessenger interface {
+	blockMessage(stage string) string
+}
+
+// remoteHolder is implemented by providers that judge complete texts only: a streamed response is then
+// held back until the provider answered (Set.HoldsOutput).
+type remoteHolder interface {
+	holdOutput() bool
+}
+
 type remoteChecker interface {
 	kind() string // short provider name: hit category prefix ("aliyun" -> "aliyun_error")
 	policy() (timeout time.Duration, failOpen bool)
@@ -65,6 +76,11 @@ func newRemoteChecker(c *config.Guardrail, act action, client *http.Client) (rem
 		return newPresidio(&c.Presidio, act, client)
 	case "openai_moderation":
 		rc, err = newOpenAIModeration(&c.OpenAIModeration, client)
+	case "bedrock":
+		if act == actMask {
+			return nil, fmt.Errorf("bedrock 不支持 action: mask: 是否脱敏由 Bedrock 护栏自身的敏感信息策略 (ANONYMIZE) 决定, 可选 block、log")
+		}
+		return newBedrockGuardrail(&c.Bedrock, client)
 	default:
 		return nil, nil
 	}
@@ -174,6 +190,22 @@ func (g *guard) runRemote(ctx context.Context, stage, text string, v *Verdict, c
 		v.addHit(Hit{Guardrail: g.name, Category: kind + "_truncated"})
 	}
 	if !res.flagged {
+		// The provider did not object but rewrote the text on its own authority (Bedrock: ANONYMIZED).
+		if res.masked != nil && g.action != actLog && *res.masked != sent {
+			for _, c := range res.categories {
+				if c = cleanCategory(c); c != "" {
+					v.addHit(Hit{Guardrail: g.name, Category: c})
+				}
+			}
+			if !canMask {
+				// A stream that was not held back cannot be rewritten: delivering the unmasked text would
+				// ignore the provider's verdict.
+				v.block(g, stage, kind+"_anonymize", "")
+				return text, true
+			}
+			text = *res.masked + text[len(sent):]
+			v.Masked++
+		}
 		return text, false
 	}
 	first := kind
@@ -192,7 +224,11 @@ func (g *guard) runRemote(ctx context.Context, stage, text string, v *Verdict, c
 	}
 	switch g.action {
 	case actBlock:
-		v.block(g, stage, first, "")
+		msg := ""
+		if m, ok := g.remote.(remoteMessenger); ok {
+			msg = m.blockMessage(stage)
+		}
+		v.block(g, stage, first, msg)
 		return text, true
 	case actMask:
 		if canMask && res.masked != nil {

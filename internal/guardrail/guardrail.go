@@ -81,14 +81,16 @@ const (
 	typKeyword
 	typRegex
 	typWebhook
-	typRemote    // third-party provider (provider_*.go)
-	typToolPerm  // tool_permission (toolperm.go): judges tools, never text
-	typCodeExec  // block_code_execution (codeexec.go)
-	typInjection // prompt_injection (injection.go)
+	typRemote     // third-party provider (provider_*.go)
+	typToolPerm   // tool_permission (toolperm.go): judges tools, never text
+	typCodeExec   // block_code_execution (codeexec.go)
+	typInjection  // prompt_injection (injection.go)
+	typCustomCode // custom_code (customcode.go)
 )
 
 var typeNames = [...]string{typPII: "pii", typKeyword: "keyword", typRegex: "regex", typWebhook: "webhook",
-	typRemote: "remote", typToolPerm: "tool_permission", typCodeExec: "block_code_execution", typInjection: "prompt_injection"}
+	typRemote: "remote", typToolPerm: "tool_permission", typCodeExec: "block_code_execution", typInjection: "prompt_injection",
+	typCustomCode: "custom_code"}
 
 const (
 	stageInput  = "input"
@@ -118,6 +120,7 @@ type guard struct {
 	ce      *codeExec     // block_code_execution
 	kind    string        // the configured type, for reports
 	inj     *injector     // prompt_injection
+	cc      *customCode   // custom_code
 	decode  decodeSet     // pii / keyword / regex: encodings whose decoded form is inspected too
 }
 
@@ -210,6 +213,9 @@ func New(cfgs []config.Guardrail, httpClient *http.Client) (*Engine, error) {
 		case "block_code_execution":
 			g.typ = typCodeExec
 			g.ce, err = newCodeExec(&c.GuardrailCodeExecution)
+		case "custom_code":
+			g.typ = typCustomCode
+			g.cc, err = newCustomCode(&c.GuardrailCustomCode, g.action)
 		default:
 			if g.remote, err = newRemoteChecker(c, g.action, httpClient); g.remote == nil && err == nil {
 				return nil, fmt.Errorf("guardrail %s: 不支持的 type %q", name, c.Type)
@@ -328,6 +334,7 @@ func (e *Engine) SelectWith(sel Selection) *Set {
 type Set struct {
 	in, out []*guard
 	outMask bool
+	outHold bool // an output guardrail judges complete texts only; see HoldsOutput
 	// tool_permission guardrails: they judge tools (toolperm.go), not text.
 	toolIn, toolOut []*guard
 	names           []string
@@ -358,10 +365,26 @@ func newSet(gs []*guard) *Set {
 			if g.action == actMask {
 				s.outMask = true
 			}
+			if g.holdsOutput() {
+				s.outHold = true
+			}
 		}
 	}
 	return s
 }
+
+// holdsOutput: the guardrail needs the complete model output before it can judge it.
+func (g *guard) holdsOutput() bool {
+	if h, ok := g.remote.(remoteHolder); ok && h.holdOutput() {
+		return true
+	}
+	return g.typ == typCustomCode
+}
+
+// HoldsOutput reports whether a streamed response must be held back in full and checked with CheckOutput
+// before anything is delivered: an output guardrail of the set judges complete texts only (bedrock,
+// custom_code), so a verdict on a prefix would be wrong and a verdict after delivery useless.
+func (s *Set) HoldsOutput() bool { return s != nil && s.outHold }
 
 // HasInput reports whether any guardrail applies to request content.
 func (s *Set) HasInput() bool { return s != nil && len(s.in) > 0 }
@@ -433,11 +456,13 @@ func check(ctx context.Context, stage string, guards []*guard, text string, rec 
 			}
 			continue
 		}
-		if g.typ == typWebhook || g.typ == typRemote || g.typ == typCodeExec {
+		if g.typ == typWebhook || g.typ == typRemote || g.typ == typCodeExec || g.typ == typCustomCode {
 			var blocked bool
 			hits, masked := len(v.Hits), v.Masked
 			if g.typ == typCodeExec {
 				text, blocked = g.runCodeExec(stage, text, &v)
+			} else if g.typ == typCustomCode {
+				text, blocked = g.runCustomCode(ctx, stage, text, &v, true)
 			} else {
 				text, blocked = g.runExternal(ctx, stage, text, &v, true)
 			}

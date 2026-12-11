@@ -31,6 +31,10 @@ type openAIModeration struct {
 func newOpenAIModeration(c *config.GuardrailOpenAIModeration, client *http.Client) (*openAIModeration, error) {
 	base := c.APIBase
 	if base == "" {
+		// The operator's OpenAI endpoint (a relay, an internal mirror), as the OpenAI SDKs read it.
+		base = firstEnv("OPENAI_API_BASE", "OPENAI_BASE_URL")
+	}
+	if base == "" {
 		base = "https://api.openai.com/v1"
 	}
 	base, err := endpointURL(base, "openai_moderation.api_base")
@@ -112,4 +116,12 @@ func (o *openAIModeration) check(ctx context.Context, _, text string, _ bool) (r
 	}
 	sort.Strings(res.categories)
 	return res, nil
+}
+
+func (o *openAIModeration) blockMessage(stage string) string {
+	subject := "请求内容"
+	if stage == stageOutput {
+		subject = "模型输出"
+	}
+	return subject + "触发了内容审核策略, 已被拦截 (Violated OpenAI moderation policy)"
 }

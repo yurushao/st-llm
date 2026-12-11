@@ -105,7 +105,7 @@ func (s *Set) NewStreamChecker(ctx context.Context) *StreamChecker {
 		case typPII, typRegex:
 			c.wins = append(c.wins, &streamWin{g: g})
 			c.hasRegex = c.hasRegex || g.typ == typRegex
-		case typWebhook, typRemote:
+		case typWebhook, typRemote, typCustomCode:
 			c.hooks = append(c.hooks, g)
 		case typCodeExec:
 			c.codes = append(c.codes, &streamCode{g: g})
@@ -346,6 +346,12 @@ func (c *StreamChecker) runHooks(v *Verdict) {
 	c.sinceHook = 0
 	text := string(c.full)
 	for _, g := range c.hooks {
+		if g.typ == typCustomCode {
+			if _, blocked := g.runCustomCode(c.ctx, stageOutput, text, v, false); blocked {
+				return
+			}
+			continue
+		}
 		if _, blocked := g.runExternal(c.ctx, stageOutput, text, v, false); blocked {
 			return
 		}
